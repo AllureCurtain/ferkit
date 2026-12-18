@@ -1,0 +1,28 @@
+[package]
+name = "ferkit-gpui"
+description = "GPU-accelerated desktop developer toolbox built with GPUI and GPUI Kit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.95"
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ferkit-gui"
+path = "src/main.rs"
+
+[dependencies]
+ferkit-core.workspace = true
+gpui-kit.workspace = true
+arboard.workspace = true
+global-hotkey.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

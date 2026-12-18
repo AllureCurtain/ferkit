@@ -1,0 +1,638 @@
+//! Dual-pane large-text editor (`DualPaneTransform`), two-pane compare (`TwoPaneCompare`),
+//! and virtualized native `Diff` view (`SideBySideDiff`).
+
+use std::path::Path;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::{
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme as _, IconName,
+    Sizable as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::i18n::Locale;
+use crate::theme::{format_bytes, shortcut_label};
+use crate::views::preview::{render_visual_preview, VisualPreview};
+use crate::views::ToolViewLayout;
+use crate::workspace::FerKitWorkspace;
+
+/// Lightweight metrics parsed from `text-diff` structured output.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DiffStats {
+    pub additions: usize,
+    pub removals: usize,
+    pub hunks: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaneMetrics {
+    pub lines: usize,
+    pub bytes: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_editor_area(
+    layout: ToolViewLayout,
+    active_tool_id: &'static str,
+    locale: Locale,
+    soft_wrap: bool,
+    editor_font_size: u16,
+    visual_preview: Option<&VisualPreview>,
+    preview_mode_visual: bool,
+    primary_input: &Entity<EditorState>,
+    secondary_input: &Entity<EditorState>,
+    output_editor: &Entity<EditorState>,
+    diff_state: &Entity<DiffState>,
+    diff_mode: DiffMode,
+    primary_metrics: PaneMetrics,
+    secondary_metrics: PaneMetrics,
+    output_metrics: PaneMetrics,
+    diff_stats: Option<DiffStats>,
+    is_running: bool,
+    last_error: Option<&str>,
+    regex_match_count: Option<usize>,
+    attached_binary: Option<&Path>,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let font_px = px(f32::from(editor_font_size));
+    let wrap_controls = render_editor_controls(soft_wrap, editor_font_size, locale, cx);
+
+    match layout {
+        ToolViewLayout::SideBySideDiff => div()
+            .size_full()
+            .overflow_hidden()
+            .child(
+                v_resizable("ferkit-diff-vertical-split")
+                    .child(
+                        resizable_panel().child(
+                            h_resizable("ferkit-diff-inputs-split")
+                                .child(
+                                    resizable_panel().child(render_pane_card(
+                                        locale.original_left(),
+                                        locale,
+                                        primary_metrics,
+                                        None,
+                                        None,
+                                        Some(wrap_controls),
+                                        Editor::new(primary_input)
+                                            .h(relative(1.0))
+                                            .w_full()
+                                            .text_size(font_px)
+                                            .bordered(false)
+                                            .into_any_element(),
+                                        cx,
+                                    )),
+                                )
+                                .child(
+                                    resizable_panel().child(render_pane_card(
+                                        locale.modified_right(),
+                                        locale,
+                                        secondary_metrics,
+                                        None,
+                                        None,
+                                        None,
+                                        Editor::new(secondary_input)
+                                            .h(relative(1.0))
+                                            .w_full()
+                                            .text_size(font_px)
+                                            .bordered(false)
+                                            .into_any_element(),
+                                        cx,
+                                    )),
+                                ),
+                        ),
+                    )
+                    .child(resizable_panel().child(render_native_diff_card(
+                        diff_state,
+                        diff_mode,
+                        soft_wrap,
+                        locale,
+                        output_metrics,
+                        diff_stats,
+                        is_running,
+                        last_error,
+                        cx,
+                    ))),
+            )
+            .into_any_element(),
+        ToolViewLayout::TwoPaneCompare => {
+            let (left_title, right_title, out_title) = locale.two_pane_titles(active_tool_id);
+            div()
+                .size_full()
+                .overflow_hidden()
+                .child(
+                    v_resizable("ferkit-compare-vertical-split")
+                        .child(
+                            resizable_panel().child(
+                                h_resizable("ferkit-compare-inputs-split")
+                                    .child(
+                                        resizable_panel().child(render_pane_card(
+                                            left_title,
+                                            locale,
+                                            primary_metrics,
+                                            None,
+                                            None,
+                                            Some(wrap_controls),
+                                            Editor::new(primary_input)
+                                                .h(relative(1.0))
+                                                .w_full()
+                                                .text_size(font_px)
+                                                .bordered(false)
+                                                .into_any_element(),
+                                            cx,
+                                        )),
+                                    )
+                                    .child(
+                                        resizable_panel().child(render_pane_card(
+                                            right_title,
+                                            locale,
+                                            secondary_metrics,
+                                            None,
+                                            None,
+                                            None,
+                                            Editor::new(secondary_input)
+                                                .h(relative(1.0))
+                                                .w_full()
+                                                .text_size(font_px)
+                                                .bordered(false)
+                                                .into_any_element(),
+                                            cx,
+                                        )),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            resizable_panel().child(render_pane_card(
+                                out_title,
+                                locale,
+                                output_metrics,
+                                None,
+                                None,
+                                None,
+                                Editor::new(output_editor)
+                                    .h(relative(1.0))
+                                    .w_full()
+                                    .text_size(font_px)
+                                    .readonly(true)
+                                    .bordered(false)
+                                    .into_any_element(),
+                                cx,
+                            )),
+                        ),
+                )
+                .into_any_element()
+        }
+        ToolViewLayout::DualPaneTransform | ToolViewLayout::PipelineCanvas => {
+            let preview_toggle =
+                visual_preview.map(|_| render_preview_mode_toggle(preview_mode_visual, locale, cx));
+            let output_body = match (visual_preview, preview_mode_visual) {
+                (Some(prev), true) => render_visual_preview(prev, locale, cx),
+                _ => Editor::new(output_editor)
+                    .h(relative(1.0))
+                    .w_full()
+                    .text_size(font_px)
+                    .readonly(true)
+                    .bordered(false)
+                    .into_any_element(),
+            };
+
+            div()
+                .size_full()
+                .overflow_hidden()
+                .child(
+                    h_resizable("ferkit-dual-pane-split")
+                        .child(
+                            resizable_panel().child(render_pane_card(
+                                locale.input_label(),
+                                locale,
+                                primary_metrics,
+                                regex_match_count,
+                                attached_binary,
+                                Some(wrap_controls),
+                                Editor::new(primary_input)
+                                    .h(relative(1.0))
+                                    .w_full()
+                                    .text_size(font_px)
+                                    .bordered(false)
+                                    .into_any_element(),
+                                cx,
+                            )),
+                        )
+                        .child(resizable_panel().child(render_pane_card(
+                            locale.output_label(),
+                            locale,
+                            output_metrics,
+                            None,
+                            None,
+                            preview_toggle,
+                            output_body,
+                            cx,
+                        ))),
+                )
+                .into_any_element()
+        }
+    }
+}
+
+pub(crate) fn render_editor_controls(
+    soft_wrap: bool,
+    editor_font_size: u16,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let wrap_shortcut = if cfg!(target_os = "macos") {
+        "⌥Z"
+    } else {
+        "Alt+Z"
+    };
+    let wrap_btn = Button::new("editor-toggle-wrap")
+        .xsmall()
+        .label(locale.wrap_label())
+        .tooltip(locale.wrap_tip(wrap_shortcut));
+    let wrap_btn = if soft_wrap {
+        wrap_btn.primary()
+    } else {
+        wrap_btn.ghost()
+    };
+
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .child(wrap_btn.on_click(cx.listener(|this, _, window, cx| {
+            this.toggle_soft_wrap(window, cx);
+        })))
+        .child(
+            h_flex()
+                .items_center()
+                .gap_0p5()
+                .px_1()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(
+                    Button::new("editor-font-dec")
+                        .ghost()
+                        .xsmall()
+                        .label("A-")
+                        .tooltip(locale.font_zoom_dec_tip(&shortcut_label("-")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adjust_editor_font_size(-1, cx);
+                        })),
+                )
+                .child(
+                    Button::new("editor-font-reset")
+                        .ghost()
+                        .xsmall()
+                        .label(format!("{editor_font_size}px"))
+                        .tooltip(locale.font_zoom_reset_tip(&shortcut_label("0")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reset_editor_font_size(cx);
+                        })),
+                )
+                .child(
+                    Button::new("editor-font-inc")
+                        .ghost()
+                        .xsmall()
+                        .label("A+")
+                        .tooltip(locale.font_zoom_inc_tip(&shortcut_label("+")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.adjust_editor_font_size(1, cx);
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_preview_mode_toggle(
+    preview_mode_visual: bool,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let visual_btn = Button::new("output-mode-visual")
+        .xsmall()
+        .icon(IconName::Eye)
+        .label(locale.preview_label());
+    let visual_btn = if preview_mode_visual {
+        visual_btn.primary()
+    } else {
+        visual_btn.ghost()
+    };
+
+    let code_btn = Button::new("output-mode-code")
+        .xsmall()
+        .icon(IconName::SquareTerminal)
+        .label(locale.code_label());
+    let code_btn = if !preview_mode_visual {
+        code_btn.primary()
+    } else {
+        code_btn.ghost()
+    };
+
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap_0p5()
+        .p_0p5()
+        .rounded(px(5.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(visual_btn.on_click(cx.listener(|this, _, _, cx| {
+            this.set_preview_mode_visual(true, cx);
+        })))
+        .child(code_btn.on_click(cx.listener(|this, _, _, cx| {
+            this.set_preview_mode_visual(false, cx);
+        })))
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pane_card(
+    title: &'static str,
+    locale: Locale,
+    metrics: PaneMetrics,
+    regex_matches: Option<usize>,
+    attached_binary: Option<&Path>,
+    header_extra: Option<AnyElement>,
+    content: AnyElement,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let binary_badge = attached_binary.map(|path| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("binary file");
+        let size = std::fs::metadata(path)
+            .map(|m| format_bytes(m.len() as usize))
+            .unwrap_or_else(|_| "?".to_owned());
+        locale.binary_badge(name, &size)
+    });
+
+    v_flex()
+        .size_full()
+        .overflow_hidden()
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.list_head)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(title),
+                        )
+                        .when_some(binary_badge, |row, label| {
+                            row.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(label)
+                                    .child(
+                                        Button::new("detach-binary-file")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Close)
+                                            .tooltip(locale.detach_binary_tip())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.clear_input(window, cx);
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when_some(regex_matches, |row, count| {
+                            row.child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(theme.info)
+                                    .text_xs()
+                                    .text_color(theme.info_foreground)
+                                    .child(locale.highlighted_matches(count)),
+                            )
+                        }),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_2()
+                        .when_some(header_extra, |row, extra| row.child(extra))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(
+                                    locale.lines_and_bytes(
+                                        metrics.lines,
+                                        &format_bytes(metrics.bytes),
+                                    ),
+                                ),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(content),
+        )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_native_diff_card(
+    diff_state: &Entity<DiffState>,
+    diff_mode: DiffMode,
+    soft_wrap: bool,
+    locale: Locale,
+    metrics: PaneMetrics,
+    diff_stats: Option<DiffStats>,
+    is_running: bool,
+    last_error: Option<&str>,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let is_split = matches!(diff_mode, DiffMode::Split);
+
+    let stats_badge = diff_stats.map(|stats| {
+        h_flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .child(
+                div()
+                    .text_color(theme.success)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("+{}", stats.additions)),
+            )
+            .child(
+                div()
+                    .text_color(theme.danger)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(format!("-{}", stats.removals)),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(locale.hunks_label(stats.hunks)),
+            )
+    });
+
+    let body = if is_running {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(locale.computing_diff())
+            .into_any_element()
+    } else if let Some(err) = last_error {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_6()
+            .text_sm()
+            .text_color(theme.danger)
+            .child(locale.diff_error(&locale.localize_error(err)))
+            .into_any_element()
+    } else {
+        match diff_stats {
+            Some(stats) if stats.additions > 0 || stats.removals > 0 => Diff::new(diff_state)
+                .size_full()
+                .soft_wrap(soft_wrap)
+                .header_visible(false)
+                .line_number(true)
+                .change_background(true)
+                .into_any_element(),
+            Some(_) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(locale.buffers_identical())
+                .into_any_element(),
+            None => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(locale.diff_ready_hint())
+                .into_any_element(),
+        }
+    };
+
+    v_flex()
+        .size_full()
+        .overflow_hidden()
+        .bg(theme.background)
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_1p5()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.list_head)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(locale.virtualized_diff_view()),
+                        )
+                        .when_some(stats_badge, |row, badge| row.child(badge)),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_0p5()
+                                .p_0p5()
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(theme.background)
+                                .child({
+                                    let b = Button::new("diff-mode-split")
+                                        .xsmall()
+                                        .label(locale.split_mode());
+                                    let b = if is_split { b.primary() } else { b.ghost() };
+                                    b.on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_diff_mode(DiffMode::Split, cx);
+                                    }))
+                                })
+                                .child({
+                                    let b = Button::new("diff-mode-unified")
+                                        .xsmall()
+                                        .label(locale.unified_mode());
+                                    let b = if !is_split { b.primary() } else { b.ghost() };
+                                    b.on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_diff_mode(DiffMode::Unified, cx);
+                                    }))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(locale.patch_bytes(&format_bytes(metrics.bytes))),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(body),
+        )
+}

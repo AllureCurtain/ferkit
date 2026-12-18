@@ -1,0 +1,456 @@
+//! End-to-end integration tests for the compiled `ferkit` CLI binary and stdio MCP server.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde_json::{json, Value};
+
+fn ferkit_bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_ferkit"))
+}
+
+fn run_with_stdin(args: &[&str], stdin_data: &str) -> std::process::Output {
+    let mut child = ferkit_bin()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ferkit");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(stdin_data.as_bytes()).expect("write stdin");
+    }
+    child.wait_with_output().expect("wait ferkit")
+}
+
+#[test]
+fn cli_tools_list_describe_and_invalid_category() {
+    // `--describe` global shortcut returns all 112 descriptors as a JSON array
+    let desc_all = ferkit_bin().arg("--describe").output().unwrap();
+    assert!(desc_all.status.success());
+    let all_json: Value = serde_json::from_slice(&desc_all.stdout).unwrap();
+    assert_eq!(all_json.as_array().unwrap().len(), 112);
+
+    // `tools list --category json-data --output json`
+    let list_json = ferkit_bin()
+        .args([
+            "tools",
+            "list",
+            "--category",
+            "json-data",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(list_json.status.success());
+    let lv: Value = serde_json::from_slice(&list_json.stdout).unwrap();
+    assert_eq!(lv.as_array().unwrap().len(), 15);
+
+    // Invalid category must exit non-zero and name available slugs
+    let bad_cat = ferkit_bin()
+        .args(["tools", "list", "--category", "does-not-exist"])
+        .output()
+        .unwrap();
+    assert!(!bad_cat.status.success());
+    let stderr = String::from_utf8_lossy(&bad_cat.stderr);
+    assert!(stderr.contains("json-data"));
+
+    // `tools describe json-format`
+    let desc_one = ferkit_bin()
+        .args(["tools", "describe", "json-format"])
+        .output()
+        .unwrap();
+    assert!(desc_one.status.success());
+    let dv: Value = serde_json::from_slice(&desc_one.stdout).unwrap();
+    assert_eq!(dv["id"], "json-format");
+    assert_eq!(dv["accepts_empty_input"], false);
+
+    // `tools describe id-gen` advertises `accepts_empty_input: true`
+    let desc_gen = ferkit_bin()
+        .args(["tools", "describe", "id-gen"])
+        .output()
+        .unwrap();
+    assert!(desc_gen.status.success());
+    let gv: Value = serde_json::from_slice(&desc_gen.stdout).unwrap();
+    assert_eq!(gv["accepts_empty_input"], true);
+}
+
+#[test]
+fn cli_run_supports_stdin_no_newline_files_pairs_empty_input_and_conflict_checks() {
+    // Stdin + `-n` emits exact bytes with no trailing newline
+    let b64 = run_with_stdin(&["run", "base64-encode", "-n"], "FerKit");
+    assert!(b64.status.success());
+    assert_eq!(b64.stdout, b"RmVyS2l0");
+
+    // Inline input + options + `--output json`
+    let fmt = ferkit_bin()
+        .args([
+            "run",
+            "json-format",
+            r#"{"b":1,"a":2}"#,
+            "-o",
+            "sort_keys=true",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(fmt.status.success());
+    let fv: Value = serde_json::from_slice(&fmt.stdout).unwrap();
+    assert_eq!(fv["ok"], true);
+    assert_eq!(fv["tool"], "json-format");
+    assert_eq!(fv["data"]["a"], 2);
+
+    // Streaming `--file` input with `hash`
+    let tmp = std::env::temp_dir().join(format!("ferkit-cli-test-{}.txt", std::process::id()));
+    std::fs::write(&tmp, b"FerKit").unwrap();
+    let hashed = ferkit_bin()
+        .args([
+            "run",
+            "hash",
+            "--file",
+            tmp.to_str().unwrap(),
+            "-o",
+            "algorithm=sha256",
+            "-n",
+        ])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert!(hashed.status.success());
+    assert_eq!(hashed.stdout.len(), 64);
+
+    // Empty-input tool (`id-gen`) works with closed stdin and no inline arg
+    let id_gen = run_with_stdin(&["run", "id-gen", "-o", "kind=ulid", "-n"], "");
+    assert!(id_gen.status.success());
+    assert_eq!(id_gen.stdout.len(), 26);
+
+    // Two-pane `text-diff` with inline `--right`
+    let diff = ferkit_bin()
+        .args([
+            "run",
+            "text-diff",
+            "line1\nline2\n",
+            "--right",
+            "line1\nline2-edited\n",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(diff.status.success());
+    let dv: Value = serde_json::from_slice(&diff.stdout).unwrap();
+    assert_eq!(dv["ok"], true);
+    assert_eq!(dv["data"]["additions"], 1);
+    assert_eq!(dv["data"]["removals"], 1);
+
+    // Two-pane `json-diff` with inline `--right`
+    let jdiff = ferkit_bin()
+        .args([
+            "run",
+            "json-diff",
+            r#"{"a":1,"b":2}"#,
+            "--right",
+            r#"{"a":1,"b":3,"c":4}"#,
+            "-o",
+            "format=json-patch",
+        ])
+        .output()
+        .unwrap();
+    assert!(jdiff.status.success());
+    let jpatch: Value = serde_json::from_slice(&jdiff.stdout).unwrap();
+    assert_eq!(jpatch.as_array().unwrap().len(), 2);
+
+    // Two-pane `list-compare` with inline `--right`
+    let lcmp = ferkit_bin()
+        .args([
+            "run",
+            "list-compare",
+            "alpha\nbeta\n",
+            "--right",
+            "beta\ngamma\n",
+            "-o",
+            "operation=intersection",
+            "-n",
+        ])
+        .output()
+        .unwrap();
+    assert!(lcmp.status.success());
+    assert_eq!(String::from_utf8_lossy(&lcmp.stdout), "beta");
+
+    // Conflicting inline input + `--file` must be rejected by clap
+    let conflict = ferkit_bin()
+        .args(["run", "hash", "inline", "--file", "/tmp/does-not-matter"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+}
+
+#[test]
+fn cli_pipe_detect_and_completions_work_end_to_end() {
+    // Multi-step pipeline with per-step options & JSON trace output
+    let piped = ferkit_bin()
+        .args([
+            "pipe",
+            "url-decode | base64-decode | json-format indent=2 sort_keys=true",
+            "eyJiIjoxLCJhIjoyfQ%3D%3D",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(piped.status.success());
+    let pv: Value = serde_json::from_slice(&piped.stdout).unwrap();
+    assert_eq!(pv["ok"], true);
+    assert_eq!(pv["meta"]["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(pv["data"]["a"], 2);
+
+    // Pipeline starting with an empty-input generator (`id-gen | hash`)
+    let gen_pipe = run_with_stdin(
+        &[
+            "pipe",
+            "id-gen kind=uuid-v7 count=1 | hash algorithm=sha256",
+            "-n",
+        ],
+        "",
+    );
+    assert!(gen_pipe.status.success());
+    assert_eq!(gen_pipe.stdout.len(), 64);
+
+    // Smart detect & `--apply`
+    let det = ferkit_bin()
+        .args(["detect", r#"{"k":1}"#, "--output", "json"])
+        .output()
+        .unwrap();
+    assert!(det.status.success());
+    let dv: Value = serde_json::from_slice(&det.stdout).unwrap();
+    assert_eq!(dv["ok"], true);
+    assert_eq!(dv["data"][0]["tool_id"], "json-format");
+
+    let applied = ferkit_bin()
+        .args(["detect", r#"{"k":1}"#, "--apply"])
+        .output()
+        .unwrap();
+    assert!(applied.status.success());
+    assert!(String::from_utf8_lossy(&applied.stdout).contains("\"k\": 1"));
+
+    // Completions generation
+    let comp = ferkit_bin().args(["completions", "zsh"]).output().unwrap();
+    assert!(comp.status.success());
+    assert!(String::from_utf8_lossy(&comp.stdout).contains("#compdef ferkit"));
+}
+
+#[test]
+fn mcp_stdio_server_handles_full_jsonrpc_2_0_lifecycle_and_validation() {
+    let requests = [
+        // 1. initialize with 2025-06-18
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"} }
+        })
+        .to_string(),
+        // 2. notification (no id -> must NOT emit response)
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        })
+        .to_string(),
+        // 3. ping
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string(),
+        // 4. tools/list (112 atomic tools + ferkit_pipeline + ferkit_detect = 114)
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
+        // 5. valid tools/call (ferkit_json_format)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_json_format",
+                "arguments": { "input": "{\"b\":1,\"a\":2}", "sort_keys": true }
+            }
+        })
+        .to_string(),
+        // 6. valid tools/call with omitted `input` on generator (`ferkit_id_gen`)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_id_gen",
+                "arguments": { "kind": "ulid", "count": 1 }
+            }
+        })
+        .to_string(),
+        // 7. invalid option on tools/call -> must return -32602 Invalid Params
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_json_format",
+                "arguments": { "input": "{}", "unknown_opt": 123 }
+            }
+        })
+        .to_string(),
+        // 8. unknown method -> -32601
+        json!({"jsonrpc": "2.0", "id": 7, "method": "no/such/method"}).to_string(),
+        // 9. invalid jsonrpc version -> -32600
+        json!({"jsonrpc": "1.0", "id": 8, "method": "ping"}).to_string(),
+        // 10. malformed JSON -> -32700
+        "{not valid json".to_owned(),
+    ];
+
+    let payload = format!("{}\n", requests.join("\n"));
+    let out = run_with_stdin(&["mcp"], &payload);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON-RPC response line"))
+        .collect();
+
+    // 10 requests minus 1 notification = 9 responses
+    assert_eq!(lines.len(), 9);
+
+    // 1. initialize
+    assert_eq!(lines[0]["id"], 1);
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
+
+    // 2. ping
+    assert_eq!(lines[1]["id"], 2);
+    assert!(lines[1]["result"].is_object());
+
+    // 3. tools/list (112 atomic tools + ferkit_pipeline + ferkit_detect = 114)
+    assert_eq!(lines[2]["id"], 3);
+    let tools = lines[2]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 114);
+    let id_gen = tools.iter().find(|t| t["name"] == "ferkit_id_gen").unwrap();
+    assert_eq!(id_gen["inputSchema"]["additionalProperties"], false);
+    assert!(id_gen["inputSchema"]["required"]
+        .as_array()
+        .is_none_or(Vec::is_empty));
+    for two_pane_name in [
+        "ferkit_text_diff",
+        "ferkit_json_diff",
+        "ferkit_list_compare",
+        "ferkit_json_schema_validate",
+    ] {
+        let t = tools
+            .iter()
+            .find(|t| t["name"] == two_pane_name)
+            .unwrap_or_else(|| panic!("missing MCP tool {two_pane_name}"));
+        assert_eq!(t["inputSchema"]["required"], json!(["left", "right"]));
+    }
+
+    // 4. tools/call json-format
+    assert_eq!(lines[3]["id"], 4);
+    assert_eq!(lines[3]["result"]["isError"], false);
+    let fmt_text = lines[3]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(fmt_text.find("\"a\"").unwrap() < fmt_text.find("\"b\"").unwrap());
+
+    // 5. tools/call id-gen without input
+    assert_eq!(lines[4]["id"], 5);
+    assert_eq!(lines[4]["result"]["isError"], false);
+    assert_eq!(
+        lines[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len(),
+        26
+    );
+
+    // 6. unknown option -> -32602
+    assert_eq!(lines[5]["id"], 6);
+    assert_eq!(lines[5]["error"]["code"], -32602);
+
+    // 7. unknown method -> -32601
+    assert_eq!(lines[6]["id"], 7);
+    assert_eq!(lines[6]["error"]["code"], -32601);
+
+    // 8. invalid jsonrpc version -> -32600
+    assert_eq!(lines[7]["id"], 8);
+    assert_eq!(lines[7]["error"]["code"], -32600);
+
+    // 9. parse error -> -32700
+    assert_eq!(lines[8]["error"]["code"], -32700);
+}
+
+#[test]
+fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() {
+    // Invalid category slug must fail fast with non-zero exit status
+    let bad = ferkit_bin()
+        .args(["mcp", "--categories", "not-a-category"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("json-data"));
+
+    // Scoped MCP server exposes only `json-data` (9) + `time-schedule` (2) + 2 meta tools = 13
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_json_diff",
+                "arguments": { "left": "{\"a\":1}", "right": "{\"a\":2}", "format": "json-patch" }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_hash",
+                "arguments": { "input": "blocked-by-scope" }
+            }
+        })
+        .to_string(),
+    ];
+
+    let payload = format!("{}\n", requests.join("\n"));
+    let out = run_with_stdin(
+        &["mcp", "--categories", "json-data,time-schedule"],
+        &payload,
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+
+    // 1. tools/list: 15 json-data + 5 time-schedule + 2 meta = 22
+    let tools = lines[0]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 22);
+    assert!(tools.iter().any(|t| t["name"] == "ferkit_json_diff"));
+    assert!(!tools.iter().any(|t| t["name"] == "ferkit_hash"));
+
+    // 2. in-scope two-pane json-diff call succeeds
+    assert_eq!(lines[1]["result"]["isError"], false);
+    assert!(lines[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("replace"));
+
+    // 3. out-of-scope ferkit_hash call is rejected with -32602
+    assert_eq!(lines[2]["error"]["code"], -32602);
+}

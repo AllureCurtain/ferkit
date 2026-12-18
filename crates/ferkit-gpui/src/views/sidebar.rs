@@ -1,0 +1,403 @@
+//! Left category navigation sidebar grouped by `ferkit_core::ToolCategory`,
+//! featuring pinned Favorites (`★`) and the Visual Recipe Pipeline entry.
+
+use std::sync::Arc;
+
+use ferkit_core::{DetectionMatch, Tool, ToolRegistry};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::i18n::Locale;
+use crate::theme::{category_icon, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
+use crate::workspace::FerKitWorkspace;
+
+pub fn render_sidebar(
+    registry: &ToolRegistry,
+    active_target_id: &'static str,
+    favorites: &[&'static str],
+    recent_tools: &[&'static str],
+    clipboard_match: Option<&DetectionMatch>,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let total_tools = registry.list().len();
+    let grouped = registry.by_category();
+    let is_pipeline_active = active_target_id == PIPELINE_TARGET_ID;
+
+    let mut category_sections = v_flex()
+        .id("sidebar-category-scroll")
+        .gap_4()
+        .flex_1()
+        .overflow_y_scroll()
+        .px_2()
+        .pb_4()
+        .child(
+            // Featured CyberChef-style Visual Recipe Pipeline Composer
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(IconName::Network).xsmall())
+                        .child(locale.workflows_recipes()),
+                )
+                .child(
+                    div()
+                        .id("sidebar-tool-pipeline")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .w_full()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .text_sm()
+                        .when(is_pipeline_active, |s| {
+                            s.bg(theme.sidebar_accent)
+                                .text_color(theme.sidebar_accent_foreground)
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .when(!is_pipeline_active, |s| {
+                            s.text_color(theme.sidebar_foreground)
+                                .hover(|h| h.bg(theme.list_hover))
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+                        }))
+                        .child(div().truncate().child(locale.recipe_pipeline_composer()))
+                        .when(is_pipeline_active, |s| {
+                            s.child(Icon::new(IconName::ChevronRight).xsmall())
+                        }),
+                ),
+        );
+
+    // Pinned Favorites section
+    let pinned_tools: Vec<Arc<dyn Tool>> =
+        favorites.iter().filter_map(|id| registry.get(id)).collect();
+    if !pinned_tools.is_empty() {
+        let mut fav_items = v_flex().gap_0p5();
+        for tool in pinned_tools {
+            fav_items = fav_items.child(render_tool_item(
+                tool,
+                active_target_id,
+                true,
+                "fav",
+                locale,
+                cx,
+            ));
+        }
+        category_sections = category_sections.child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(Icon::new(IconName::StarFill).xsmall())
+                                .child(locale.favorites_label(favorites.len())),
+                        ),
+                )
+                .child(fav_items),
+        );
+    }
+
+    // Recently Used tools section (MRU order, capped at 8)
+    let recent_resolved: Vec<Arc<dyn Tool>> = recent_tools
+        .iter()
+        .filter_map(|id| registry.get(id))
+        .collect();
+    if !recent_resolved.is_empty() {
+        let recent_count = recent_resolved.len();
+        let mut recent_items = v_flex().gap_0p5();
+        for tool in recent_resolved {
+            let is_fav = favorites.contains(&tool.id());
+            recent_items = recent_items.child(render_tool_item(
+                tool,
+                active_target_id,
+                is_fav,
+                "recent",
+                locale,
+                cx,
+            ));
+        }
+        category_sections = category_sections.child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(Icon::new(IconName::GalleryVerticalEnd).xsmall())
+                                .child(locale.recents_label(recent_count)),
+                        ),
+                )
+                .child(recent_items),
+        );
+    }
+
+    for (category, tools) in grouped {
+        let cat_icon = category_icon(category);
+        let tool_count = tools.len();
+        let mut items = v_flex().gap_0p5();
+
+        for tool in tools {
+            let is_fav = favorites.contains(&tool.id());
+            items = items.child(render_tool_item(
+                tool,
+                active_target_id,
+                is_fav,
+                "cat",
+                locale,
+                cx,
+            ));
+        }
+
+        category_sections = category_sections.child(
+            v_flex()
+                .gap_1()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(Icon::new(cat_icon).xsmall())
+                                .child(locale.category_name(category)),
+                        )
+                        .child(format!("{tool_count}")),
+                )
+                .child(items),
+        );
+    }
+
+    v_flex()
+        .w(px(SIDEBAR_WIDTH))
+        .h_full()
+        .flex_shrink_0()
+        .bg(theme.sidebar)
+        .border_r_1()
+        .border_color(theme.sidebar_border)
+        .child(
+            // Cmd+K quick search trigger
+            div().flex_shrink_0().px_3().pt_3().pb_2p5().child(
+                div()
+                    .id("sidebar-search-trigger")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(theme.ring))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_command_palette(window, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(IconName::Search).xsmall())
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(locale.search_tools_hint(total_tools)),
+                            ),
+                    )
+                    .child(Kbd::label(if cfg!(target_os = "macos") {
+                        "⌘K"
+                    } else {
+                        "Ctrl+K"
+                    })),
+            ),
+        )
+        .child(render_detection_banner(clipboard_match, locale, cx))
+        .child(category_sections)
+}
+
+fn render_tool_item(
+    tool: Arc<dyn Tool>,
+    active_tool_id: &'static str,
+    is_favorite: bool,
+    id_prefix: &'static str,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+    let is_active = tool.id() == active_tool_id;
+    let tool_id = tool.id();
+    let display_name = locale.tool_name(tool.id(), tool.name());
+
+    h_flex()
+        .items_center()
+        .justify_between()
+        .gap_1()
+        .w_full()
+        .px_2()
+        .py_1()
+        .rounded(px(6.0))
+        .when(is_active, |s| {
+            s.bg(theme.sidebar_accent)
+                .text_color(theme.sidebar_accent_foreground)
+                .font_weight(FontWeight::MEDIUM)
+        })
+        .when(!is_active, |s| {
+            s.text_color(theme.sidebar_foreground)
+                .hover(|h| h.bg(theme.list_hover))
+        })
+        .child(
+            div()
+                .id(SharedString::from(format!(
+                    "sidebar-{id_prefix}-tool-{tool_id}"
+                )))
+                .flex_1()
+                .min_w_0()
+                .py_0p5()
+                .cursor_pointer()
+                .text_sm()
+                .truncate()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_tool(tool_id, false, window, cx);
+                }))
+                .child(display_name),
+        )
+        .child(
+            Button::new(SharedString::from(format!(
+                "sidebar-{id_prefix}-fav-{tool_id}"
+            )))
+            .ghost()
+            .xsmall()
+            .icon(if is_favorite {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            })
+            .tooltip(if is_favorite {
+                locale.unpin_favorite_tip()
+            } else {
+                locale.pin_favorite_tip()
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_favorite_tool(tool_id, cx);
+            })),
+        )
+}
+
+fn render_detection_banner(
+    clipboard_match: Option<&DetectionMatch>,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
+    let theme = cx.theme().clone();
+
+    div().flex_shrink_0().px_3().pb_3().child(
+        v_flex()
+            .gap_1p5()
+            .p_2()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(if clipboard_match.is_some() {
+                theme.info
+            } else {
+                theme.sidebar_border
+            })
+            .bg(theme.background)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(Icon::new(IconName::Inbox).xsmall())
+                            .child(locale.smart_detect()),
+                    )
+                    .child(
+                        Button::new("sidebar-refresh-clipboard")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(locale.refresh_clipboard_tip())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_clipboard(false, window, cx);
+                            })),
+                    ),
+            )
+            .child(match clipboard_match {
+                Some(m) => {
+                    let localized_name = locale.tool_name(m.tool_id, m.tool_name);
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(format!("{localized_name} ({:.0}%)", m.confidence * 100.0)),
+                        )
+                        .child(
+                            Button::new("sidebar-apply-detected")
+                                .outline()
+                                .xsmall()
+                                .label(locale.apply_clipboard())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.apply_clipboard_match(window, cx);
+                                })),
+                        )
+                        .into_any_element()
+                }
+                None => div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(locale.clipboard_idle())
+                    .into_any_element(),
+            }),
+    )
+}

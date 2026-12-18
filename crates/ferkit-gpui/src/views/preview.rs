@@ -1,0 +1,563 @@
+//! Live visual preview renderer for image, QR code, barcode, SVG, color, and Markdown/HTML tools.
+//!
+//! Decodes `data:image/*;base64,...` outputs, raw `<svg ...>` markup, `color-convert`
+//! JSON payloads, and `markdown-html` / `html-to-markdown` documents into native GPUI
+//! visual widgets (plus clean binary export bytes).
+
+use std::sync::Arc;
+
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::i18n::Locale;
+
+/// Parsed visual preview artifact derived from a tool's output text.
+#[derive(Clone, Debug)]
+pub enum VisualPreview {
+    /// Raster or SVG image pre-decoded into GPUI's [`RenderImage`] for instant, deterministic painting.
+    Image {
+        render_image: Arc<RenderImage>,
+        width_px: u32,
+        height_px: u32,
+        format_label: &'static str,
+        byte_len: usize,
+        is_binary_exportable: bool,
+    },
+    /// Rich color swatch + WCAG 2.1 contrast preview for `color-convert`.
+    Color(ColorPreviewData),
+    /// Rendered Markdown document preview (e.g. `html-to-markdown` or `markdown-html` TOC mode).
+    Markdown(SharedString),
+    /// Rendered HTML document preview (e.g. `markdown-html` HTML mode).
+    Html(SharedString),
+}
+
+#[derive(Clone, Debug)]
+pub struct ColorPreviewData {
+    pub hex: String,
+    pub rgb_str: String,
+    pub hsl_str: String,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub alpha: f32,
+    pub contrast_white: f64,
+    pub contrast_black: f64,
+    pub recommended_fg: String,
+}
+
+/// Decoded binary payload extracted from an output text (e.g. `data:image/png;base64,...`),
+/// used by `Save Output` to write genuine binary image files instead of text strings.
+#[derive(Clone, Debug)]
+pub struct ExportableBinary {
+    pub bytes: Vec<u8>,
+    pub extension: &'static str,
+}
+
+/// Attempts to decode a `data:image/<mime>;base64,<payload>` string into raw bytes + format.
+pub fn decode_data_uri_image(text: &str) -> Option<(ImageFormat, Vec<u8>)> {
+    let trimmed = text.trim();
+    let rest = trimmed.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    let mime = meta.split(';').next()?.trim();
+    let is_b64 = meta
+        .split(';')
+        .any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    if !is_b64 {
+        return None;
+    }
+    let format = ImageFormat::from_mime_type(mime)?;
+    let bytes = decode_base64_lenient(payload)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((format, bytes))
+}
+
+/// Extracts a saveable binary payload if the output is a `data:image/...;base64,...` URI.
+pub fn extract_exportable_binary(text: &str) -> Option<ExportableBinary> {
+    let (format, bytes) = decode_data_uri_image(text)?;
+    Some(ExportableBinary {
+        bytes,
+        extension: format.extension(),
+    })
+}
+
+fn build_image_preview(
+    format: ImageFormat,
+    bytes: Vec<u8>,
+    is_binary_exportable: bool,
+    svg_renderer: &SvgRenderer,
+) -> Option<VisualPreview> {
+    let byte_len = bytes.len();
+    let format_label = match format {
+        ImageFormat::Png => "PNG",
+        ImageFormat::Jpeg => "JPEG",
+        ImageFormat::Webp => "WebP",
+        ImageFormat::Gif => "GIF",
+        ImageFormat::Svg => "SVG",
+        ImageFormat::Bmp => "BMP",
+        ImageFormat::Ico => "ICO",
+        ImageFormat::Tiff => "TIFF",
+        ImageFormat::Pnm => "PNM",
+    };
+    let image = Image::from_bytes(format, bytes);
+    let render_image = image.to_image_data(svg_renderer.clone()).ok()?;
+    let raw_size = render_image.size(0);
+    if raw_size.width.0 <= 0 || raw_size.height.0 <= 0 {
+        return None;
+    }
+    // `SvgRenderer::render_single_frame(..., 1.0)` rasterizes at 2x (`SMOOTH_SVG_SCALE_FACTOR`)
+    // for Retina sharpness; divide by 2 to get logical SVG dimensions.
+    let scale = if format == ImageFormat::Svg { 2 } else { 1 };
+    let width_px = (raw_size.width.0 as u32 / scale).max(1);
+    let height_px = (raw_size.height.0 as u32 / scale).max(1);
+    Some(VisualPreview::Image {
+        render_image,
+        width_px,
+        height_px,
+        format_label,
+        byte_len,
+        is_binary_exportable,
+    })
+}
+
+/// Builds a [`VisualPreview`] for supported visual/media tools if the output matches.
+pub fn parse_visual_preview(
+    tool_id: &str,
+    output_text: &str,
+    svg_renderer: &SvgRenderer,
+) -> Option<VisualPreview> {
+    let trimmed = output_text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if tool_id == "color-convert" {
+        if let Some(color) = parse_color_preview(trimmed) {
+            return Some(VisualPreview::Color(color));
+        }
+    }
+
+    // Limit live rich-text DOM parsing to reasonable document sizes (<= 256 KiB) so huge outputs stay instant.
+    if trimmed.len() <= 256 * 1024 {
+        if tool_id == "markdown-html" {
+            if trimmed.starts_with('<') {
+                return Some(VisualPreview::Html(SharedString::from(trimmed.to_owned())));
+            }
+            if trimmed.contains("- [") {
+                return Some(VisualPreview::Markdown(SharedString::from(
+                    trimmed.to_owned(),
+                )));
+            }
+        } else if tool_id == "html-to-markdown" {
+            return Some(VisualPreview::Markdown(SharedString::from(
+                trimmed.to_owned(),
+            )));
+        }
+    }
+
+    // 1. Direct `data:image/*;base64,...` URI (qr-generate png-data-uri, image-inspect strip-to-*, barcode/svg data-uri)
+    if let Some((format, bytes)) = decode_data_uri_image(trimmed) {
+        return build_image_preview(format, bytes, true, svg_renderer);
+    }
+
+    // 2. HTML `<img src="data:image/...;base64,...">` wrapper (svg-placeholder html-img)
+    if let Some(idx) = trimmed.find("data:image/") {
+        let tail = &trimmed[idx..];
+        let end = tail.find(['"', '\'', ')', ' ', '\n']).unwrap_or(tail.len());
+        if let Some((format, bytes)) = decode_data_uri_image(&tail[..end]) {
+            return build_image_preview(format, bytes, true, svg_renderer);
+        }
+    }
+
+    // 3. Inline `<svg ...>...</svg>` markup (qr-generate svg, barcode-gen svg, svg-placeholder svg, xml-format svg)
+    if let Some(svg_start) = trimmed.find("<svg") {
+        if trimmed[svg_start..].contains("</svg>") {
+            let svg_bytes = trimmed.as_bytes()[svg_start..].to_vec();
+            return build_image_preview(ImageFormat::Svg, svg_bytes, false, svg_renderer);
+        }
+    }
+
+    None
+}
+
+fn parse_color_preview(json_text: &str) -> Option<ColorPreviewData> {
+    let v: serde_json::Value = serde_json::from_str(json_text).ok()?;
+    let ch = v.get("channels")?;
+    let r = ch.get("r")?.as_u64()? as u8;
+    let g = ch.get("g")?.as_u64()? as u8;
+    let b = ch.get("b")?.as_u64()? as u8;
+    let alpha = ch.get("alpha").and_then(|a| a.as_f64()).unwrap_or(1.0) as f32;
+    let wcag = v.get("wcag")?;
+    Some(ColorPreviewData {
+        hex: v.get("hex")?.as_str()?.to_owned(),
+        rgb_str: v.get("rgb")?.as_str()?.to_owned(),
+        hsl_str: v.get("hsl")?.as_str()?.to_owned(),
+        r,
+        g,
+        b,
+        alpha,
+        contrast_white: wcag
+            .get("contrast_vs_white")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(1.0),
+        contrast_black: wcag
+            .get("contrast_vs_black")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(1.0),
+        recommended_fg: wcag
+            .get("recommended_foreground")
+            .and_then(|x| x.as_str())
+            .unwrap_or("#FFFFFF")
+            .to_owned(),
+    })
+}
+
+fn decode_base64_lenient(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn rgba_to_hsla(r: u8, g: u8, b: u8, a: f32) -> Hsla {
+    let color = Rgba {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+        a: a.clamp(0.0, 1.0),
+    };
+    color.into()
+}
+
+fn wcag_grade(ratio: f64) -> &'static str {
+    if ratio >= 7.0 {
+        "AAA"
+    } else if ratio >= 4.5 {
+        "AA"
+    } else if ratio >= 3.0 {
+        "AA Large"
+    } else {
+        "Fail"
+    }
+}
+
+/// Renders the visual preview pane (image canvas or color swatch + WCAG cards).
+pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    match preview {
+        VisualPreview::Image {
+            render_image,
+            width_px,
+            height_px,
+            format_label,
+            byte_len,
+            is_binary_exportable,
+        } => {
+            let img_arc = render_image.clone();
+            let size_text = crate::theme::format_bytes(*byte_len);
+            let dims_text = format!("{width_px} × {height_px}");
+            let (nat_w, nat_h) = (*width_px as f32, *height_px as f32);
+            let fit_scale = (440.0 / nat_w).min(340.0 / nat_h).min(1.0);
+            let fit_w = (nat_w * fit_scale).max(48.0);
+            let fit_h = (nat_h * fit_scale).max(48.0);
+            v_flex()
+                .id("visual-preview-image-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .p_6()
+                .bg(theme.background)
+                .child(
+                    div()
+                        .p_4()
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(gpui_kit::white())
+                        .shadow_sm()
+                        .child(
+                            img(img_arc)
+                                .w(px(fit_w))
+                                .h(px(fit_h))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            div()
+                                .px_2()
+                                .py_0p5()
+                                .rounded(px(4.0))
+                                .bg(theme.secondary)
+                                .text_color(theme.secondary_foreground)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(*format_label),
+                        )
+                        .child(dims_text)
+                        .child("·")
+                        .child(size_text),
+                )
+                .when(*is_binary_exportable, |col| {
+                    col.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(locale.save_binary_hint()),
+                    )
+                })
+                .into_any_element()
+        }
+        VisualPreview::Color(color) => {
+            let swatch = rgba_to_hsla(color.r, color.g, color.b, color.alpha);
+            let fg_on_swatch = if color.recommended_fg == "#000000" {
+                gpui_kit::black()
+            } else {
+                gpui_kit::white()
+            };
+            let white_grade = wcag_grade(color.contrast_white);
+            let black_grade = wcag_grade(color.contrast_black);
+
+            v_flex()
+                .id("visual-preview-color-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .p_6()
+                .gap_5()
+                .bg(theme.background)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(locale.visual_preview_title()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(120.0))
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(swatch)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xl()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(fg_on_swatch)
+                                .child(color.hex.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(fg_on_swatch)
+                                .child(format!("{}  ·  {}", color.rgb_str, color.hsl_str)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .p_3()
+                                .gap_1()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(gpui_kit::white())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(swatch)
+                                        .child(format!(
+                                            "{}: {:.2}:1 ({white_grade})",
+                                            locale.color_contrast_white(),
+                                            color.contrast_white
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(swatch)
+                                        .child("Aa Bb 123 中文テスト"),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .p_3()
+                                .gap_1()
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(gpui_kit::black())
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(swatch)
+                                        .child(format!(
+                                            "{}: {:.2}:1 ({black_grade})",
+                                            locale.color_contrast_black(),
+                                            color.contrast_black
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(swatch)
+                                        .child("Aa Bb 123 中文テスト"),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        }
+        VisualPreview::Markdown(md) => v_flex()
+            .id("visual-preview-markdown-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .p_5()
+            .bg(theme.background)
+            .child(
+                TextView::markdown("visual-preview-markdown-doc", md.clone())
+                    .selectable(true)
+                    .w_full(),
+            )
+            .into_any_element(),
+        VisualPreview::Html(html) => v_flex()
+            .id("visual-preview-html-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .p_5()
+            .bg(theme.background)
+            .child(
+                TextView::html("visual-preview-html-doc", html.clone())
+                    .selectable(true)
+                    .w_full(),
+            )
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[std::prelude::v1::test]
+    fn svg_previews_rasterize_vector_shapes_and_text_labels() {
+        use ferkit_core::{CancellationToken, ToolInput, ToolOptions, ToolRegistry};
+
+        let reg = ToolRegistry::with_builtin_tools();
+        let renderer = SvgRenderer::new(Arc::new(gpui_kit::assets::Assets));
+
+        // 1. barcode-gen: bars + bottom human-readable label text
+        let bc_svg = reg
+            .get("barcode-gen")
+            .unwrap()
+            .execute(
+                &ToolInput::from_text("FERKIT-2026"),
+                &ToolOptions::new(),
+                &CancellationToken::new(),
+            )
+            .unwrap()
+            .text;
+        let Some(VisualPreview::Image {
+            render_image: bc_img,
+            width_px: bc_w,
+            height_px: bc_h,
+            format_label: "SVG",
+            ..
+        }) = parse_visual_preview("barcode-gen", &bc_svg, &renderer)
+        else {
+            panic!("barcode-gen must produce an SVG RenderImage preview");
+        };
+        assert!(bc_w >= 200 && bc_h >= 80);
+        let bc_sz = bc_img.size(0);
+        let bc_bytes = bc_img.as_bytes(0).unwrap();
+        let (bw, bh) = (bc_sz.width.0 as usize, bc_sz.height.0 as usize);
+        let label_dark_px = (bh * 80 / 100..bh)
+            .flat_map(|y| (0..bw).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * bw + x) * 4;
+                bc_bytes[i] < 100 && bc_bytes[i + 1] < 100 && bc_bytes[i + 2] < 100
+            })
+            .count();
+        assert!(
+            label_dark_px > 50,
+            "barcode-gen SVG preview must rasterize visible bottom label text (got {label_dark_px} px)"
+        );
+
+        // 2. svg-placeholder: dark background + centered light label text
+        let ph_svg = reg
+            .get("svg-placeholder")
+            .unwrap()
+            .execute(
+                &ToolInput::from_text(""),
+                &ToolOptions::new(),
+                &CancellationToken::new(),
+            )
+            .unwrap()
+            .text;
+        let Some(VisualPreview::Image {
+            render_image: ph_img,
+            width_px: ph_w,
+            height_px: ph_h,
+            format_label: "SVG",
+            ..
+        }) = parse_visual_preview("svg-placeholder", &ph_svg, &renderer)
+        else {
+            panic!("svg-placeholder must produce an SVG RenderImage preview");
+        };
+        assert_eq!((ph_w, ph_h), (640, 360));
+        let ph_sz = ph_img.size(0);
+        let ph_bytes = ph_img.as_bytes(0).unwrap();
+        let (pw, ph) = (ph_sz.width.0 as usize, ph_sz.height.0 as usize);
+        let center_light_px = (ph * 30 / 100..ph * 70 / 100)
+            .flat_map(|y| (pw * 20 / 100..pw * 80 / 100).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = (y * pw + x) * 4;
+                ph_bytes[i] > 180 && ph_bytes[i + 1] > 180 && ph_bytes[i + 2] > 180
+            })
+            .count();
+        assert!(
+            center_light_px > 500,
+            "svg-placeholder SVG preview must rasterize visible centered text (got {center_light_px} px)"
+        );
+    }
+}

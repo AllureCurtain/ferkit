@@ -1,0 +1,40 @@
+//! Dynamic view components and layout archetypes for `ferkit-gpui`.
+
+pub mod command_palette;
+pub mod editor_pane;
+pub mod pipeline_canvas;
+pub mod preview;
+pub mod sidebar;
+pub mod status_bar;
+pub mod tab_strip;
+pub mod toolbar;
+
+use crate::theme::PIPELINE_TARGET_ID;
+
+/// Selects which editor layout archetype a tab/tool should mount inside the workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolViewLayout {
+    /// Standard left-input / right-output large-text editor (`EditorState` + `EditorState`).
+    DualPaneTransform,
+    /// Two editable input panes (`Left` & `Right`) paired with a virtualized native `Diff` view.
+    SideBySideDiff,
+    /// Two editable input panes on top paired with a syntax-highlighted readonly output editor below.
+    TwoPaneCompare,
+    /// Multi-step CyberChef-style visual recipe composer with per-step traces and CLI export.
+    PipelineCanvas,
+}
+
+impl ToolViewLayout {
+    pub fn for_tool(target_id: &str, is_two_pane: bool) -> Self {
+        match target_id {
+            PIPELINE_TARGET_ID => Self::PipelineCanvas,
+            "text-diff" => Self::SideBySideDiff,
+            _ if is_two_pane => Self::TwoPaneCompare,
+            _ => Self::DualPaneTransform,
+        }
+    }
+
+    pub fn is_two_pane(self) -> bool {
+        matches!(self, Self::SideBySideDiff | Self::TwoPaneCompare)
+    }
+}
