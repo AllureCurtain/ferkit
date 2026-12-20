@@ -1,0 +1,14 @@
+# cargo-audit configuration.
+# The following RUSTSEC advisories are "unmaintained" informational warnings only
+# (no known vulnerabilities / soundness issues) from transitive or pinned crates.
+[advisories]
+ignore = [
+    "RUSTSEC-2024-0436", # paste: no longer maintained (proc-macro only, build-time)
+    "RUSTSEC-2024-0449", # unsafe-libyaml: unmaintained (serde_yaml_ng transitive)
+    "RUSTSEC-2026-0192", # ttf-parser: unmaintained (resvg/gpui transitive)
+    "RUSTSEC-2026-0370", # zvariant: unmaintained (Linux desktop portal stack)
+    "RUSTSEC-2026-0371", # zbus_names: unmaintained (Linux desktop portal stack)
+    "RUSTSEC-2026-0372", # zvariant_derive: unmaintained (Linux desktop portal stack)
+    "RUSTSEC-2026-0543", # chrono: unmaintained advisory, no vulnerability
+    "RUSTSEC-2026-0555", # chrono-tz: unmaintained advisory, no vulnerability
+]

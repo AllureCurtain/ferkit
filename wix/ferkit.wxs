@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- WiX Toolset v3 installer definition for the FerKit Windows desktop + CLI bundle.
+     Build from the repository root:
+       candle -arch x64 -dVersion=0.1.0 wix\ferkit.wxs -out target\release\ferkit.wixobj
+       light -o dist\FerKit-0.1.0-windows-x64.msi target\release\ferkit.wixobj
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="FerKit"
+    Language="1033"
+    Version="$(var.Version)"
+    Manufacturer="FerKit Contributors"
+    UpgradeCode="ADA4224A-4213-4ECE-A4E2-D2DDC878AFCD">
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perUser"
+      Platform="x64"
+      Description="FerKit — offline developer toolbox (CLI, MCP server &amp; GPUI desktop app)"
+      Comments="Licensed under MIT OR Apache-2.0" />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of FerKit is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="FerKitIcon.ico" SourceFile="assets\icons\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="FerKitIcon.ico" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="INSTALLDIR" Name="FerKit">
+          <Component Id="CliBinary" Guid="04C2616A-E228-48B0-8AFC-56F29AC85BD3" Win64="yes">
+            <File Id="FerKitExe" Name="ferkit.exe" Source="target\release\ferkit.exe" KeyPath="yes" />
+          </Component>
+          <Component Id="GuiBinary" Guid="3464F83E-6975-455E-96DD-D85FC157AB4B" Win64="yes">
+            <File Id="FerKitGuiExe" Name="ferkit-gui.exe" Source="target\release\ferkit-gui.exe" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="FerKit">
+          <Component Id="ApplicationShortcut" Guid="FE7D2F69-4B50-41A7-9F4E-2F4E66526664" Win64="yes">
+            <Shortcut
+              Id="FerKitStartMenuShortcut"
+              Name="FerKit"
+              Description="FerKit developer toolbox"
+              Target="[INSTALLDIR]ferkit-gui.exe"
+              WorkingDirectory="INSTALLDIR"
+              Icon="FerKitIcon.ico" />
+            <RemoveFolder Id="RemoveApplicationProgramsFolder" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\FerKit" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="ProductFeature" Title="FerKit" Level="1">
+      <ComponentRef Id="CliBinary" />
+      <ComponentRef Id="GuiBinary" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+  </Product>
+</Wix>

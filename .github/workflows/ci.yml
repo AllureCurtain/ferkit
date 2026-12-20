@@ -25,12 +25,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Enforce rustfmt formatting
         run: cargo fmt --all -- --check
-      - name: Zero-warning Clippy on core, CLI & bench
+      - name: Zero-warning Clippy on core, CLI, bench & library tests
         run: cargo clippy -p ferkit-core -p ferkit-cli -p ferkit-bench --all-targets -- -D warnings
-      - name: Run core & CLI tests (50 tools + CLI + MCP stdio JSON-RPC 2.0)
+      - name: Run core & CLI tests (112 tools + CLI + MCP stdio JSON-RPC 2.0)
         run: cargo test -p ferkit-core -p ferkit-cli
-      - name: Run 10MB JSON, 100K-line Diff & 20MB Streaming Hash benchmark
-        run: cargo run --release -p ferkit-bench
+      - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, 8 categories)
+        run: cargo bench -p ferkit-bench -- --test
 
   desktop-gpui:
     name: GPUI Desktop, Headless UI Tests & Zero-Warning Clippy (${{ matrix.os }})
@@ -68,5 +68,44 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run isolated headless GPUI workspace tests
         run: cargo test -p ferkit-gpui
-      - name: Build release CLI (`ferkit`) & GPUI Desktop (`ferkit-gui`)
+      - name: Verify Windows atomic config overwrite persistence
+        if: runner.os == 'Windows'
+        run: "cargo test -p ferkit-gpui config::tests:: -- --nocapture"
+      - name: Build release CLI (ferkit) and GPUI Desktop (ferkit-gui)
         run: cargo build --release -p ferkit-cli -p ferkit-gpui
+
+  msrv:
+    name: MSRV check (${{ matrix.crate }} @ ${{ matrix.msrv }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: ferkit-core
+            msrv: "1.89"
+          - crate: ferkit-cli
+            msrv: "1.89"
+          - crate: ferkit-gpui
+            msrv: "1.100"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.msrv }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Check ${{ matrix.crate }} compiles on declared MSRV ${{ matrix.msrv }}
+        run: cargo check -p ${{ matrix.crate }} --all-targets
+
+  supply-chain:
+    name: cargo-deny & cargo-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: Check licenses, sources, wildcards & duplicate crates
+        run: cargo deny check bans licenses sources
+      - name: Audit dependencies for RUSTSEC advisories
+        run: cargo audit --deny warnings

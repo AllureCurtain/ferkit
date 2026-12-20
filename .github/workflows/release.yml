@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS Universal (${{ matrix.os }})
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build Universal FerKit.app + DMG
+        env:
+          FERKIT_UNIVERSAL: "1"
+          FERKIT_SKIP_CODESIGN: "1"
+        run: bash scripts/bundle-macos.sh
+      - name: Package macOS CLI tarball
+        run: |
+          VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          mkdir -p dist/pkg
+          cp dist/ferkit.universal dist/pkg/ferkit
+          chmod +x dist/pkg/ferkit
+          tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg ferkit
+          rm -rf dist/pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/FerKit-*.dmg
+            dist/ferkit-*-macos-universal.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (MSI + ZIP)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release -p ferkit-cli -p ferkit-gpui
+      - name: Package ZIP archive
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path target/release/ferkit.exe, target/release/ferkit-gui.exe, README.md, LICENSE-MIT, LICENSE-APACHE `
+            -DestinationPath "dist/ferkit-$version-windows-x64.zip" -Force
+      - name: Build MSI installer with WiX
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
+          if (-not (Get-Command candle -ErrorAction SilentlyContinue)) {
+            choco install wixtoolset -y --no-progress
+            $env:Path += ";C:\Program Files (x86)\WiX Toolset v3.14\bin"
+          }
+          candle -arch x64 -dVersion=$version wix\ferkit.wxs -out target\release\ferkit.wixobj
+          light -o "dist\FerKit-$version-windows-x64.msi" target\release\ferkit.wixobj
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/FerKit-*.msi
+            dist/ferkit-*-windows-x64.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x64 (AppImage + tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux X11/Wayland/GTK/Fontconfig dev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            libx11-dev libxi-dev libxdo-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release -p ferkit-cli -p ferkit-gpui
+      - name: Package tar.gz archive
+        run: |
+          VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          mkdir -p dist/pkg
+          cp target/release/ferkit target/release/ferkit-gui dist/pkg/
+          cp README.md LICENSE-MIT LICENSE-APACHE dist/pkg/
+          tar -czf "dist/ferkit-${VERSION}-linux-x64.tar.gz" -C dist/pkg .
+          rm -rf dist/pkg
+      - name: Build AppImage
+        run: |
+          VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          APPDIR="dist/FerKit.AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin"
+          cp target/release/ferkit target/release/ferkit-gui "$APPDIR/usr/bin/"
+          cp assets/icons/icon.png "$APPDIR/ferkit.png"
+          cp assets/icons/icon.png "$APPDIR/.DirIcon"
+          cat > "$APPDIR/ferkit.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=FerKit
+          Comment=Offline developer toolbox (CLI, MCP server & GPUI desktop app)
+          Exec=ferkit-gui
+          Icon=ferkit
+          Terminal=false
+          Categories=Development;Utility;
+          DESKTOP
+          cat > "$APPDIR/AppRun" <<'APPRUN'
+          #!/usr/bin/env bash
+          HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          exec "$HERE/usr/bin/ferkit-gui" "$@"
+          APPRUN
+          chmod +x "$APPDIR/AppRun"
+          curl -sSL -o dist/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x dist/appimagetool
+          ARCH=x86_64 dist/appimagetool --appimage-extract-and-run "$APPDIR" "dist/FerKit-${VERSION}-linux-x64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/FerKit-*.AppImage
+            dist/ferkit-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release with SHA256SUMS
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort | while read -r file; do
+            sha256sum "$file"
+          done > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
