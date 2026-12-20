@@ -906,3 +906,215 @@ fn real_user_audit_regressions_utf8_smart_detect_qr_roundtrip_and_pii() {
         }
     }
 }
+
+#[test]
+fn json_schema_path_and_patch_standard_compliance_regressions() {
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // json-schema-validate: uniqueItems compares objects independent of key order
+    // (regression for serde_json preserve_order + serialized-string comparison).
+    let duplicate_objects = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(
+            r#"[{"a":1,"b":2},{"b":2,"a":1}]"#,
+            r#"{"type":"array","uniqueItems":true}"#,
+        ),
+        &[("output", opt_s("json"))],
+    );
+    let parsed: Value = serde_json::from_str(&duplicate_objects.text).unwrap();
+    assert_eq!(parsed["valid"], false);
+    assert_eq!(parsed["error_count"], 1);
+    assert_eq!(parsed["errors"][0]["keyword"], "uniqueItems");
+
+    // Modern 2020-12 keywords: if/then/else, dependentRequired, propertyNames,
+    // contains/minContains and unevaluatedProperties.
+    let modern_schema = r#"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string" },
+            "card": { "type": "string" }
+        },
+        "if": { "properties": { "kind": { "const": "card" } }, "required": ["kind"] },
+        "then": { "required": ["card"] },
+        "dependentRequired": { "card": ["kind"] },
+        "propertyNames": { "pattern": "^[a-z]+$" },
+        "unevaluatedProperties": false
+    }"#;
+    let modern_ok = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(r#"{"kind":"card","card":"1234"}"#, modern_schema),
+        &[],
+    );
+    assert_eq!(modern_ok.structured.as_ref().unwrap()["valid"], true);
+
+    let modern_bad = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(r#"{"kind":"card","Bad":1}"#, modern_schema),
+        &[("output", opt_s("json"))],
+    );
+    let bad_json: Value = serde_json::from_str(&modern_bad.text).unwrap();
+    assert_eq!(bad_json["valid"], false);
+    let bad_keywords: Vec<&str> = bad_json["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["keyword"].as_str())
+        .collect();
+    assert!(
+        bad_keywords.contains(&"propertyNames") || bad_keywords.contains(&"unevaluatedProperties"),
+        "expected modern keyword errors, got {bad_keywords:?}"
+    );
+    assert!(bad_keywords.contains(&"required") || bad_keywords.contains(&"if"));
+
+    let dependent_bad = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(
+            r#"{"a":1}"#,
+            r#"{"type":"object","dependentRequired":{"a":["b"]}}"#,
+        ),
+        &[],
+    );
+    assert_eq!(dependent_bad.structured.as_ref().unwrap()["valid"], false);
+
+    let contains_ok = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(
+            r#"[1,5,6]"#,
+            r#"{"type":"array","contains":{"type":"integer","minimum":5},"minContains":2}"#,
+        ),
+        &[],
+    );
+    assert_eq!(contains_ok.structured.as_ref().unwrap()["valid"], true);
+    let contains_bad = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(
+            r#"[1,5]"#,
+            r#"{"type":"array","contains":{"type":"integer","minimum":5},"minContains":2}"#,
+        ),
+        &[],
+    );
+    assert_eq!(contains_bad.structured.as_ref().unwrap()["valid"], false);
+
+    // In-schema $dynamicAnchor / $dynamicRef resolves offline.
+    let dynamic_schema = r##"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://ferkit.dev/schema/dynamic",
+        "$defs": {
+            "item": { "$dynamicAnchor": "node", "type": "number" }
+        },
+        "type": "array",
+        "items": { "$dynamicRef": "#node" }
+    }"##;
+    let dynamic_ok = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(r#"[1,2.5]"#, dynamic_schema),
+        &[],
+    );
+    assert_eq!(dynamic_ok.structured.as_ref().unwrap()["valid"], true);
+    let dynamic_bad = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(r#"["x"]"#, dynamic_schema),
+        &[],
+    );
+    assert_eq!(dynamic_bad.structured.as_ref().unwrap()["valid"], false);
+
+    // Draft-07 auto-detection (boolean exclusiveMinimum).
+    let draft7_bad = run_tool(
+        &reg,
+        "json-schema-validate",
+        ToolInput::from_pair(
+            r#"{"n":5}"#,
+            r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"n":{"type":"number","exclusiveMinimum":5}}}"#,
+        ),
+        &[],
+    );
+    assert_eq!(draft7_bad.structured.as_ref().unwrap()["valid"], false);
+
+    // Remote $ref must fail offline instead of fetching http(s) resources.
+    let schema_tool = reg.get("json-schema-validate").unwrap();
+    let schema_opts = ToolOptions::from_defaults(&schema_tool.options_schema());
+    let remote_err = schema_tool
+        .execute(
+            &ToolInput::from_pair("{}", r#"{"$ref":"https://example.com/never-fetch.json"}"#),
+            &schema_opts,
+            &CancellationToken::new(),
+        )
+        .expect_err("remote $ref must not resolve offline");
+    assert!(!remote_err.to_string().is_empty());
+
+    // json-path: RFC 9535 evaluation with located paths, shorthand root, and filter syntax.
+    let path_doc = r#"{"store":{"books":[{"title":"Rust","price":35},{"title":"Go","price":20}],"tag-list":["a"]}}"#;
+    let located = run_tool(
+        &reg,
+        "json-path",
+        ToolInput::from_text(path_doc),
+        &[
+            ("expression", opt_s("$.store.books[?@.price < 30]")),
+            ("include_paths", opt_b(true)),
+        ],
+    );
+    let located_json: Value = serde_json::from_str(&located.text).unwrap();
+    assert_eq!(located_json.as_array().unwrap().len(), 1);
+    assert_eq!(located_json[0]["path"], "$.store.books[1]");
+    assert_eq!(located_json[0]["value"]["title"], "Go");
+    assert_eq!(located.structured.as_ref().unwrap()["match_count"], 1);
+
+    let shorthand = run_tool(
+        &reg,
+        "json-path",
+        ToolInput::from_text(path_doc),
+        &[("expression", opt_s("store.books[*].title"))],
+    );
+    let shorthand_json: Value = serde_json::from_str(&shorthand.text).unwrap();
+    assert_eq!(shorthand_json, serde_json::json!(["Rust", "Go"]));
+
+    // json-patch-apply: test/copy/move ops plus structured metadata.
+    let patched = run_tool(
+        &reg,
+        "json-patch-apply",
+        ToolInput::from_pair(
+            r#"{"a":1,"b":{"c":2},"list":[1,2]}"#,
+            r#"[
+                {"op":"test","path":"/a","value":1},
+                {"op":"copy","from":"/a","path":"/a_copy"},
+                {"op":"move","from":"/b/c","path":"/c_moved"},
+                {"op":"add","path":"/list/1","value":9},
+                {"op":"remove","path":"/list/0"}
+            ]"#,
+        ),
+        &[("mode", opt_s("rfc6902")), ("indent", opt_i(4))],
+    );
+    let patched_json: Value = serde_json::from_str(&patched.text).unwrap();
+    assert_eq!(patched_json["a"], 1);
+    assert_eq!(patched_json["a_copy"], 1);
+    assert_eq!(patched_json["c_moved"], 2);
+    assert_eq!(patched_json["list"], serde_json::json!([9, 2]));
+    assert_eq!(patched.structured.as_ref().unwrap()["mode"], "rfc6902");
+    assert_eq!(patched.structured.as_ref().unwrap()["ops_applied"], 5);
+    assert_eq!(patched.structured.as_ref().unwrap()["result"], patched_json);
+    assert!(patched.text.contains("\n    \"a\""));
+
+    // Failed RFC 6902 operations are rejected with the failing operation index.
+    let patch_tool = reg.get("json-patch-apply").unwrap();
+    let patch_opts = ToolOptions::from_defaults(&patch_tool.options_schema());
+    let patch_err = patch_tool
+        .execute(
+            &ToolInput::from_pair(
+                r#"{"a":1}"#,
+                r#"[{"op":"replace","path":"/a","value":2},{"op":"test","path":"/a","value":1}]"#,
+            ),
+            &patch_opts,
+            &CancellationToken::new(),
+        )
+        .expect_err("failing test op must error");
+    assert!(patch_err.to_string().contains("patch op #1"));
+}

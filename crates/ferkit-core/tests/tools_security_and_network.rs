@@ -323,6 +323,66 @@ fn aes_gcm_v2_salted_kdf_roundtrips_with_aad_and_random_salts() {
     )
     .unwrap();
     assert_eq!(phex.text, "hex-mode-test");
+
+    // Security hardening (I-04): missing key must fail instead of falling back to hardcoded secret
+    assert!(run(&reg, "aes-gcm", "sensitive", &[("mode", "encrypt")]).is_err());
+
+    // Security hardening (I-04): SM4-CBC must reject non-empty AAD rather than silently ignoring it
+    let sm4_aad_err = run(
+        &reg,
+        "aes-gcm",
+        "sensitive",
+        &[
+            ("mode", "encrypt"),
+            ("cipher", "sm4-cbc"),
+            ("key", "0123456789abcdef0123456789abcdef"),
+            ("aad", "must-fail"),
+        ],
+    );
+    assert!(sm4_aad_err.is_err());
+
+    // SM4-CBC structured output must explicitly declare `authenticated: false`
+    let sm4_enc = run(
+        &reg,
+        "aes-gcm",
+        "gm-plaintext",
+        &[
+            ("mode", "encrypt"),
+            ("cipher", "sm4-cbc"),
+            ("key", "0123456789abcdef0123456789abcdef"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(sm4_enc.structured.as_ref().unwrap()["authenticated"], false);
+    let sm4_dec = run(
+        &reg,
+        "aes-gcm",
+        &sm4_enc.text,
+        &[
+            ("mode", "decrypt"),
+            ("cipher", "sm4-cbc"),
+            ("key", "0123456789abcdef0123456789abcdef"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(sm4_dec.text, "gm-plaintext");
+
+    // SM4-CBC decryption error must be uniform for wrong key / tampered ciphertext
+    let bad_sm4 = run(
+        &reg,
+        "aes-gcm",
+        &sm4_enc.text,
+        &[
+            ("mode", "decrypt"),
+            ("cipher", "sm4-cbc"),
+            ("key", "fedcba9876543210fedcba9876543210"),
+        ],
+    );
+    assert!(bad_sm4.is_err());
+    assert!(
+        !bad_sm4.unwrap_err().to_string().contains("PKCS#7"),
+        "SM4-CBC error must not expose padding oracle details"
+    );
 }
 
 #[test]
@@ -340,14 +400,17 @@ fn totp_and_webhook_verify_cover_rfc_vectors_and_all_providers() {
     let tv: serde_json::Value = serde_json::from_str(&rfc.text).unwrap();
     assert_eq!(tv["code"], "94287082");
 
-    // Regression: otpauth://hotp/... must be rejected
-    assert!(run(
+    // HOTP (`otpauth://hotp/...`) URIs are now supported (RFC 4226 counter-based tokens)
+    let hotp = run(
         &reg,
         "totp",
-        "otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP&counter=1",
-        &[]
+        "otpauth://hotp/Test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=1&digits=6",
+        &[],
     )
-    .is_err());
+    .unwrap();
+    let hv: serde_json::Value = serde_json::from_str(&hotp.text).unwrap();
+    assert_eq!(hv["code"], "287082");
+    assert_eq!(hv["type"], "hotp");
 
     // Webhook sign + constant-time verify across all 4 providers (including uppercase hex normalization)
     let body = r#"{"event":"paid","amount":1999}"#;
@@ -401,6 +464,152 @@ fn totp_and_webhook_verify_cover_rfc_vectors_and_all_providers() {
             serde_json::from_str::<serde_json::Value>(&bad.text).unwrap()["verified"],
             false
         );
+    }
+}
+
+type Rfc6238VectorCase = (&'static str, &'static str, [(u64, &'static str); 6]);
+
+#[test]
+fn totp_and_hotp_cover_rfc_4226_and_6238_vectors() {
+    let reg = ToolRegistry::with_builtin_tools();
+    const SHA1_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+    // RFC 4226 Appendix D HOTP test vectors (secret "12345678901234567890", 6 digits).
+    let hotp_vectors = [
+        (0u64, "755224"),
+        (1, "287082"),
+        (2, "359152"),
+        (3, "969429"),
+        (4, "338314"),
+        (5, "254676"),
+        (6, "287922"),
+        (7, "162583"),
+        (8, "399871"),
+        (9, "520489"),
+    ];
+    for (counter, expected) in hotp_vectors {
+        let counter_str = counter.to_string();
+        // Explicit HOTP mode with bare Base32 secret (including counter 0).
+        let bare = run(
+            &reg,
+            "totp",
+            SHA1_SECRET,
+            &[
+                ("digits", "6"),
+                ("mode", "hotp"),
+                ("counter", counter_str.as_str()),
+            ],
+        )
+        .unwrap();
+        let bare_json: serde_json::Value = serde_json::from_str(&bare.text).unwrap();
+        assert_eq!(bare_json["code"], expected, "HOTP counter {counter}");
+        assert_eq!(bare_json["type"], "hotp");
+        assert_eq!(bare_json["counter"], counter);
+
+        // otpauth://hotp/ URI parsing and emitted URI round-trip shape.
+        let uri = format!(
+            "otpauth://hotp/FerKit:rfc4226?secret={SHA1_SECRET}&counter={counter}&digits=6"
+        );
+        let from_uri = run(&reg, "totp", &uri, &[]).unwrap();
+        let uri_json: serde_json::Value = serde_json::from_str(&from_uri.text).unwrap();
+        assert_eq!(uri_json["code"], expected, "otpauth HOTP counter {counter}");
+        assert_eq!(uri_json["type"], "hotp");
+        let emitted = uri_json["uri"].as_str().unwrap();
+        assert!(emitted.starts_with("otpauth://hotp/"));
+        assert!(emitted.contains(&format!("counter={counter}")));
+    }
+
+    // Supplying `counter` (including `0`) switches a bare Base32 secret to HOTP in auto mode.
+    for (counter, expected) in [(0u64, "755224"), (1, "287082"), (9, "520489")] {
+        let counter_str = counter.to_string();
+        let auto_hotp = run(
+            &reg,
+            "totp",
+            SHA1_SECRET,
+            &[("digits", "6"), ("counter", counter_str.as_str())],
+        )
+        .unwrap();
+        let auto_json: serde_json::Value = serde_json::from_str(&auto_hotp.text).unwrap();
+        assert_eq!(auto_json["type"], "hotp");
+        assert_eq!(auto_json["counter"], counter);
+        assert_eq!(auto_json["code"], expected);
+    }
+
+    let typed_hotp = run(
+        &reg,
+        "totp",
+        SHA1_SECRET,
+        &[("digits", "6"), ("type", "hotp")],
+    )
+    .unwrap();
+    let typed_json: serde_json::Value = serde_json::from_str(&typed_hotp.text).unwrap();
+    assert_eq!(typed_json["type"], "hotp");
+    assert_eq!(typed_json["code"], "755224");
+
+    // RFC 6238 Appendix B TOTP test vectors (8 digits, 30s period).
+    let totp_vectors: [Rfc6238VectorCase; 3] = [
+        (
+            "SHA1",
+            SHA1_SECRET,
+            [
+                (59, "94287082"),
+                (1111111109, "07081804"),
+                (1111111111, "14050471"),
+                (1234567890, "89005924"),
+                (2000000000, "69279037"),
+                (20000000000, "65353130"),
+            ],
+        ),
+        (
+            "SHA256",
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA",
+            [
+                (59, "46119246"),
+                (1111111109, "68084774"),
+                (1111111111, "67062674"),
+                (1234567890, "91819424"),
+                (2000000000, "90698825"),
+                (20000000000, "77737706"),
+            ],
+        ),
+        (
+            "SHA512",
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA",
+            [
+                (59, "90693936"),
+                (1111111109, "25091201"),
+                (1111111111, "99943326"),
+                (1234567890, "93441116"),
+                (2000000000, "38618901"),
+                (20000000000, "47863826"),
+            ],
+        ),
+    ];
+    for (algorithm, secret, vectors) in totp_vectors {
+        for (timestamp, expected) in vectors {
+            let ts = timestamp.to_string();
+            let output = run(
+                &reg,
+                "totp",
+                secret,
+                &[
+                    ("digits", "8"),
+                    ("period", "30"),
+                    ("algorithm", algorithm),
+                    ("timestamp", ts.as_str()),
+                ],
+            )
+            .unwrap();
+            let value: serde_json::Value = serde_json::from_str(&output.text).unwrap();
+            assert_eq!(
+                value["code"], expected,
+                "RFC 6238 {algorithm} vector at t={timestamp}"
+            );
+            assert_eq!(value["type"], "totp");
+            assert!(value["uri"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("otpauth://totp/")));
+        }
     }
 }
 

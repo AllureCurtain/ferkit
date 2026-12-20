@@ -1061,3 +1061,306 @@ fn smart_detector_and_utf8_safety_across_all_112_tools() {
         let _ = tool.execute(&input, &opts, &CancellationToken::new());
     }
 }
+
+#[test]
+fn phase2_standard_crate_regressions() {
+    use base64::Engine as _;
+
+    let reg = ToolRegistry::with_builtin_tools();
+
+    // html-decode: full HTML5 named entities + numeric/hex refs (beyond the old 18-entity table).
+    let html = run_tool(
+        &reg,
+        "html-decode",
+        ToolInput::from_text(
+            "&rarr; &alpha; &CounterClockwiseContourIntegral; &#x1F680; &#128512; &amp;lt; &unknown;",
+        ),
+        &[],
+    );
+    assert_eq!(html.text, "→ α ∳ 🚀 😀 &lt; &unknown;");
+
+    // punycode-qp: RFC 2045 Quoted-Printable multiline round-trip with CRLF canonicalization.
+    let qp = run_tool(
+        &reg,
+        "punycode-qp",
+        ToolInput::from_text("Hello café = 100%\nline two"),
+        &[("mode", opt_s("qp-encode"))],
+    );
+    assert!(qp.text.contains("=C3=A9"));
+    assert!(qp.text.contains("=3D"));
+    assert!(qp.text.contains("\r\n"));
+    let qp_back = run_tool(
+        &reg,
+        "punycode-qp",
+        ToolInput::from_text(&qp.text),
+        &[("mode", opt_s("qp-decode"))],
+    );
+    assert_eq!(qp_back.text, "Hello café = 100%\r\nline two");
+
+    // base-codec: bs58 vectors, base58check checksum, Bech32/Bech32m round-trips.
+    let b58 = run_tool(
+        &reg,
+        "base-codec",
+        ToolInput::from_text("Hello World"),
+        &[("encoding", opt_s("base58")), ("mode", opt_s("encode"))],
+    );
+    assert_eq!(b58.text, "JxF12TrwUP45BMd");
+    let b58_dec = run_tool(
+        &reg,
+        "base-codec",
+        ToolInput::from_text(&b58.text),
+        &[("encoding", opt_s("base58")), ("mode", opt_s("decode"))],
+    );
+    assert_eq!(b58_dec.text, "Hello World");
+
+    let b58c = run_tool(
+        &reg,
+        "base-codec",
+        ToolInput::from_text("Hello World"),
+        &[
+            ("encoding", opt_s("base58check")),
+            ("mode", opt_s("encode")),
+        ],
+    );
+    assert_eq!(b58c.text, "32UWxgjUJDXeRwy6c6Fxf");
+    let b58c_dec = run_tool(
+        &reg,
+        "base-codec",
+        ToolInput::from_text(&b58c.text),
+        &[
+            ("encoding", opt_s("base58check")),
+            ("mode", opt_s("decode")),
+        ],
+    );
+    assert_eq!(b58c_dec.text, "Hello World");
+
+    for encoding in ["bech32", "bech32m"] {
+        let encoded = run_tool(
+            &reg,
+            "base-codec",
+            ToolInput::from_text("FerKit2026"),
+            &[("encoding", opt_s(encoding)), ("mode", opt_s("encode"))],
+        );
+        assert!(encoded.text.starts_with("bc1"));
+        let decoded = run_tool(
+            &reg,
+            "base-codec",
+            ToolInput::from_text(&encoded.text),
+            &[("encoding", opt_s(encoding)), ("mode", opt_s("decode"))],
+        );
+        assert_eq!(decoded.text, "FerKit2026", "encoding={encoding}");
+        assert_eq!(
+            decoded.structured.as_ref().unwrap()["bech32_hrp"],
+            "bc",
+            "encoding={encoding}"
+        );
+    }
+
+    // cookie-parse: parsed attributes, raw Domain dot, Expires, SameSite case, and audit flags.
+    let cookie = run_tool(
+        &reg,
+        "cookie-parse",
+        ToolInput::from_text(
+            "Set-Cookie: session_id=abc123; Domain=.example.com; Path=/; \
+             Expires=Wed, 21 Oct 2026 07:28:00 GMT; Max-Age=3600; \
+             Secure; HttpOnly; SameSite=lax",
+        ),
+        &[("mode", opt_s("parse-set-cookie"))],
+    );
+    let cookie_json = cookie.structured.as_ref().unwrap();
+    let sc = &cookie_json["set_cookies"][0];
+    assert_eq!(sc["name"], "session_id");
+    assert_eq!(sc["value"], "abc123");
+    assert_eq!(sc["domain"], ".example.com");
+    assert_eq!(sc["path"], "/");
+    assert_eq!(sc["expires"], "Wed, 21 Oct 2026 07:28:00 GMT");
+    assert_eq!(sc["max_age"], 3600);
+    assert_eq!(sc["same_site"], "lax");
+    assert_eq!(sc["secure"], true);
+    assert_eq!(sc["http_only"], true);
+    assert_eq!(sc["partitioned"], false);
+    assert_eq!(sc["audit_warnings"].as_array().unwrap().len(), 0);
+
+    let parsed_cookie = run_tool(
+        &reg,
+        "cookie-parse",
+        ToolInput::from_text("Cookie: theme=dark; lang=zh-CN; token=a%20b"),
+        &[("mode", opt_s("parse-cookie"))],
+    );
+    let parsed_cookie_json = parsed_cookie.structured.as_ref().unwrap();
+    assert_eq!(parsed_cookie_json["count"], 3);
+    assert_eq!(parsed_cookie_json["cookies"]["theme"], "dark");
+    assert_eq!(parsed_cookie_json["cookies"]["lang"], "zh-CN");
+    assert_eq!(parsed_cookie_json["cookies"]["token"], "a b");
+
+    // email-inspect: multipart parsing, encoded-word subject, decoded attachment metadata.
+    let eml = "From: Alice <alice@example.com>\r\n\
+               To: Bob <bob@example.com>\r\n\
+               Subject: =?UTF-8?B?RmVyS2l0IOa1i+ivlQ==?=\r\n\
+               Message-ID: <abc@example.com>\r\n\
+               Date: Fri, 18 Dec 2026 09:00:00 +0000\r\n\
+               MIME-Version: 1.0\r\n\
+               Content-Type: multipart/mixed; boundary=\"bnd\"\r\n\
+               \r\n\
+               --bnd\r\n\
+               Content-Type: text/plain; charset=utf-8\r\n\
+               \r\n\
+               Hello FerKit!\r\n\
+               --bnd\r\n\
+               Content-Type: application/pdf; name=\"report.pdf\"\r\n\
+               Content-Disposition: attachment; filename=\"report.pdf\"\r\n\
+               Content-Transfer-Encoding: base64\r\n\
+               \r\n\
+               JVBERi0xLjQ=\r\n\
+               --bnd--\r\n";
+    let mail = run_tool(
+        &reg,
+        "email-inspect",
+        ToolInput::from_text(eml),
+        &[("mode", opt_s("parse-eml"))],
+    );
+    let mail_json = mail.structured.as_ref().unwrap();
+    assert_eq!(mail_json["from"], "Alice <alice@example.com>");
+    assert_eq!(mail_json["to"], "Bob <bob@example.com>");
+    assert_eq!(mail_json["subject"], "FerKit 测试");
+    assert_eq!(mail_json["message_id"], "<abc@example.com>");
+    assert_eq!(
+        mail_json["content_type"],
+        "multipart/mixed; boundary=\"bnd\""
+    );
+    let parts = mail_json["mime_parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["content_type"], "text/plain; charset=utf-8");
+    assert_eq!(parts[0]["body_bytes"], 13);
+    assert_eq!(parts[0]["preview"], "Hello FerKit!");
+    assert_eq!(
+        parts[1]["content_type"],
+        "application/pdf; name=\"report.pdf\""
+    );
+    assert_eq!(parts[1]["transfer_encoding"], "base64");
+    assert_eq!(
+        parts[1]["disposition"],
+        "attachment; filename=\"report.pdf\""
+    );
+    assert_eq!(parts[1]["filename"], "report.pdf");
+    assert_eq!(parts[1]["body_bytes"], 8);
+    assert_eq!(parts[1]["preview"], "%PDF-1.4");
+    assert_eq!(mail_json["body_preview"], "Hello FerKit!");
+
+    // image-inspect: real EXIF parsing (TIFF IFD0 layout like Pillow writes) + GPS,
+    // and no metadata false positives on a clean PNG.
+    let mut base_jpeg = Vec::new();
+    let img = image::RgbImage::from_pixel(2, 2, image::Rgb([0x33, 0x66, 0x99]));
+    img.write_to(
+        &mut std::io::Cursor::new(&mut base_jpeg),
+        image::ImageFormat::Jpeg,
+    )
+    .unwrap();
+
+    const DATA_OFFSET: u32 = 8 + 2 + 9 * 12 + 4;
+    const GPS_OFFSET: u32 = DATA_OFFSET + 3 * 8 + 20;
+    const GPS_DATA_OFFSET: u32 = GPS_OFFSET + 2 + 6 * 12 + 4;
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"MM\x00\x2a\x00\x00\x00\x08");
+    tiff.extend_from_slice(&9u16.to_be_bytes());
+    let push_entry = |tiff: &mut Vec<u8>, tag: u16, typ: u16, count: u32, value: [u8; 4]| {
+        tiff.extend_from_slice(&tag.to_be_bytes());
+        tiff.extend_from_slice(&typ.to_be_bytes());
+        tiff.extend_from_slice(&count.to_be_bytes());
+        tiff.extend_from_slice(&value);
+    };
+    push_entry(&mut tiff, 0x010f, 2, 3, *b"FK\0\0");
+    push_entry(&mut tiff, 0x0110, 2, 3, *b"M1\0\0");
+    push_entry(&mut tiff, 0x0112, 3, 1, [0, 6, 0, 0]);
+    push_entry(&mut tiff, 0x829a, 5, 1, DATA_OFFSET.to_be_bytes());
+    push_entry(&mut tiff, 0x829d, 5, 1, (DATA_OFFSET + 8).to_be_bytes());
+    push_entry(&mut tiff, 0x8825, 4, 1, GPS_OFFSET.to_be_bytes());
+    push_entry(&mut tiff, 0x8827, 3, 1, [0, 200, 0, 0]);
+    push_entry(&mut tiff, 0x9003, 2, 20, (DATA_OFFSET + 24).to_be_bytes());
+    push_entry(&mut tiff, 0x920a, 5, 1, (DATA_OFFSET + 16).to_be_bytes());
+    tiff.extend_from_slice(&0u32.to_be_bytes());
+    assert_eq!(tiff.len(), DATA_OFFSET as usize);
+    for (num, den) in [(1u32, 125u32), (28, 10), (50, 1)] {
+        tiff.extend_from_slice(&num.to_be_bytes());
+        tiff.extend_from_slice(&den.to_be_bytes());
+    }
+    tiff.extend_from_slice(b"2026:12:20 10:30:00\0");
+    assert_eq!(tiff.len(), GPS_OFFSET as usize);
+
+    tiff.extend_from_slice(&6u16.to_be_bytes());
+    push_entry(&mut tiff, 1, 2, 2, *b"N\0\0\0");
+    push_entry(&mut tiff, 2, 5, 3, GPS_DATA_OFFSET.to_be_bytes());
+    push_entry(&mut tiff, 3, 2, 2, *b"W\0\0\0");
+    push_entry(&mut tiff, 4, 5, 3, (GPS_DATA_OFFSET + 24).to_be_bytes());
+    push_entry(&mut tiff, 5, 1, 1, [0, 0, 0, 0]);
+    push_entry(&mut tiff, 6, 5, 1, (GPS_DATA_OFFSET + 48).to_be_bytes());
+    tiff.extend_from_slice(&0u32.to_be_bytes());
+    assert_eq!(tiff.len(), GPS_DATA_OFFSET as usize);
+    for (num, den) in [(37u32, 1u32), (46, 1), (30, 1)] {
+        tiff.extend_from_slice(&num.to_be_bytes());
+        tiff.extend_from_slice(&den.to_be_bytes());
+    }
+    for (num, den) in [(122u32, 1u32), (25, 1), (10, 1)] {
+        tiff.extend_from_slice(&num.to_be_bytes());
+        tiff.extend_from_slice(&den.to_be_bytes());
+    }
+    tiff.extend_from_slice(&155u32.to_be_bytes());
+    tiff.extend_from_slice(&10u32.to_be_bytes());
+
+    let mut app1 = b"Exif\0\0".to_vec();
+    app1.extend_from_slice(&tiff);
+    let mut exif_jpeg = Vec::new();
+    exif_jpeg.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+    exif_jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
+    exif_jpeg.extend_from_slice(&app1);
+    exif_jpeg.extend_from_slice(&base_jpeg[2..]);
+    let exif_uri = format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&exif_jpeg)
+    );
+    let inspected = run_tool(
+        &reg,
+        "image-inspect",
+        ToolInput::from_text(exif_uri),
+        &[("mode", opt_s("inspect"))],
+    );
+    let data = inspected.structured.as_ref().unwrap();
+    assert_eq!(data["has_exif"], true);
+    assert_eq!(data["metadata_detected"], true);
+    let exif = &data["exif"];
+    assert_eq!(exif["make"], "FK");
+    assert_eq!(exif["model"], "M1");
+    assert_eq!(exif["orientation"], 6);
+    assert_eq!(exif["orientation_name"], "Rotate 90 CW");
+    assert_eq!(exif["datetime_original"], "2026-12-20 10:30:00");
+    assert!((exif["exposure_time_seconds"].as_f64().unwrap() - 0.008).abs() < 1e-9);
+    assert_eq!(exif["f_number"], 2.8);
+    assert_eq!(exif["iso"], 200);
+    assert_eq!(exif["focal_length"], 50.0);
+    assert!((exif["gps_latitude"].as_f64().unwrap() - 37.775).abs() < 1e-9);
+    assert!((exif["gps_longitude"].as_f64().unwrap() + 122.419_444_444_444_43).abs() < 1e-6);
+    assert_eq!(exif["gps_altitude"], 15.5);
+
+    let mut clean_png = Vec::new();
+    let clean = image::RgbImage::from_pixel(2, 2, image::Rgb([0x10, 0x20, 0x30]));
+    clean
+        .write_to(
+            &mut std::io::Cursor::new(&mut clean_png),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    let clean_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&clean_png)
+    );
+    let clean_out = run_tool(
+        &reg,
+        "image-inspect",
+        ToolInput::from_text(clean_uri),
+        &[("mode", opt_s("inspect"))],
+    );
+    let clean_data = clean_out.structured.as_ref().unwrap();
+    assert_eq!(clean_data["metadata_detected"], false);
+    assert_eq!(clean_data["has_exif"], false);
+    assert!(clean_data["exif"].is_null());
+}
