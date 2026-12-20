@@ -1,10 +1,12 @@
 //! `ferkit` — Fast Unix-pipe & AI-Agent friendly CLI powered by `ferkit-core`.
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 mod mcp;
 
 use std::fs;
-use std::io::{self, IsTerminal, Read};
-use std::path::PathBuf;
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -41,6 +43,14 @@ struct Cli {
     /// Do not append a trailing newline in `text` output mode (ideal for exact Unix pipes)
     #[arg(short = 'n', long = "no-newline", global = true)]
     no_newline: bool,
+
+    /// Write tool output directly to a file (automatically decodes binary outputs such as PNG/JPEG/SVG unless `--output json` or `.txt`)
+    #[arg(short = 'O', long = "out", global = true)]
+    out_file: Option<PathBuf>,
+
+    /// Emit raw decoded binary bytes directly to stdout (e.g. `ferkit run qr-generate "hi" -o render=png-data-uri --raw-binary > qr.png`)
+    #[arg(long = "raw-binary", global = true)]
+    raw_binary: bool,
 
     #[command(subcommand)]
     command: Option<Commands>,
@@ -142,7 +152,22 @@ enum ToolsAction {
     },
 }
 
+use tracing_subscriber::EnvFilter;
+
+fn init_logging() {
+    if std::env::var_os("FERKIT_LOG").is_some() {
+        let filter =
+            EnvFilter::try_from_env("FERKIT_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(io::stderr)
+            .with_target(false)
+            .try_init();
+    }
+}
+
 fn main() -> ExitCode {
+    init_logging();
     let cli = Cli::parse();
     let registry = ToolRegistry::with_builtin_tools();
 
@@ -237,6 +262,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 detected,
                 cli.output,
                 cli.no_newline,
+                cli.out_file.as_deref(),
+                cli.raw_binary,
             )?;
         }
 
@@ -290,9 +317,19 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                         "steps": report.steps,
                     }
                 });
-                println!("{}", serde_json::to_string_pretty(&envelope)?);
+                let rendered = serde_json::to_string_pretty(&envelope)?;
+                if let Some(path) = cli.out_file.as_deref() {
+                    write_output_file(path, rendered.as_bytes())?;
+                } else {
+                    println!("{rendered}");
+                }
             } else {
-                emit_plain_text(&report.final_output.text, cli.no_newline);
+                emit_binary_or_text(
+                    &report.final_output,
+                    cli.no_newline,
+                    cli.out_file.as_deref(),
+                    cli.raw_binary,
+                )?;
             }
         }
 
@@ -324,6 +361,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     Some(top.tool_id),
                     cli.output,
                     cli.no_newline,
+                    cli.out_file.as_deref(),
+                    cli.raw_binary,
                 )?;
                 return Ok(());
             }
@@ -413,6 +452,60 @@ fn emit_plain_text(text: &str, no_newline: bool) {
     }
 }
 
+fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create output directory `{}`", parent.display()))?;
+    }
+    fs::write(path, bytes)
+        .with_context(|| format!("failed to write output file `{}`", path.display()))
+}
+
+fn emit_binary_or_text(
+    out: &ferkit_core::ToolOutput,
+    no_newline: bool,
+    out_file: Option<&Path>,
+    raw_binary: bool,
+) -> Result<()> {
+    let wants_raw_text_file = out_file
+        .and_then(|p| p.extension())
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+
+    if raw_binary {
+        let owned;
+        let bytes: &[u8] = if let Some((bin_bytes, _mime)) = out.resolved_binary() {
+            owned = bin_bytes.into_owned();
+            &owned
+        } else {
+            out.text.as_bytes()
+        };
+        if let Some(path) = out_file {
+            write_output_file(path, bytes)?;
+        } else {
+            let mut stdout = io::stdout().lock();
+            stdout
+                .write_all(bytes)
+                .context("failed to write binary stdout")?;
+            stdout.flush().context("failed to flush binary stdout")?;
+        }
+        return Ok(());
+    }
+
+    if let Some(path) = out_file {
+        if !wants_raw_text_file {
+            if let Some((bin_bytes, _mime)) = out.resolved_binary() {
+                return write_output_file(path, &bin_bytes);
+            }
+        }
+        return write_output_file(path, out.text.as_bytes());
+    }
+
+    emit_plain_text(&out.text, no_newline);
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_tool_output(
     tool_id: &str,
     out: &ferkit_core::ToolOutput,
@@ -420,6 +513,8 @@ fn emit_tool_output(
     detected_type: Option<&str>,
     mode: OutputFormat,
     no_newline: bool,
+    out_file: Option<&Path>,
+    raw_binary: bool,
 ) -> Result<()> {
     if mode == OutputFormat::Json {
         let envelope = json!({
@@ -431,9 +526,14 @@ fn emit_tool_output(
                 "detected_type": detected_type,
             }
         });
-        println!("{}", serde_json::to_string_pretty(&envelope)?);
+        let rendered = serde_json::to_string_pretty(&envelope)?;
+        if let Some(path) = out_file {
+            write_output_file(path, rendered.as_bytes())?;
+        } else {
+            println!("{rendered}");
+        }
     } else {
-        emit_plain_text(&out.text, no_newline);
+        emit_binary_or_text(out, no_newline, out_file, raw_binary)?;
     }
     Ok(())
 }

@@ -394,8 +394,15 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("json-data"));
 
-    // Scoped MCP server exposes only `json-data` (9) + `time-schedule` (2) + 2 meta tools = 13
+    // Scoped MCP server exposes only `json-data` (15) + `time-schedule` (5) + 2 meta tools = 22
     let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })
+        .to_string(),
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
         json!({
             "jsonrpc": "2.0",
@@ -414,6 +421,30 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
             "params": {
                 "name": "ferkit_hash",
                 "arguments": { "input": "blocked-by-scope" }
+            }
+        })
+        .to_string(),
+        // Pipeline attempting to invoke disallowed crypto-auth tool (`hash` or `aes-gcm`) must fail
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_pipeline",
+                "arguments": { "recipe": "json-format | hash", "input": "{\"a\":1}" }
+            }
+        })
+        .to_string(),
+        // Smart detect must filter out candidates from disallowed categories (e.g. JWT is crypto-auth)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_detect",
+                "arguments": {
+                    "input": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature"
+                }
             }
         })
         .to_string(),
@@ -436,21 +467,125 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 6);
+
+    // 0. initialize
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
 
     // 1. tools/list: 15 json-data + 5 time-schedule + 2 meta = 22
-    let tools = lines[0]["result"]["tools"].as_array().unwrap();
+    let tools = lines[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), 22);
     assert!(tools.iter().any(|t| t["name"] == "ferkit_json_diff"));
     assert!(!tools.iter().any(|t| t["name"] == "ferkit_hash"));
 
     // 2. in-scope two-pane json-diff call succeeds
-    assert_eq!(lines[1]["result"]["isError"], false);
-    assert!(lines[1]["result"]["content"][0]["text"]
+    assert_eq!(lines[2]["result"]["isError"], false);
+    assert!(lines[2]["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
         .contains("replace"));
 
     // 3. out-of-scope ferkit_hash call is rejected with -32602
-    assert_eq!(lines[2]["error"]["code"], -32602);
+    assert_eq!(lines[3]["error"]["code"], -32602);
+
+    // 4. out-of-scope step inside ferkit_pipeline is rejected with -32602
+    assert_eq!(lines[4]["error"]["code"], -32602);
+    assert!(lines[4]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("disallowed by --categories policy"));
+
+    // 5. ferkit_detect never recommends tools outside allowed categories
+    assert_eq!(lines[5]["result"]["isError"], false);
+    let detected = lines[5]["result"]["structuredContent"]["result"]
+        .as_array()
+        .unwrap();
+    assert!(detected
+        .iter()
+        .all(|m| { matches!(m["category"].as_str(), Some("json_data" | "time_schedule")) }));
+}
+
+#[test]
+fn mcp_stdio_enforces_init_protocol_version_gating_and_image_content() {
+    // 1. Uninitialized call returns -32002; 2024-11-05 omits structuredContent & annotations
+    let reqs_v1 = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05" }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_qr_generate",
+                "arguments": { "input": "https://ferkit.dev", "render": "png-data-uri" }
+            }
+        })
+        .to_string(),
+    ];
+    let out = run_with_stdin(&["mcp"], &format!("{}\n", reqs_v1.join("\n")));
+    assert!(out.status.success());
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["error"]["code"], -32002);
+    assert_eq!(lines[1]["result"]["protocolVersion"], "2024-11-05");
+    assert_eq!(lines[2]["result"]["isError"], false);
+    assert!(lines[2]["result"].get("structuredContent").is_none());
+    assert_eq!(lines[2]["result"]["content"][0]["type"], "image");
+    assert_eq!(lines[2]["result"]["content"][0]["mimeType"], "image/png");
+}
+
+#[test]
+fn cli_binary_output_supports_out_file_and_raw_binary_stdout() {
+    let tmp_png = std::env::temp_dir().join(format!("ferkit-cli-qr-{}.png", std::process::id()));
+    let _ = std::fs::remove_file(&tmp_png);
+
+    let file_out = ferkit_bin()
+        .args([
+            "run",
+            "qr-generate",
+            "https://ferkit.dev",
+            "-o",
+            "render=png-data-uri",
+            "--out",
+            tmp_png.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        file_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&file_out.stderr)
+    );
+    let png_bytes = std::fs::read(&tmp_png).expect("PNG file should exist");
+    assert!(
+        png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "expected PNG magic header, got {:?}",
+        &png_bytes[..png_bytes.len().min(8)]
+    );
+    let _ = std::fs::remove_file(&tmp_png);
+
+    let raw_out = ferkit_bin()
+        .args([
+            "run",
+            "qr-generate",
+            "https://ferkit.dev",
+            "-o",
+            "render=png-data-uri",
+            "--raw-binary",
+        ])
+        .output()
+        .unwrap();
+    assert!(raw_out.status.success());
+    assert!(raw_out.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
 }

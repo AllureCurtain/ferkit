@@ -3,11 +3,16 @@
 //! Exposes every atomic tool registered in `ferkit-core` (plus `ferkit_pipeline` and `ferkit_detect`)
 //! to AI Coding Agents (Claude Code, Cursor, Codex, Windsurf, etc.) via `ferkit mcp`.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::time::Instant;
 
 use anyhow::Result;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use ferkit_core::{
-    CancellationToken, Pipeline, SmartDetector, ToolCategory, ToolInput, ToolOptions, ToolRegistry,
+    CancellationToken, Pipeline, SmartDetector, ToolCategory, ToolInput, ToolOptions, ToolOutput,
+    ToolRegistry,
 };
 use serde_json::{json, Map, Value};
 
@@ -15,11 +20,14 @@ use serde_json::{json, Map, Value};
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Stateful MCP stdio session tracking the negotiated protocol version and optional category filter.
+/// Stateful MCP stdio session tracking initialization state, negotiated protocol version,
+/// category allowlist, and in-flight cancellation tokens.
 #[derive(Debug, Default)]
 pub struct McpSession {
+    initialized: bool,
     negotiated_version: Option<&'static str>,
     allowed_categories: Option<Vec<ToolCategory>>,
+    in_flight: HashMap<String, CancellationToken>,
 }
 
 impl McpSession {
@@ -31,8 +39,10 @@ impl McpSession {
     /// Creates a new MCP session scoped to specific tool categories (still keeping `ferkit_pipeline` & `ferkit_detect`).
     pub fn with_categories(categories: Option<Vec<ToolCategory>>) -> Self {
         Self {
+            initialized: false,
             negotiated_version: None,
             allowed_categories: categories,
+            in_flight: HashMap::new(),
         }
     }
 
@@ -40,6 +50,17 @@ impl McpSession {
         self.allowed_categories
             .as_ref()
             .is_none_or(|allowed| allowed.contains(&cat))
+    }
+
+    fn supports_annotations(&self) -> bool {
+        matches!(
+            self.negotiated_version.unwrap_or(DEFAULT_PROTOCOL_VERSION),
+            "2025-03-26" | "2025-06-18"
+        )
+    }
+
+    fn supports_structured_content(&self) -> bool {
+        self.negotiated_version.unwrap_or(DEFAULT_PROTOCOL_VERSION) == "2025-06-18"
     }
 
     /// Processes a single JSON-RPC 2.0 message (returns `None` for valid notifications).
@@ -83,6 +104,18 @@ impl McpSession {
 
         // JSON-RPC 2.0 notifications omit `id` and expect no response frame.
         if is_notification {
+            if method == "notifications/cancelled" {
+                if let Some(req_key) = obj
+                    .get("params")
+                    .and_then(|p| p.get("requestId"))
+                    .map(request_id_key)
+                {
+                    if let Some(token) = self.in_flight.remove(&req_key) {
+                        token.cancel();
+                        tracing::debug!(request_id = %req_key, "cancelled in-flight MCP request");
+                    }
+                }
+            }
             return None;
         }
 
@@ -98,7 +131,8 @@ impl McpSession {
             }
         };
 
-        match method {
+        let started = Instant::now();
+        let response = match method {
             "initialize" => {
                 let requested = params.get("protocolVersion").and_then(Value::as_str);
                 let negotiated = requested
@@ -110,8 +144,10 @@ impl McpSession {
                     })
                     .unwrap_or(DEFAULT_PROTOCOL_VERSION);
                 self.negotiated_version = Some(negotiated);
+                self.initialized = true;
+                tracing::info!(protocol_version = negotiated, "MCP session initialized");
 
-                Some(rpc_ok(
+                rpc_ok(
                     req_id,
                     json!({
                         "protocolVersion": negotiated,
@@ -125,22 +161,61 @@ impl McpSession {
                             "version": env!("CARGO_PKG_VERSION")
                         }
                     }),
-                ))
+                )
             }
-            "ping" => Some(rpc_ok(req_id, json!({}))),
-            "tools/list" => Some(rpc_ok(
-                req_id,
-                json!({
-                    "tools": build_mcp_tool_list(registry, self.allowed_categories.as_deref())
-                }),
-            )),
-            "tools/call" => Some(handle_tool_call(req_id, &params, registry, self)),
-            _ => Some(rpc_err(
-                req_id,
-                -32601,
-                format!("Method not found: `{method}`"),
-            )),
-        }
+            "ping" => rpc_ok(req_id, json!({})),
+            "tools/list" => {
+                if !self.initialized {
+                    return Some(rpc_err(
+                        req_id,
+                        -32002,
+                        "Server not initialized: call `initialize` before `tools/list`",
+                    ));
+                }
+                rpc_ok(
+                    req_id,
+                    json!({
+                        "tools": build_mcp_tool_list(
+                            registry,
+                            self.allowed_categories.as_deref(),
+                            self.supports_annotations(),
+                            self.supports_structured_content(),
+                        )
+                    }),
+                )
+            }
+            "tools/call" => {
+                if !self.initialized {
+                    return Some(rpc_err(
+                        req_id,
+                        -32002,
+                        "Server not initialized: call `initialize` before `tools/call`",
+                    ));
+                }
+                let req_key = request_id_key(&req_id);
+                let cancel = CancellationToken::new();
+                self.in_flight.insert(req_key.clone(), cancel.clone());
+                let resp = handle_tool_call(req_id, &params, registry, self, &cancel);
+                self.in_flight.remove(&req_key);
+                resp
+            }
+            _ => rpc_err(req_id, -32601, format!("Method not found: `{method}`")),
+        };
+
+        tracing::debug!(
+            method = method,
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            "handled MCP request"
+        );
+        Some(response)
+    }
+}
+
+fn request_id_key(id: &Value) -> String {
+    match id {
+        Value::String(s) => format!("s:{s}"),
+        Value::Number(n) => format!("n:{n}"),
+        _ => "null".to_owned(),
     }
 }
 
@@ -164,6 +239,7 @@ pub fn run_stdio_server(
         let req: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => {
+                tracing::warn!(?err, "failed to parse incoming MCP JSON-RPC frame");
                 let resp = json!({
                     "jsonrpc": "2.0",
                     "id": Value::Null,
@@ -193,9 +269,30 @@ pub fn handle_rpc_message(req: &Value, registry: &ToolRegistry) -> Option<Value>
     session.handle_message(req, registry)
 }
 
+fn generic_output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "result": {}
+        },
+        "required": ["result"]
+    })
+}
+
+fn build_tool_annotations(idempotent: bool) -> Value {
+    json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": idempotent,
+        "openWorldHint": false
+    })
+}
+
 fn build_mcp_tool_list(
     registry: &ToolRegistry,
     allowed_categories: Option<&[ToolCategory]>,
+    include_annotations: bool,
+    include_output_schema: bool,
 ) -> Vec<Value> {
     let mut tools = Vec::with_capacity(registry.list().len() + 2);
 
@@ -235,7 +332,7 @@ fn build_mcp_tool_list(
         };
 
         let mcp_name = format!("ferkit_{}", tool.id().replace('-', "_"));
-        tools.push(json!({
+        let mut entry = json!({
             "name": mcp_name,
             "description": format!("[{}] {}", tool.name(), tool.summary()),
             "inputSchema": {
@@ -244,11 +341,18 @@ fn build_mcp_tool_list(
                 "required": required,
                 "additionalProperties": false
             }
-        }));
+        });
+        if include_annotations {
+            entry["annotations"] = build_tool_annotations(tool.is_deterministic());
+        }
+        if include_output_schema {
+            entry["outputSchema"] = generic_output_schema();
+        }
+        tools.push(entry);
     }
 
     // Meta-tool 1: Multi-step Recipe Pipeline
-    tools.push(json!({
+    let mut pipeline_entry = json!({
         "name": "ferkit_pipeline",
         "description": "Execute a multi-step deterministic FerKit recipe pipeline (e.g. `url-decode | base64-decode | json-format`)",
         "inputSchema": {
@@ -266,10 +370,17 @@ fn build_mcp_tool_list(
             "required": ["recipe", "input"],
             "additionalProperties": false
         }
-    }));
+    });
+    if include_annotations {
+        pipeline_entry["annotations"] = build_tool_annotations(false);
+    }
+    if include_output_schema {
+        pipeline_entry["outputSchema"] = generic_output_schema();
+    }
+    tools.push(pipeline_entry);
 
     // Meta-tool 2: Heuristic Smart Detection
-    tools.push(json!({
+    let mut detect_entry = json!({
         "name": "ferkit_detect",
         "description": "Run <5ms heuristic Smart Detection on an unknown string to identify JWT, Gzip, X.509 PEM, TOTP, HTTP headers, User-Agent, .env, CIDR, SQL, XML, JSON, YAML, TOML, Cron, Timestamp, Base64, etc.",
         "inputSchema": {
@@ -283,7 +394,14 @@ fn build_mcp_tool_list(
             "required": ["input"],
             "additionalProperties": false
         }
-    }));
+    });
+    if include_annotations {
+        detect_entry["annotations"] = build_tool_annotations(true);
+    }
+    if include_output_schema {
+        detect_entry["outputSchema"] = generic_output_schema();
+    }
+    tools.push(detect_entry);
 
     tools
 }
@@ -318,6 +436,7 @@ fn handle_tool_call(
     params: &Value,
     registry: &ToolRegistry,
     session: &McpSession,
+    cancel: &CancellationToken,
 ) -> Value {
     let raw_name = match params.get("name").and_then(Value::as_str) {
         Some(n) => n,
@@ -343,7 +462,7 @@ fn handle_tool_call(
         }
     };
 
-    let cancel = CancellationToken::new();
+    let emit_structured = session.supports_structured_content();
 
     if raw_name == "ferkit_pipeline" {
         if let Err(msg) = reject_unknown_keys(args, &["recipe", "input"]) {
@@ -357,11 +476,36 @@ fn handle_tool_call(
             Ok(s) => s,
             Err(msg) => return rpc_err(req_id, -32602, msg),
         };
-        let res = Pipeline::parse(recipe).and_then(|p| {
-            p.execute_with_trace(registry, &ToolInput::from_text(input), &cancel, false)
-        });
-        return match res {
-            Ok(rep) => tool_result_ok(req_id, rep.final_output.text, rep.final_output.structured),
+        let pipeline = match Pipeline::parse(recipe) {
+            Ok(p) => p,
+            Err(err) => return tool_result_err(req_id, err.to_string()),
+        };
+
+        // Enforce `--categories` policy on every step before executing anything.
+        for (idx, step) in pipeline.steps().iter().enumerate() {
+            if let Some(tool) = registry.get(&step.tool_id) {
+                if !session.category_allowed(tool.category()) {
+                    return rpc_err(
+                        req_id,
+                        -32602,
+                        format!(
+                            "step #{} tool '{}' ({}) is disallowed by --categories policy",
+                            idx + 1,
+                            tool.id(),
+                            tool.category().slug()
+                        ),
+                    );
+                }
+            }
+        }
+
+        return match pipeline.execute_with_trace(
+            registry,
+            &ToolInput::from_text(input),
+            cancel,
+            false,
+        ) {
+            Ok(rep) => tool_result_ok(req_id, &rep.final_output, emit_structured),
             Err(err) => tool_result_err(req_id, err.to_string()),
         };
     }
@@ -374,10 +518,14 @@ fn handle_tool_call(
             Ok(s) => s,
             Err(msg) => return rpc_err(req_id, -32602, msg),
         };
-        let matches = SmartDetector::detect(registry, input);
+        let matches: Vec<_> = SmartDetector::detect(registry, input)
+            .into_iter()
+            .filter(|m| session.category_allowed(m.category))
+            .collect();
         let structured = serde_json::to_value(&matches).unwrap_or(Value::Null);
         let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
-        return tool_result_ok(req_id, text, Some(structured));
+        let out = ToolOutput::with_structured(text, structured);
+        return tool_result_ok(req_id, &out, emit_structured);
     }
 
     let lookup_id = raw_name
@@ -434,24 +582,49 @@ fn handle_tool_call(
         Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
     };
 
-    match tool.execute(&tool_input, &opts, &cancel) {
-        Ok(out) => tool_result_ok(req_id, out.text, out.structured),
+    match tool.execute(&tool_input, &opts, cancel) {
+        Ok(out) => tool_result_ok(req_id, &out, emit_structured),
         Err(err) => tool_result_err(req_id, err.to_string()),
     }
 }
 
-fn tool_result_ok(req_id: Value, text: String, structured: Option<Value>) -> Value {
-    let mut result = json!({
-        "content": [
+fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Value {
+    let content = if let Some((bytes, mime)) = out.resolved_binary() {
+        if mime.starts_with("image/") {
+            json!([
+                {
+                    "type": "image",
+                    "data": STANDARD.encode(bytes.as_ref()),
+                    "mimeType": mime.as_ref()
+                }
+            ])
+        } else {
+            json!([
+                {
+                    "type": "text",
+                    "text": out.text
+                }
+            ])
+        }
+    } else {
+        json!([
             {
                 "type": "text",
-                "text": text
+                "text": out.text
             }
-        ],
+        ])
+    };
+
+    let mut result = json!({
+        "content": content,
         "isError": false
     });
-    if let Some(st) = structured {
-        result["structuredContent"] = json!({ "result": st });
+    if emit_structured {
+        let payload = out
+            .structured
+            .clone()
+            .unwrap_or_else(|| Value::String(out.text.clone()));
+        result["structuredContent"] = json!({ "result": payload });
     }
     rpc_ok(req_id, result)
 }
@@ -494,10 +667,33 @@ fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Value {
 mod tests {
     use super::*;
 
+    fn init_session(session: &mut McpSession, reg: &ToolRegistry, version: &str) -> Value {
+        session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": { "protocolVersion": version }
+                }),
+                reg,
+            )
+            .expect("initialize returns response")
+    }
+
     #[test]
     fn mcp_initialize_negotiation_list_and_call_roundtrip() {
         let reg = ToolRegistry::with_builtin_tools();
         let mut session = McpSession::new();
+
+        // Calling tools/list before initialize must return -32002
+        let pre_init = session
+            .handle_message(
+                &json!({ "jsonrpc": "2.0", "id": 100, "method": "tools/list" }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(pre_init["error"]["code"], -32002);
 
         let init_resp = session
             .handle_message(
@@ -505,13 +701,13 @@ mod tests {
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "initialize",
-                    "params": { "protocolVersion": "2024-11-05" }
+                    "params": { "protocolVersion": "2025-06-18" }
                 }),
                 &reg,
             )
             .expect("initialize returns response");
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "ferkit");
-        assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
+        assert_eq!(init_resp["result"]["protocolVersion"], "2025-06-18");
 
         // Unknown future/bogus protocol version falls back to server's latest supported revision
         let fallback_resp = handle_rpc_message(
@@ -545,6 +741,20 @@ mod tests {
         let tools = list_resp["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 114);
 
+        // Verify annotations and outputSchema on 2025-06-18
+        let json_fmt = tools
+            .iter()
+            .find(|t| t["name"] == "ferkit_json_format")
+            .unwrap();
+        assert_eq!(json_fmt["annotations"]["readOnlyHint"], true);
+        assert_eq!(json_fmt["annotations"]["destructiveHint"], false);
+        assert_eq!(json_fmt["annotations"]["idempotentHint"], true);
+        assert_eq!(json_fmt["annotations"]["openWorldHint"], false);
+        assert!(json_fmt["outputSchema"].is_object());
+
+        let id_gen = tools.iter().find(|t| t["name"] == "ferkit_id_gen").unwrap();
+        assert_eq!(id_gen["annotations"]["idempotentHint"], false);
+
         // Verify two-pane tools expose `left` + `right` schema automatically via `is_two_pane()`
         for two_pane_name in [
             "ferkit_text_diff",
@@ -565,6 +775,7 @@ mod tests {
 
         // Verify category-filtered MCP session exposes only requested categories + meta-tools
         let mut scoped = McpSession::with_categories(Some(vec![ToolCategory::TimeSchedule]));
+        init_session(&mut scoped, &reg, "2025-06-18");
         let scoped_list = scoped
             .handle_message(
                 &json!({ "jsonrpc": "2.0", "id": 10, "method": "tools/list" }),
@@ -589,6 +800,27 @@ mod tests {
             )
             .unwrap();
         assert_eq!(blocked_call["error"]["code"], -32602);
+
+        // Verify ferkit_pipeline cannot bypass --categories policy
+        let blocked_pipe = scoped
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_pipeline",
+                        "arguments": { "recipe": "hash", "input": "secret" }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(blocked_pipe["error"]["code"], -32602);
+        assert!(blocked_pipe["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("disallowed by --categories policy"));
 
         // Verify timestamp tool marks input as optional via accepts_empty_input()
         let ts_tool = tools
@@ -617,6 +849,29 @@ mod tests {
             254
         );
 
+        // Verify image output returns standard MCP ImageContent
+        let qr_resp = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_qr_generate",
+                        "arguments": { "input": "https://ferkit.dev", "render": "png-data-uri" }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(qr_resp["result"]["isError"], false);
+        assert_eq!(qr_resp["result"]["content"][0]["type"], "image");
+        assert_eq!(qr_resp["result"]["content"][0]["mimeType"], "image/png");
+        assert!(!qr_resp["result"]["content"][0]["data"]
+            .as_str()
+            .unwrap()
+            .is_empty());
+
         // Generator tool without required `input` parameter
         let lorem_resp = session
             .handle_message(
@@ -643,59 +898,101 @@ mod tests {
     }
 
     #[test]
+    fn mcp_2024_11_05_omits_structured_content_and_annotations() {
+        let reg = ToolRegistry::with_builtin_tools();
+        let mut session = McpSession::new();
+        let init = init_session(&mut session, &reg, "2024-11-05");
+        assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
+
+        let list = session
+            .handle_message(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                &reg,
+            )
+            .unwrap();
+        let first = &list["result"]["tools"][0];
+        assert!(first.get("annotations").is_none());
+        assert!(first.get("outputSchema").is_none());
+
+        let call = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_ip_cidr",
+                        "arguments": { "input": "10.20.30.5/24" }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(call["result"]["isError"], false);
+        assert!(call["result"].get("structuredContent").is_none());
+    }
+
+    #[test]
     fn mcp_strict_validation_returns_jsonrpc_errors() {
         let reg = ToolRegistry::with_builtin_tools();
+        let mut session = McpSession::new();
+        init_session(&mut session, &reg, "2025-06-18");
 
         // Missing jsonrpc 2.0 -> -32600
-        let bad_ver = handle_rpc_message(&json!({ "id": 1, "method": "ping" }), &reg).unwrap();
+        let bad_ver = session
+            .handle_message(&json!({ "id": 1, "method": "ping" }), &reg)
+            .unwrap();
         assert_eq!(bad_ver["error"]["code"], -32600);
 
         // Missing required `input` -> -32602
-        let missing_input = handle_rpc_message(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "ferkit_json_format",
-                    "arguments": {}
-                }
-            }),
-            &reg,
-        )
-        .unwrap();
+        let missing_input = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_json_format",
+                        "arguments": {}
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
         assert_eq!(missing_input["error"]["code"], -32602);
 
         // Wrong option type (indent: true instead of integer) -> -32602
-        let wrong_type = handle_rpc_message(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "ferkit_json_format",
-                    "arguments": { "input": "{}", "indent": true }
-                }
-            }),
-            &reg,
-        )
-        .unwrap();
+        let wrong_type = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_json_format",
+                        "arguments": { "input": "{}", "indent": true }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
         assert_eq!(wrong_type["error"]["code"], -32602);
 
         // Unknown argument (additionalProperties: false) -> -32602
-        let unknown_arg = handle_rpc_message(
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "ferkit_json_format",
-                    "arguments": { "input": "{}", "bogus": 123 }
-                }
-            }),
-            &reg,
-        )
-        .unwrap();
+        let unknown_arg = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_json_format",
+                        "arguments": { "input": "{}", "bogus": 123 }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
         assert_eq!(unknown_arg["error"]["code"], -32602);
     }
 }
