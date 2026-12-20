@@ -14,65 +14,224 @@ workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml_ng.workspace = true
-toml.workspace = true
-csv.workspace = true
-rmp-serde.workspace = true
-ciborium.workspace = true
-quick-xml.workspace = true
+serde_yaml_ng = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+csv = { workspace = true, optional = true }
+rmp-serde = { workspace = true, optional = true }
+ciborium = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
 ropey.workspace = true
-imara-diff.workspace = true
-jaq-core.workspace = true
-jaq-std.workspace = true
-jaq-json.workspace = true
-regex.workspace = true
-sqlformat.workspace = true
+imara-diff = { workspace = true, optional = true }
+jaq-core = { workspace = true, optional = true }
+jaq-std = { workspace = true, optional = true }
+jaq-json = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+sqlformat = { workspace = true, optional = true }
+nucleo-matcher.workspace = true
+asn1-rs = { workspace = true, optional = true }
+oid-registry = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
+strsim = { workspace = true, optional = true }
+globset = { workspace = true, optional = true }
+markdown = { workspace = true, optional = true }
+html5ever = { workspace = true, optional = true }
+jsonschema = { workspace = true, optional = true }
+serde_json_path = { workspace = true, optional = true }
+json-patch = { workspace = true, optional = true }
+kamadak-exif = { workspace = true, optional = true }
+html-escape = { workspace = true, optional = true }
+ssh-key = { workspace = true, optional = true }
+mail-parser = { workspace = true, optional = true }
+cookie = { workspace = true, optional = true }
+quoted_printable = { workspace = true, optional = true }
+bs58 = { workspace = true, optional = true }
+bech32 = { workspace = true, optional = true }
+icalendar = { workspace = true, optional = true }
+rrule = { workspace = true, optional = true }
+tiktoken-rs = { workspace = true, optional = true }
 base64.workspace = true
 hex.workspace = true
-subtle.workspace = true
-data-encoding.workspace = true
-idna.workspace = true
-urlencoding.workspace = true
-url.workspace = true
-flate2.workspace = true
-brotli.workspace = true
-zstd.workspace = true
-ipnet.workspace = true
-x509-parser.workspace = true
-jsonwebtoken.workspace = true
-sha2.workspace = true
-sha3.workspace = true
-sha1.workspace = true
-blake2.workspace = true
-blake3.workspace = true
-sm3.workspace = true
-sm4.workspace = true
-cipher.workspace = true
-hmac.workspace = true
-md-5.workspace = true
-crc32fast.workspace = true
-pbkdf2.workspace = true
-hkdf.workspace = true
-scrypt.workspace = true
-bcrypt.workspace = true
-argon2.workspace = true
-aes-gcm.workspace = true
-chacha20poly1305.workspace = true
-ed25519-dalek.workspace = true
-p256.workspace = true
-p384.workspace = true
-rsa.workspace = true
-pkcs8.workspace = true
-spki.workspace = true
-pem.workspace = true
-tiny-bip39.workspace = true
-qrcode.workspace = true
-image.workspace = true
-rqrr.workspace = true
-chrono.workspace = true
-chrono-tz.workspace = true
-cron.workspace = true
-uuid.workspace = true
-ulid.workspace = true
-rand.workspace = true
+subtle = { workspace = true, optional = true }
+data-encoding = { workspace = true, optional = true }
+idna = { workspace = true, optional = true }
+urlencoding = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
+brotli = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+ipnet = { workspace = true, optional = true }
+x509-parser = { workspace = true, optional = true }
+jsonwebtoken = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+sha3 = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
+blake2 = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
+sm3 = { workspace = true, optional = true }
+sm4 = { workspace = true, optional = true }
+cipher = { workspace = true, optional = true }
+cbc = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+hmac = { workspace = true, optional = true }
+md-5 = { workspace = true, optional = true }
+crc32fast = { workspace = true, optional = true }
+pbkdf2 = { workspace = true, optional = true }
+hkdf = { workspace = true, optional = true }
+scrypt = { workspace = true, optional = true }
+bcrypt = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
+aes-gcm = { workspace = true, optional = true }
+chacha20poly1305 = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
+p256 = { workspace = true, optional = true }
+p384 = { workspace = true, optional = true }
+rsa = { workspace = true, optional = true }
+pkcs8 = { workspace = true, optional = true }
+spki = { workspace = true, optional = true }
+pem = { workspace = true, optional = true }
+tiny-bip39 = { workspace = true, optional = true }
+qrcode = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+rqrr = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+chrono-tz = { workspace = true, optional = true }
+cron = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+ulid = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 thiserror.workspace = true
+
+[features]
+default = ["full"]
+full = [
+    "json-data",
+    "crypto-auth",
+    "codec",
+    "network-web",
+    "text-diff",
+    "format-dev",
+    "time-schedule",
+    "generate-media",
+    "tiktoken",
+]
+json-data = [
+    "dep:chrono",
+    "dep:ciborium",
+    "dep:csv",
+    "dep:jaq-core",
+    "dep:jaq-json",
+    "dep:jaq-std",
+    "dep:json-patch",
+    "dep:jsonschema",
+    "dep:quick-xml",
+    "dep:rmp-serde",
+    "dep:serde_json_path",
+    "dep:serde_yaml_ng",
+    "dep:toml",
+    "dep:url",
+    "dep:urlencoding",
+    "dep:uuid",
+]
+crypto-auth = [
+    "dep:aes-gcm",
+    "dep:argon2",
+    "dep:asn1-rs",
+    "dep:bcrypt",
+    "dep:blake2",
+    "dep:blake3",
+    "dep:cbc",
+    "dep:chacha20poly1305",
+    "dep:chrono",
+    "dep:cipher",
+    "dep:crc32fast",
+    "dep:ed25519-dalek",
+    "dep:flate2",
+    "dep:hkdf",
+    "dep:hmac",
+    "dep:jsonwebtoken",
+    "dep:md-5",
+    "dep:oid-registry",
+    "dep:p256",
+    "dep:p384",
+    "dep:pbkdf2",
+    "dep:pem",
+    "dep:pkcs8",
+    "dep:quick-xml",
+    "dep:rand",
+    "dep:regex",
+    "dep:rsa",
+    "dep:scrypt",
+    "dep:sha1",
+    "dep:sha2",
+    "dep:sha3",
+    "dep:sm3",
+    "dep:sm4",
+    "dep:spki",
+    "dep:ssh-key",
+    "dep:subtle",
+    "dep:url",
+    "dep:urlencoding",
+    "dep:x509-parser",
+    "dep:zeroize",
+]
+codec = [
+    "dep:bech32",
+    "dep:brotli",
+    "dep:bs58",
+    "dep:cookie",
+    "dep:data-encoding",
+    "dep:flate2",
+    "dep:html-escape",
+    "dep:idna",
+    "dep:mail-parser",
+    "dep:quoted_printable",
+    "dep:sha2",
+    "dep:urlencoding",
+    "dep:zstd",
+]
+network-web = [
+    "dep:chrono",
+    "dep:ipnet",
+    "dep:rand",
+    "dep:sha2",
+    "dep:url",
+    "dep:urlencoding",
+]
+text-diff = [
+    "dep:globset",
+    "dep:imara-diff",
+    "dep:regex",
+    "dep:strsim",
+]
+format-dev = [
+    "dep:chrono",
+    "dep:html5ever",
+    "dep:markdown",
+    "dep:quick-xml",
+    "dep:regex",
+    "dep:semver",
+    "dep:serde_yaml_ng",
+    "dep:sqlformat",
+]
+time-schedule = [
+    "dep:chrono",
+    "dep:chrono-tz",
+    "dep:cron",
+    "dep:icalendar",
+    "dep:rrule",
+    "dep:uuid",
+]
+generate-media = [
+    "dep:chrono",
+    "dep:image",
+    "dep:kamadak-exif",
+    "dep:qrcode",
+    "dep:rand",
+    "dep:rqrr",
+    "dep:tiny-bip39",
+    "dep:ulid",
+    "dep:uuid",
+]
+tiktoken = ["dep:tiktoken-rs"]
+[dev-dependencies]
+proptest.workspace = true

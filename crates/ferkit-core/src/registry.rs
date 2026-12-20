@@ -1,11 +1,47 @@
-//! Central tool registry supporting category grouping, alias lookup, and Cmd+K search.
+//! Central tool registry supporting category grouping, alias lookup, and fuzzy Cmd+K search.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+
 use crate::error::{ToolError, ToolResult};
 use crate::tool::{Tool, ToolCategory, ToolDescriptor};
 use crate::tools;
+
+/// Single ranked search hit returned by [`ToolRegistry::search_with_highlights`].
+#[derive(Clone)]
+pub struct SearchHit {
+    pub tool: Arc<dyn Tool>,
+    /// Composite relevance score (higher is better).
+    pub score: u32,
+    /// Sorted unique Unicode scalar (char) indices matched within `tool.name()`.
+    pub name_indices: Vec<u32>,
+    /// Sorted unique Unicode scalar (char) indices matched within `tool.id()`.
+    pub id_indices: Vec<u32>,
+}
+
+/// Runs `nucleo-matcher` fuzzy matching of `query` against `haystack`, returning the match
+/// score and sorted unique character indices in `haystack`.
+pub fn fuzzy_match_indices(haystack: &str, query: &str) -> Option<(u32, Vec<u32>)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut buf = Vec::new();
+    let mut indices = Vec::new();
+    let score = pattern.indices(
+        Utf32Str::new(haystack, &mut buf),
+        &mut matcher,
+        &mut indices,
+    )?;
+    indices.sort_unstable();
+    indices.dedup();
+    Some((score, indices))
+}
 
 /// Thread-safe registry of atomic tools shared by `ferkit-cli` and `ferkit-gpui`.
 #[derive(Clone, Default)]
@@ -120,51 +156,178 @@ impl ToolRegistry {
         grouped
     }
 
-    /// Ranked search across ID, name, aliases, keywords, and summary for `Cmd+K` palette.
+    /// Ranked fuzzy search across ID, name, aliases, keywords, and summary for `Cmd+K` palette.
     pub fn search(&self, query: &str) -> Vec<Arc<dyn Tool>> {
-        let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return self.tools.clone();
+        self.search_with_highlights(query)
+            .into_iter()
+            .map(|hit| hit.tool)
+            .collect()
+    }
+
+    /// Ranked fuzzy search returning both tools and matched character indices for UI highlighting.
+    pub fn search_with_highlights(&self, query: &str) -> Vec<SearchHit> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return self
+                .tools
+                .iter()
+                .cloned()
+                .map(|tool| SearchHit {
+                    tool,
+                    score: 0,
+                    name_indices: Vec::new(),
+                    id_indices: Vec::new(),
+                })
+                .collect();
         }
 
-        let mut scored: Vec<(i32, usize)> = self
+        let q_lower = trimmed.to_ascii_lowercase();
+        let pattern = Pattern::parse(trimmed, CaseMatching::Ignore, Normalization::Smart);
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let mut buf = Vec::new();
+
+        let mut scored: Vec<(u32, usize, Vec<u32>, Vec<u32>)> = self
             .tools
             .iter()
             .enumerate()
             .filter_map(|(idx, tool)| {
-                let mut score = 0;
-                let id = tool.id().to_ascii_lowercase();
-                let name = tool.name().to_ascii_lowercase();
-                if id == q || tool.aliases().iter().any(|a| a.eq_ignore_ascii_case(&q)) {
-                    score += 100;
-                } else if id.starts_with(&q) || name.starts_with(&q) {
-                    score += 75;
-                } else if id.contains(&q) || name.contains(&q) {
-                    score += 50;
-                }
-                if tool
-                    .keywords()
-                    .iter()
-                    .any(|kw| kw.to_ascii_lowercase().contains(&q))
+                let id = tool.id();
+                let name = tool.name();
+                let id_lower = id.to_ascii_lowercase();
+                let name_lower = name.to_ascii_lowercase();
+
+                let mut best_score: u32 = 0;
+
+                let mut id_indices = Vec::new();
+                if let Some(s) =
+                    pattern.indices(Utf32Str::new(id, &mut buf), &mut matcher, &mut id_indices)
                 {
-                    score += 35;
+                    id_indices.sort_unstable();
+                    id_indices.dedup();
+                    best_score = best_score.max(s.saturating_mul(4).saturating_add(4_000));
                 }
-                if tool.summary().to_ascii_lowercase().contains(&q) {
-                    score += 15;
+
+                let mut name_indices = Vec::new();
+                if let Some(s) = pattern.indices(
+                    Utf32Str::new(name, &mut buf),
+                    &mut matcher,
+                    &mut name_indices,
+                ) {
+                    name_indices.sort_unstable();
+                    name_indices.dedup();
+                    best_score = best_score.max(s.saturating_mul(4).saturating_add(3_000));
                 }
-                (score > 0).then_some((score, idx))
+
+                for alias in tool.aliases() {
+                    if let Some(s) = pattern.score(Utf32Str::new(alias, &mut buf), &mut matcher) {
+                        best_score = best_score.max(s.saturating_mul(3).saturating_add(2_500));
+                    }
+                }
+
+                for kw in tool.keywords() {
+                    if let Some(s) = pattern.score(Utf32Str::new(kw, &mut buf), &mut matcher) {
+                        best_score = best_score.max(s.saturating_mul(2).saturating_add(1_500));
+                    }
+                }
+
+                if let Some(s) =
+                    pattern.score(Utf32Str::new(tool.summary(), &mut buf), &mut matcher)
+                {
+                    best_score = best_score.max(s.saturating_add(500));
+                }
+
+                // Multi-word queries (e.g. "aes encrypt", "json yaml") may span multiple fields.
+                if best_score == 0 && trimmed.contains(char::is_whitespace) {
+                    let mut combined =
+                        String::with_capacity(id.len() + name.len() + tool.summary().len() + 64);
+                    combined.push_str(id);
+                    combined.push(' ');
+                    combined.push_str(name);
+                    for a in tool.aliases() {
+                        combined.push(' ');
+                        combined.push_str(a);
+                    }
+                    for k in tool.keywords() {
+                        combined.push(' ');
+                        combined.push_str(k);
+                    }
+                    combined.push(' ');
+                    combined.push_str(tool.summary());
+                    if let Some(s) = pattern.score(Utf32Str::new(&combined, &mut buf), &mut matcher)
+                    {
+                        best_score = s.saturating_add(200);
+                    }
+                }
+
+                // Boost exact and prefix hits so canonical lookups always win cleanly.
+                if id_lower == q_lower
+                    || tool
+                        .aliases()
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&q_lower))
+                {
+                    best_score = best_score.saturating_add(100_000);
+                    if id_lower == q_lower && id_indices.is_empty() {
+                        id_indices = (0..id.chars().count() as u32).collect();
+                    }
+                } else if id_lower.starts_with(&q_lower) || name_lower.starts_with(&q_lower) {
+                    best_score = best_score.saturating_add(20_000);
+                } else if id_lower.contains(&q_lower) || name_lower.contains(&q_lower) {
+                    best_score = best_score.saturating_add(8_000);
+                }
+
+                (best_score > 0).then_some((best_score, idx, name_indices, id_indices))
             })
             .collect();
 
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         scored
             .into_iter()
-            .map(|(_, idx)| Arc::clone(&self.tools[idx]))
+            .map(|(score, idx, name_indices, id_indices)| SearchHit {
+                tool: Arc::clone(&self.tools[idx]),
+                score,
+                name_indices,
+                id_indices,
+            })
             .collect()
     }
 
     /// Exports JSON Schema descriptors for all registered tools.
     pub fn describe_all(&self) -> Vec<ToolDescriptor> {
         self.tools.iter().map(|t| t.descriptor()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{fuzzy_match_indices, ToolRegistry};
+
+    #[test]
+    fn fuzzy_search_matches_abbreviations_and_returns_highlights() {
+        let reg = ToolRegistry::with_builtin_tools();
+
+        // Fuzzy non-contiguous abbreviations must match via nucleo-matcher.
+        let hits = reg.search_with_highlights("jsnfmt");
+        assert!(
+            hits.iter().take(5).any(|h| h.tool.id() == "json-format"),
+            "expected json-format in top fuzzy hits for 'jsnfmt', got: {:?}",
+            hits.iter().take(5).map(|h| h.tool.id()).collect::<Vec<_>>()
+        );
+        let jf = hits.iter().find(|h| h.tool.id() == "json-format").unwrap();
+        assert!(!jf.id_indices.is_empty());
+
+        let b64 = reg.search_with_highlights("b64dec");
+        assert!(
+            b64.iter().take(5).any(|h| h.tool.id() == "base64-decode"),
+            "expected base64-decode in top fuzzy hits for 'b64dec'"
+        );
+
+        // Exact ID/alias must still rank #1.
+        let exact = reg.search_with_highlights("jwt-decode");
+        assert_eq!(exact[0].tool.id(), "jwt-decode");
+
+        // Unicode / CJK fuzzy indices helper works cleanly.
+        let (_, cjk_idx) = fuzzy_match_indices("二维码生成与解码", "二码").unwrap();
+        assert_eq!(cjk_idx, vec![0, 2]);
     }
 }

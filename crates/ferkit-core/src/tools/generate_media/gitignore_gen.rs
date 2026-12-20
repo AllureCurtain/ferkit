@@ -1,0 +1,368 @@
+//! Offline `.gitignore` & `.dockerignore` Multi-Stack Composer (`gitignore-gen`).
+
+use std::collections::HashSet;
+
+use serde_json::json;
+
+use crate::cancel::CancellationToken;
+use crate::error::{ToolError, ToolResult};
+use crate::schema::{OptionSpec, ToolOptions};
+use crate::tool::{Tool, ToolCategory, ToolInput, ToolOutput};
+
+/// Composes deduplicated `.gitignore` or `.dockerignore` files offline from curated templates
+/// across 15+ languages, IDEs, and operating systems.
+pub struct GitignoreGenTool;
+
+impl Tool for GitignoreGenTool {
+    fn id(&self) -> &'static str {
+        "gitignore-gen"
+    }
+
+    fn name(&self) -> &'static str {
+        ".gitignore / .dockerignore Gen"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Compose clean, deduplicated .gitignore or .dockerignore files offline for any tech stack"
+    }
+
+    fn category(&self) -> ToolCategory {
+        ToolCategory::Generator
+    }
+
+    fn accepts_empty_input(&self) -> bool {
+        true
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["gitignore", "dockerignore"]
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        &[
+            "gitignore",
+            "dockerignore",
+            "git",
+            "docker",
+            "template",
+            "rust",
+            "node",
+            "python",
+            "go",
+            "java",
+        ]
+    }
+
+    fn options_schema(&self) -> Vec<OptionSpec> {
+        vec![
+            OptionSpec::select_opt(
+                "file_type",
+                "File Type",
+                "Generate a .gitignore or .dockerignore file",
+                vec!["gitignore", "dockerignore"],
+                "gitignore",
+            ),
+            OptionSpec::text_opt(
+                "stacks",
+                "Stacks (comma-separated)",
+                "Templates to merge when input is empty (rust, node, python, go, java, swift, cpp, macos, windows, linux, vscode, jetbrains, terraform, env)",
+                "rust, node, macos, vscode, env",
+            )
+            .as_wide(),
+        ]
+    }
+
+    fn output_extension(&self, options: &ToolOptions) -> &'static str {
+        match options.get_str("file_type", "gitignore") {
+            "dockerignore" => "dockerignore",
+            _ => "gitignore",
+        }
+    }
+
+    fn execute(
+        &self,
+        input: &ToolInput,
+        options: &ToolOptions,
+        cancel: &CancellationToken,
+    ) -> ToolResult<ToolOutput> {
+        cancel.check()?;
+        let raw = input.try_borrow_text()?;
+        let file_type = options.get_str("file_type", "gitignore");
+        let stack_source = if raw.trim().is_empty() {
+            options.get_str("stacks", "rust, node, macos, vscode, env")
+        } else {
+            raw.trim()
+        };
+
+        let requested: Vec<String> = stack_source
+            .split([',', '\n', ' '])
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if requested.is_empty() {
+            return Err(ToolError::InvalidInput("input is empty".to_owned()));
+        }
+
+        let mut sections = Vec::new();
+        let mut seen_patterns = HashSet::new();
+        let mut applied = Vec::new();
+        let mut unknown = Vec::new();
+
+        if file_type == "dockerignore" {
+            let mut docker_lines = vec!["# === Docker Base ===".to_owned()];
+            for p in [
+                ".git",
+                ".gitignore",
+                ".dockerignore",
+                "Dockerfile*",
+                "docker-compose*.yml",
+                "README.md",
+                "LICENSE*",
+                ".github/",
+                ".vscode/",
+                ".idea/",
+            ] {
+                if seen_patterns.insert(p.to_owned()) {
+                    docker_lines.push(p.to_owned());
+                }
+            }
+            sections.push(docker_lines.join("\n"));
+        }
+
+        for req in &requested {
+            if let Some((title, patterns)) = lookup_template(req) {
+                if applied.contains(&title) {
+                    continue;
+                }
+                applied.push(title);
+                let mut block = vec![format!("# === {title} ===")];
+                for pat in patterns {
+                    if seen_patterns.insert((*pat).to_owned()) {
+                        block.push((*pat).to_owned());
+                    }
+                }
+                sections.push(block.join("\n"));
+            } else {
+                unknown.push(req.clone());
+            }
+        }
+
+        if applied.is_empty() {
+            return Err(ToolError::InvalidInput(format!(
+                "none of `{}` matched known templates; available: rust, node, typescript, python, go, java, swift, cpp, csharp, php, ruby, terraform, macos, windows, linux, vscode, jetbrains, env",
+                unknown.join(", ")
+            )));
+        }
+
+        let header = format!(
+            "# Generated by FerKit (.{file_type})\n# Stacks: {}\n",
+            applied.join(", ")
+        );
+        let mut body = format!("{header}\n{}", sections.join("\n\n"));
+        if !unknown.is_empty() {
+            body.push_str(&format!(
+                "\n\n# Note: ignored unknown template names: {}",
+                unknown.join(", ")
+            ));
+        }
+
+        let structured = json!({
+            "file_type": file_type,
+            "applied_stacks": applied,
+            "unknown_stacks": unknown,
+            "rule_count": seen_patterns.len(),
+        });
+        Ok(ToolOutput::with_structured(body, structured))
+    }
+}
+
+fn lookup_template(key: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match key {
+        "rust" | "cargo" => Some((
+            "Rust / Cargo",
+            &[
+                "/target/",
+                "**/*.rs.bk",
+                "*.pdb",
+                "flamegraph.svg",
+                "perf.data*",
+            ],
+        )),
+        "node" | "nodejs" | "js" | "javascript" | "ts" | "typescript" | "next" | "nextjs"
+        | "react" | "vite" => Some((
+            "Node.js / TypeScript / Frontend",
+            &[
+                "node_modules/",
+                "dist/",
+                "build/",
+                ".next/",
+                ".nuxt/",
+                ".turbo/",
+                ".vite/",
+                "coverage/",
+                "*.tsbuildinfo",
+                "npm-debug.log*",
+                "yarn-debug.log*",
+                "yarn-error.log*",
+                "pnpm-debug.log*",
+            ],
+        )),
+        "python" | "py" | "django" | "fastapi" => Some((
+            "Python",
+            &[
+                "__pycache__/",
+                "*.py[cod]",
+                "*$py.class",
+                ".venv/",
+                "venv/",
+                "ENV/",
+                ".pytest_cache/",
+                ".mypy_cache/",
+                ".ruff_cache/",
+                "*.egg-info/",
+                "dist/",
+                "build/",
+                ".coverage",
+                "htmlcov/",
+            ],
+        )),
+        "go" | "golang" => Some((
+            "Go",
+            &[
+                "*.exe", "*.exe~", "*.dll", "*.so", "*.dylib", "*.test", "*.out", "vendor/",
+                "go.work",
+            ],
+        )),
+        "java" | "kotlin" | "gradle" | "maven" => Some((
+            "Java / Gradle / Maven",
+            &[
+                "*.class",
+                "*.jar",
+                "*.war",
+                "*.ear",
+                "target/",
+                ".gradle/",
+                "build/",
+                "out/",
+                "hs_err_pid*",
+            ],
+        )),
+        "swift" | "xcode" | "ios" => Some((
+            "Swift / Xcode",
+            &[
+                ".build/",
+                ".swiftpm/",
+                "DerivedData/",
+                "*.xcuserdata/",
+                "*.xcworkspace/xcuserdata/",
+                "Pods/",
+                "*.ipa",
+                "*.dSYM.zip",
+            ],
+        )),
+        "c" | "cpp" | "c++" | "cmake" => Some((
+            "C / C++ / CMake",
+            &[
+                "build/",
+                "cmake-build-*/",
+                "CMakeFiles/",
+                "CMakeCache.txt",
+                "*.o",
+                "*.obj",
+                "*.a",
+                "*.so",
+                "*.dylib",
+                "*.dll",
+                "*.exe",
+                "compile_commands.json",
+            ],
+        )),
+        "csharp" | "dotnet" | "cs" => Some((
+            "C# / .NET",
+            &["bin/", "obj/", "*.user", "*.suo", ".vs/", "packages/"],
+        )),
+        "php" | "laravel" | "composer" => Some((
+            "PHP / Composer",
+            &[
+                "vendor/",
+                "composer.phar",
+                ".phpunit.result.cache",
+                "storage/*.key",
+            ],
+        )),
+        "ruby" | "rails" => Some((
+            "Ruby / Rails",
+            &[
+                "*.gem",
+                ".bundle/",
+                "vendor/bundle/",
+                "log/*.log",
+                "tmp/",
+                "coverage/",
+            ],
+        )),
+        "terraform" | "tf" => Some((
+            "Terraform",
+            &[
+                ".terraform/",
+                "*.tfstate",
+                "*.tfstate.*",
+                "crash.log",
+                "*.tfvars",
+                "*.tfvars.json",
+                "override.tf",
+            ],
+        )),
+        "macos" | "osx" | "mac" => Some((
+            "macOS",
+            &[
+                ".DS_Store",
+                ".AppleDouble",
+                ".LSOverride",
+                "._*",
+                ".Spotlight-V100",
+                ".Trashes",
+            ],
+        )),
+        "windows" | "win" => Some((
+            "Windows",
+            &[
+                "Thumbs.db",
+                "ehthumbs.db",
+                "Desktop.ini",
+                "$RECYCLE.BIN/",
+                "*.lnk",
+            ],
+        )),
+        "linux" => Some(("Linux", &["*~", ".fuse_hidden*", ".Trash-*", ".nfs*"])),
+        "vscode" | "cursor" => Some((
+            "VS Code / Cursor",
+            &[
+                ".vscode/*",
+                "!.vscode/settings.json",
+                "!.vscode/tasks.json",
+                "!.vscode/launch.json",
+                "!.vscode/extensions.json",
+                "*.code-workspace",
+            ],
+        )),
+        "jetbrains" | "intellij" | "idea" => Some((
+            "JetBrains IDEs",
+            &[".idea/", "*.iml", "*.iws", "*.ipr", "cmake-build-*/"],
+        )),
+        "env" | "secrets" | "dotenv" => Some((
+            "Environment & Secrets",
+            &[
+                ".env",
+                ".env.local",
+                ".env.*.local",
+                "*.pem",
+                "*.key",
+                "*.p12",
+                "credentials.json",
+            ],
+        )),
+        _ => None,
+    }
+}

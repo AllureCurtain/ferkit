@@ -25,7 +25,7 @@ strip = "symbols"
 opt-level = 3
 
 [workspace.dependencies]
-ferkit-core = { path = "crates/ferkit-core" }
+ferkit-core = { path = "crates/ferkit-core", version = "0.1.0" }
 
 # Serialization, Binary Formats & Data Formats
 serde = { version = "1.0", features = ["derive"] }
@@ -46,6 +46,32 @@ jaq-std = "3.0"
 jaq-json = { version = "2.0", features = ["serde"] }
 regex = "1.13"
 sqlformat = "0.5"
+nucleo-matcher = "0.3"
+asn1-rs = "0.7"
+oid-registry = { version = "0.8", features = ["registry", "crypto", "x500", "x509", "nist_algs", "pkcs1", "pkcs7", "pkcs9", "pkcs12", "x962"] }
+semver = "1.0"
+strsim = "0.11"
+globset = "0.4"
+markdown = "1.0"
+html5ever = "0.27"
+jsonschema = { version = "0.66", default-features = false }
+serde_json_path = "0.7"
+json-patch = "6"
+kamadak-exif = "0.6"
+html-escape = "0.3"
+ssh-key = { version = "0.7", features = ["crypto", "encryption"] }
+mail-parser = "0.11"
+cookie = "0.18"
+quoted_printable = "0.5"
+bs58 = "0.5"
+bech32 = "0.12"
+icalendar = { version = "0.17", features = ["recurrence"] }
+rrule = "0.14"
+tiktoken-rs = "0.12"
+
+# Testing & Benchmarking
+proptest = "1.12"
+criterion = "0.8"
 
 # Codec, Compression, QR, Network, Auth & Crypto
 base64 = "0.23"
@@ -67,8 +93,10 @@ sha1 = "0.11"
 blake2 = "0.11"
 blake3 = "1.8"
 sm3 = "0.5"
-sm4 = "0.6"
-cipher = "0.5"
+sm4 = { version = "0.6", features = ["zeroize"] }
+cipher = { version = "0.5", features = ["alloc", "block-padding", "zeroize"] }
+cbc = { version = "0.2", features = ["alloc", "block-padding", "zeroize"] }
+zeroize = { version = "1.9", features = ["alloc"] }
 hmac = "0.13"
 md-5 = "0.11"
 crc32fast = "1.5"
@@ -105,6 +133,10 @@ anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
 clap_complete = "4.5"
 dirs = "6.0"
+tempfile = "3.27"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+rust-i18n = "4.2"
 
 # Desktop UI & System Integration
 gpui-kit = { version = "1.0", features = [

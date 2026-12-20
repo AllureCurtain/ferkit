@@ -86,18 +86,18 @@ fn registry_contains_112_unique_tools_across_all_8_categories() {
 #[test]
 fn registry_try_register_rejects_collisions_and_register_replaces_in_place() {
     let mut reg = ToolRegistry::new();
-    reg.try_register(ferkit_core::tools::json::JsonFormatTool)
+    reg.try_register(ferkit_core::tools::json_data::JsonFormatTool)
         .expect("first registration succeeds");
     assert_eq!(reg.list().len(), 1);
 
     // Duplicate ID must fail with try_register
     let err = reg
-        .try_register(ferkit_core::tools::json::JsonFormatTool)
+        .try_register(ferkit_core::tools::json_data::JsonFormatTool)
         .expect_err("duplicate registration must fail");
     assert!(err.to_string().contains("duplicate"));
 
     // register() replaces in-place without adding a ghost duplicate
-    reg.register(ferkit_core::tools::json::JsonFormatTool);
+    reg.register(ferkit_core::tools::json_data::JsonFormatTool);
     assert_eq!(reg.list().len(), 1);
 }
 

@@ -1,0 +1,360 @@
+//! JSON formatting, minification, key sorting, and `jaq` (jq-compatible) querying.
+
+use std::io::Write;
+
+use jaq_core::load::{Arena, File, Loader};
+use jaq_core::{data, unwrap_valr, Compiler, Ctx, Vars};
+use jaq_json::Val;
+use serde_json::{Map, Value};
+
+use crate::cancel::CancellationToken;
+use crate::error::{ToolError, ToolResult};
+use crate::schema::{OptionSpec, ToolOptions};
+use crate::tool::{Confidence, Tool, ToolCategory, ToolInput, ToolOutput, ToolSample};
+
+/// Formats, minifies, validates, and optionally sorts keys of JSON documents.
+pub struct JsonFormatTool;
+
+impl Tool for JsonFormatTool {
+    fn id(&self) -> &'static str {
+        "json-format"
+    }
+
+    fn name(&self) -> &'static str {
+        "JSON Formatter & Validator"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Format, minify, validate, and recursively sort keys of JSON payloads"
+    }
+
+    fn category(&self) -> ToolCategory {
+        ToolCategory::JsonData
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["json", "json-fmt"]
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        &["json", "prettify", "minify", "compact", "validate", "sort"]
+    }
+
+    fn detect(&self, sample: &str) -> Confidence {
+        let s = sample.trim();
+        let looks_json = (s.starts_with('{') && (s.contains(':') || s.ends_with('}')))
+            || (s.starts_with('[') && (s.contains('{') || s.contains(',') || s.ends_with(']')));
+        if !looks_json {
+            return Confidence::NONE;
+        }
+        if serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() {
+            Confidence::new(0.92)
+        } else if s.len() >= 1024 && looks_like_truncated_json_prefix(s) {
+            // Sample prefix was truncated at the 64 KiB boundary on a valid large JSON stream.
+            Confidence::new(0.85)
+        } else {
+            Confidence::NONE
+        }
+    }
+
+    fn options_schema(&self) -> Vec<OptionSpec> {
+        vec![
+            OptionSpec::int_opt(
+                "indent",
+                "Indent Spaces",
+                "Number of spaces per indentation level (0 when minified)",
+                2,
+                Some(0),
+                Some(8),
+            ),
+            OptionSpec::bool_opt(
+                "minify",
+                "Minify",
+                "Emit compact single-line JSON with all optional whitespace removed",
+                false,
+            ),
+            OptionSpec::bool_opt(
+                "sort_keys",
+                "Sort Keys",
+                "Recursively sort all JSON object keys lexicographically",
+                false,
+            ),
+        ]
+    }
+
+    fn syntax_languages(
+        &self,
+        _options: &ToolOptions,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        (Some("json"), Some("json"))
+    }
+
+    fn sample_input(&self) -> Option<ToolSample> {
+        Some(ToolSample::single(
+            r#"{"name":"FerKit","engine":"GPUI","fast":true,"tools":["json","diff","jwt","mcp"]}"#,
+        ))
+    }
+
+    fn execute(
+        &self,
+        input: &ToolInput,
+        options: &ToolOptions,
+        cancel: &CancellationToken,
+    ) -> ToolResult<ToolOutput> {
+        cancel.check()?;
+        let raw_cow = input.try_borrow_text()?;
+        let raw = raw_cow.as_ref();
+
+        if raw.trim().is_empty() {
+            return Err(ToolError::InvalidInput("empty JSON input".to_owned()));
+        }
+
+        let mut value: Value = serde_json::from_str(raw).map_err(|err| {
+            ToolError::InvalidInput(format!(
+                "JSON syntax error at line {}, column {}: {}",
+                err.line(),
+                err.column(),
+                err
+            ))
+        })?;
+
+        cancel.check()?;
+        let sort_keys = options.get_bool("sort_keys", false);
+        if sort_keys {
+            value = sort_value_keys(value, cancel)?;
+        }
+
+        let minify = options.get_bool("minify", false);
+        let indent = options.get_i64("indent", 2).clamp(0, 8) as usize;
+
+        cancel.check()?;
+        let formatted = if minify || indent == 0 {
+            serde_json::to_string(&value)
+                .map_err(|e| ToolError::Execution(format!("JSON serialize error: {e}")))?
+        } else if indent == 2 {
+            serde_json::to_string_pretty(&value)
+                .map_err(|e| ToolError::Execution(format!("JSON serialize error: {e}")))?
+        } else {
+            let indent_bytes = " ".repeat(indent);
+            let mut buf = Vec::with_capacity(raw.len() + 128);
+            let formatter = serde_json::ser::PrettyFormatter::with_indent(indent_bytes.as_bytes());
+            let mut ser = serde_json::Serializer::with_formatter(&mut buf, formatter);
+            serde::Serialize::serialize(&value, &mut ser)
+                .map_err(|e| ToolError::Execution(format!("JSON serialize error: {e}")))?;
+            String::from_utf8(buf)
+                .map_err(|e| ToolError::Execution(format!("UTF-8 encode error: {e}")))?
+        };
+
+        // Avoid keeping a duplicate multi-megabyte JSON AST in memory for huge payloads.
+        const MAX_STRUCTURED_JSON_BYTES: usize = 512 * 1024;
+        if formatted.len() <= MAX_STRUCTURED_JSON_BYTES {
+            Ok(ToolOutput::with_structured(formatted, value))
+        } else {
+            Ok(ToolOutput::text(formatted))
+        }
+    }
+}
+
+/// Checks whether a truncated prefix plausibly starts with valid JSON syntax rather than JS/code.
+fn looks_like_truncated_json_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 1usize; // skip leading `{` or `[`
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= bytes.len() {
+        return false;
+    }
+    if bytes[0] == b'{' {
+        bytes[i] == b'"' && s.contains("\":")
+    } else {
+        matches!(
+            bytes[i],
+            b'{' | b'[' | b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n'
+        )
+    }
+}
+
+fn sort_value_keys(value: Value, cancel: &CancellationToken) -> ToolResult<Value> {
+    cancel.check()?;
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut sorted = Map::with_capacity(entries.len());
+            for (k, v) in entries {
+                sorted.insert(k, sort_value_keys(v, cancel)?);
+            }
+            Ok(Value::Object(sorted))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(sort_value_keys(item, cancel)?);
+            }
+            Ok(Value::Array(out))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Queries and transforms JSON using pure-Rust `jaq` (jq-compatible syntax).
+pub struct JsonQueryTool;
+
+impl Tool for JsonQueryTool {
+    fn id(&self) -> &'static str {
+        "json-query"
+    }
+
+    fn name(&self) -> &'static str {
+        "JSON Query (jaq / jq)"
+    }
+
+    fn summary(&self) -> &'static str {
+        "Filter and transform JSON documents with jq-compatible expressions via jaq"
+    }
+
+    fn category(&self) -> ToolCategory {
+        ToolCategory::JsonData
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &["jq", "jaq"]
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        &["jq", "jaq", "jsonpath", "filter", "query", "select"]
+    }
+
+    fn options_schema(&self) -> Vec<OptionSpec> {
+        vec![
+            OptionSpec::text_opt(
+                "filter",
+                "jq Filter",
+                "jq expression evaluated against the input JSON document",
+                ".",
+            )
+            .as_wide(),
+            OptionSpec::bool_opt(
+                "compact",
+                "Compact Output",
+                "Emit one compact JSON value per line instead of pretty-printed output",
+                false,
+            ),
+        ]
+    }
+
+    fn syntax_languages(
+        &self,
+        _options: &ToolOptions,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        (Some("json"), Some("json"))
+    }
+
+    fn sample_input(&self) -> Option<ToolSample> {
+        Some(ToolSample::single(
+            r#"{"items":[{"name":"ferkit-core","ms":0.13},{"name":"ferkit-bench","ms":75.8}]}"#,
+        ))
+    }
+
+    fn execute(
+        &self,
+        input: &ToolInput,
+        options: &ToolOptions,
+        cancel: &CancellationToken,
+    ) -> ToolResult<ToolOutput> {
+        cancel.check()?;
+        let raw = input.try_borrow_text()?;
+        let code = options.get_str("filter", ".");
+        let compact = options.get_bool("compact", false);
+
+        let jaq_input: Val = serde_json::from_str(&raw).map_err(|err| {
+            ToolError::InvalidInput(format!(
+                "JSON syntax error at line {}, column {}: {}",
+                err.line(),
+                err.column(),
+                err
+            ))
+        })?;
+
+        let arena = Arena::default();
+        let defs = jaq_core::defs()
+            .chain(jaq_std::defs())
+            .chain(jaq_json::defs());
+        let loader = Loader::new(defs);
+        let modules = loader
+            .load(&arena, File { path: (), code })
+            .map_err(|errs| ToolError::InvalidOption {
+                key: "filter".to_owned(),
+                reason: format!("jq parse error: {errs:?}"),
+            })?;
+
+        let funs = jaq_core::funs()
+            .chain(jaq_std::funs())
+            .chain(jaq_json::funs());
+        let filter = Compiler::default()
+            .with_funs(funs)
+            .compile(modules)
+            .map_err(|errs| ToolError::InvalidOption {
+                key: "filter".to_owned(),
+                reason: format!("jq compile error: {errs:?}"),
+            })?;
+
+        cancel.check()?;
+        let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([]));
+        let mut results: Vec<Value> = Vec::new();
+        for item in filter.id.run((ctx, jaq_input)).map(unwrap_valr) {
+            cancel.check()?;
+            let val = item.map_err(|e| ToolError::Execution(format!("jq runtime error: {e}")))?;
+            results.push(jaq_val_to_serde(&val));
+        }
+
+        let mut buf = Vec::new();
+        for (idx, v) in results.iter().enumerate() {
+            if idx > 0 {
+                writeln!(&mut buf).ok();
+            }
+            let rendered = if compact {
+                serde_json::to_string(v)
+            } else {
+                serde_json::to_string_pretty(v)
+            }
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+            write!(&mut buf, "{rendered}").ok();
+        }
+
+        let text = String::from_utf8(buf).unwrap_or_default();
+        let structured = if results.len() == 1 {
+            results.into_iter().next().unwrap_or(Value::Null)
+        } else {
+            Value::Array(results)
+        };
+        Ok(ToolOutput::with_structured(text, structured))
+    }
+}
+
+fn jaq_val_to_serde(val: &Val) -> Value {
+    match val {
+        Val::Null => Value::Null,
+        Val::Bool(b) => Value::Bool(*b),
+        Val::Num(n) => {
+            let s = n.to_string();
+            serde_json::from_str::<Value>(&s).unwrap_or(Value::String(s))
+        }
+        Val::TStr(bytes) | Val::BStr(bytes) => {
+            Value::String(String::from_utf8_lossy(bytes).into_owned())
+        }
+        Val::Arr(items) => Value::Array(items.iter().map(jaq_val_to_serde).collect()),
+        Val::Obj(map) => {
+            let mut obj = Map::with_capacity(map.len());
+            for (k, v) in map.iter() {
+                let key = match k {
+                    Val::TStr(b) | Val::BStr(b) => String::from_utf8_lossy(b).into_owned(),
+                    other => other.to_string(),
+                };
+                obj.insert(key, jaq_val_to_serde(v));
+            }
+            Value::Object(obj)
+        }
+    }
+}

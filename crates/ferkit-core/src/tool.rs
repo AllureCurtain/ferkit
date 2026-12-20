@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
-use crate::schema::{OptionSpec, ToolOptions};
+use crate::schema::{OptionKind, OptionSpec, OptionValue, ToolOptions};
 
 /// Logical grouping for sidebar navigation and CLI discovery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -347,6 +347,63 @@ fn stream_file_chunks(path: &Path, f: &mut impl FnMut(&[u8]) -> ToolResult<()>) 
     Ok(())
 }
 
+/// Raw binary payload attached to a [`ToolOutput`] (e.g., PNG QR code or stripped image),
+/// enabling direct binary file export in CLI (`--out`) and native `ImageContent` in MCP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryOutput {
+    pub bytes: Vec<u8>,
+    pub mime: String,
+}
+
+/// Visual preview category advertised by a [`Tool`] for the desktop preview pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewKind {
+    #[default]
+    None,
+    Image,
+    Svg,
+    Color,
+    Markdown,
+    Html,
+}
+
+/// Curated sample input (and optional demo option overrides) owned by a [`Tool`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSample {
+    pub left: Cow<'static, str>,
+    pub right: Cow<'static, str>,
+    pub options: Vec<(&'static str, OptionValue)>,
+}
+
+impl ToolSample {
+    pub fn single(left: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            left: left.into(),
+            right: Cow::Borrowed(""),
+            options: Vec::new(),
+        }
+    }
+
+    pub fn pair(left: impl Into<Cow<'static, str>>, right: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            left: left.into(),
+            right: right.into(),
+            options: Vec::new(),
+        }
+    }
+
+    pub fn with_option(mut self, key: &'static str, value: OptionValue) -> Self {
+        self.options.push((key, value));
+        self
+    }
+
+    pub fn with_str_option(mut self, key: &'static str, value: impl Into<String>) -> Self {
+        self.options.push((key, OptionValue::Text(value.into())));
+        self
+    }
+}
+
 /// Output produced by a tool execution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolOutput {
@@ -355,6 +412,9 @@ pub struct ToolOutput {
     /// Optional structured JSON payload for `--output json` Agent mode and rich UI panels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structured: Option<Value>,
+    /// Optional raw binary payload (PNG, JPEG, WebP, SVG, etc.) for direct export / MCP ImageContent.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub binary: Option<BinaryOutput>,
 }
 
 impl ToolOutput {
@@ -362,6 +422,7 @@ impl ToolOutput {
         Self {
             text: text.into(),
             structured: None,
+            binary: None,
         }
     }
 
@@ -369,7 +430,45 @@ impl ToolOutput {
         Self {
             text: text.into(),
             structured: Some(structured),
+            binary: None,
         }
+    }
+
+    pub fn with_binary(mut self, bytes: Vec<u8>, mime: impl Into<String>) -> Self {
+        self.binary = Some(BinaryOutput {
+            bytes,
+            mime: mime.into(),
+        });
+        self
+    }
+
+    /// Returns raw binary bytes and MIME type if attached directly, or decoded from a
+    /// `data:<mime>;base64,...` URI in `self.text`.
+    pub fn resolved_binary(&self) -> Option<(Cow<'_, [u8]>, Cow<'_, str>)> {
+        if let Some(bin) = &self.binary {
+            return Some((
+                Cow::Borrowed(bin.bytes.as_slice()),
+                Cow::Borrowed(bin.mime.as_str()),
+            ));
+        }
+        let trimmed = self.text.trim();
+        let rest = trimmed.strip_prefix("data:")?;
+        let (meta, payload) = rest.split_once(',')?;
+        let mime = meta.split(';').next()?.trim();
+        let is_b64 = meta
+            .split(';')
+            .any(|p| p.trim().eq_ignore_ascii_case("base64"));
+        if !is_b64 || mime.is_empty() {
+            return None;
+        }
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload.trim())
+            .ok()?;
+        if bytes.is_empty() {
+            return None;
+        }
+        Some((Cow::Owned(bytes), Cow::Borrowed(mime)))
     }
 
     /// Value emitted in CLI `--output json` mode.
@@ -446,6 +545,123 @@ pub trait Tool: Send + Sync {
     /// Declarative schema of configurable options.
     fn options_schema(&self) -> Vec<OptionSpec> {
         Vec::new()
+    }
+
+    /// Syntax highlighting language hints `(input_lang, output_lang)` based on active options.
+    fn syntax_languages(
+        &self,
+        _options: &ToolOptions,
+    ) -> (Option<&'static str>, Option<&'static str>) {
+        (None, None)
+    }
+
+    /// Suggested file extension (without leading dot) when exporting this tool's output.
+    ///
+    /// By default derives the extension from `syntax_languages(options).1`.
+    fn output_extension(&self, options: &ToolOptions) -> &'static str {
+        match self.syntax_languages(options).1 {
+            Some("json") => "json",
+            Some("yaml") => "yaml",
+            Some("toml") => "toml",
+            Some("rust") => "rs",
+            Some("typescript") => "ts",
+            Some("javascript") => "js",
+            Some("python") => "py",
+            Some("go") => "go",
+            Some("css") => "css",
+            Some("bash") => "sh",
+            Some("html") => "html",
+            Some("markdown") => "md",
+            Some("sql") => "sql",
+            Some("diff") => "patch",
+            _ => "txt",
+        }
+    }
+
+    /// Declares whether this tool produces live visual preview content for the current options.
+    fn preview_kind(&self, _options: &ToolOptions) -> PreviewKind {
+        PreviewKind::None
+    }
+
+    /// Flips a reversible option in-place (e.g., `mode=encode` <-> `mode=decode` or swapping
+    /// reversible `from`/`to` converter options) for one-click desktop "Swap & Flip".
+    /// Returns `true` when options were inverted.
+    fn invert_options(&self, options: &mut ToolOptions) -> bool {
+        let schema = self.options_schema();
+        for spec in &schema {
+            if matches!(spec.key, "mode" | "direction") {
+                if let OptionKind::Select { choices } = &spec.kind {
+                    let current = options
+                        .get_str(spec.key, spec.default.as_str().unwrap_or(""))
+                        .to_owned();
+                    let flipped = match current.as_str() {
+                        "encode" => Some("decode"),
+                        "decode" => Some("encode"),
+                        "encrypt" => Some("decrypt"),
+                        "decrypt" => Some("encrypt"),
+                        "escape" => Some("unescape"),
+                        "unescape" => Some("escape"),
+                        "pretty" => Some("minify"),
+                        "minify" => Some("pretty"),
+                        _ => None,
+                    };
+                    if let Some(next) = flipped {
+                        if choices.contains(&next) {
+                            options.insert(spec.key, OptionValue::Text(next.to_owned()));
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        let from_spec = schema.iter().find(|s| s.key == "from");
+        let to_spec = schema.iter().find(|s| s.key == "to");
+        if let (Some(fs), Some(ts)) = (from_spec, to_spec) {
+            if let (
+                OptionKind::Select {
+                    choices: from_choices,
+                },
+                OptionKind::Select {
+                    choices: to_choices,
+                },
+            ) = (&fs.kind, &ts.kind)
+            {
+                let cur_from = options
+                    .get_str("from", fs.default.as_str().unwrap_or("auto"))
+                    .to_owned();
+                let cur_to = options
+                    .get_str("to", ts.default.as_str().unwrap_or("json"))
+                    .to_owned();
+                if cur_from != "auto"
+                    && cur_from != cur_to
+                    && from_choices.contains(&cur_to.as_str())
+                    && to_choices.contains(&cur_from.as_str())
+                {
+                    options.insert("from", OptionValue::Text(cur_to));
+                    options.insert("to", OptionValue::Text(cur_from));
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when [`Self::invert_options`] would flip an option for the current state.
+    fn can_invert_options(&self, options: &ToolOptions) -> bool {
+        let mut probe = options.clone();
+        self.invert_options(&mut probe)
+    }
+
+    /// Built-in demonstration sample (supports single-pane, two-pane, and optional demo options).
+    fn sample_input(&self) -> Option<ToolSample> {
+        None
+    }
+
+    /// Returns `true` when repeated executions with identical inputs & options always produce the
+    /// same output (drives MCP `annotations.idempotentHint`).
+    fn is_deterministic(&self) -> bool {
+        true
     }
 
     /// Executes the tool synchronously or on a background worker thread.

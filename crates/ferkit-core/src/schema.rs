@@ -49,6 +49,16 @@ pub enum OptionKind {
     Text,
 }
 
+/// Width hint for GUI text/select controls in declarative toolbars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionWidthHint {
+    Compact,
+    #[default]
+    Normal,
+    Wide,
+}
+
 /// Declarative specification of a single tool option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OptionSpec {
@@ -63,6 +73,13 @@ pub struct OptionSpec {
     /// Hint for GUI controls to give extra width/height for PEM blocks or long expressions.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wide: bool,
+    /// Explicit toolbar width hint (`Compact`, `Normal`, `Wide`).
+    #[serde(skip_serializing_if = "is_normal_width")]
+    pub width_hint: OptionWidthHint,
+}
+
+fn is_normal_width(hint: &OptionWidthHint) -> bool {
+    *hint == OptionWidthHint::Normal
 }
 
 impl OptionSpec {
@@ -80,6 +97,7 @@ impl OptionSpec {
             default: OptionValue::Bool(default),
             secret: false,
             wide: false,
+            width_hint: OptionWidthHint::Normal,
         }
     }
 
@@ -99,6 +117,7 @@ impl OptionSpec {
             default: OptionValue::Int(default),
             secret: false,
             wide: false,
+            width_hint: OptionWidthHint::Normal,
         }
     }
 
@@ -117,6 +136,7 @@ impl OptionSpec {
             default: OptionValue::Text(default.to_owned()),
             secret: false,
             wide: false,
+            width_hint: OptionWidthHint::Normal,
         }
     }
 
@@ -134,6 +154,7 @@ impl OptionSpec {
             default: OptionValue::Text(default.to_owned()),
             secret: false,
             wide: false,
+            width_hint: OptionWidthHint::Normal,
         }
     }
 
@@ -146,6 +167,21 @@ impl OptionSpec {
     /// Marks this text option as needing wider editor space (PEM keys, filters, regexes).
     pub fn as_wide(mut self) -> Self {
         self.wide = true;
+        self.width_hint = OptionWidthHint::Wide;
+        self
+    }
+
+    /// Marks this text option as needing compact toolbar width (delimiters, short flags).
+    pub fn as_compact(mut self) -> Self {
+        self.wide = false;
+        self.width_hint = OptionWidthHint::Compact;
+        self
+    }
+
+    /// Sets an explicit [`OptionWidthHint`].
+    pub fn with_width_hint(mut self, hint: OptionWidthHint) -> Self {
+        self.width_hint = hint;
+        self.wide = hint == OptionWidthHint::Wide;
         self
     }
 
@@ -298,7 +334,7 @@ fn validate_int_bounds(
 }
 
 /// Validated key-value options map passed to `Tool::execute`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOptions {
     values: BTreeMap<String, OptionValue>,
 }
@@ -359,6 +395,35 @@ impl ToolOptions {
 
     pub fn insert(&mut self, key: impl Into<String>, value: OptionValue) {
         self.values.insert(key.into(), value);
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<OptionValue> {
+        self.values.remove(key)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&OptionValue> {
+        self.values.get(key)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &OptionValue)> {
+        self.values.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Returns a cloned copy of these options with all secret fields stripped according to `schema`
+    /// (safe for persisting to disk in desktop configuration files).
+    pub fn without_secrets(&self, schema: &[OptionSpec]) -> Self {
+        let mut filtered = Self::new();
+        for (k, v) in &self.values {
+            let is_secret = schema.iter().any(|s| s.key == k && s.secret);
+            if !is_secret {
+                filtered.values.insert(k.clone(), v.clone());
+            }
+        }
+        filtered
     }
 
     pub fn get_bool(&self, key: &str, fallback: bool) -> bool {
