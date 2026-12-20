@@ -11,9 +11,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[[bin]]
-name = "ferkit-bench"
-path = "src/main.rs"
-
 [dependencies]
 ferkit-core.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "ferkit_benches"
+harness = false
