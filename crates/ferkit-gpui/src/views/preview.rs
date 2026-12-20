@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use ferkit_core::PreviewKind;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -123,9 +124,9 @@ fn build_image_preview(
     })
 }
 
-/// Builds a [`VisualPreview`] for supported visual/media tools if the output matches.
+/// Builds a [`VisualPreview`] driven declaratively by `Tool::preview_kind` and output media detection.
 pub fn parse_visual_preview(
-    tool_id: &str,
+    preview_kind: PreviewKind,
     output_text: &str,
     svg_renderer: &SvgRenderer,
 ) -> Option<VisualPreview> {
@@ -134,28 +135,21 @@ pub fn parse_visual_preview(
         return None;
     }
 
-    if tool_id == "color-convert" {
-        if let Some(color) = parse_color_preview(trimmed) {
-            return Some(VisualPreview::Color(color));
+    match preview_kind {
+        PreviewKind::Color => {
+            if let Some(color) = parse_color_preview(trimmed) {
+                return Some(VisualPreview::Color(color));
+            }
         }
-    }
-
-    // Limit live rich-text DOM parsing to reasonable document sizes (<= 256 KiB) so huge outputs stay instant.
-    if trimmed.len() <= 256 * 1024 {
-        if tool_id == "markdown-html" {
-            if trimmed.starts_with('<') {
-                return Some(VisualPreview::Html(SharedString::from(trimmed.to_owned())));
-            }
-            if trimmed.contains("- [") {
-                return Some(VisualPreview::Markdown(SharedString::from(
-                    trimmed.to_owned(),
-                )));
-            }
-        } else if tool_id == "html-to-markdown" {
+        PreviewKind::Html if trimmed.len() <= 256 * 1024 && trimmed.starts_with('<') => {
+            return Some(VisualPreview::Html(SharedString::from(trimmed.to_owned())));
+        }
+        PreviewKind::Markdown if trimmed.len() <= 256 * 1024 => {
             return Some(VisualPreview::Markdown(SharedString::from(
                 trimmed.to_owned(),
             )));
         }
+        _ => {}
     }
 
     // 1. Direct `data:image/*;base64,...` URI (qr-generate png-data-uri, image-inspect strip-to-*, barcode/svg data-uri)
@@ -503,7 +497,7 @@ mod tests {
             height_px: bc_h,
             format_label: "SVG",
             ..
-        }) = parse_visual_preview("barcode-gen", &bc_svg, &renderer)
+        }) = parse_visual_preview(PreviewKind::Svg, &bc_svg, &renderer)
         else {
             panic!("barcode-gen must produce an SVG RenderImage preview");
         };
@@ -540,7 +534,7 @@ mod tests {
             height_px: ph_h,
             format_label: "SVG",
             ..
-        }) = parse_visual_preview("svg-placeholder", &ph_svg, &renderer)
+        }) = parse_visual_preview(PreviewKind::Svg, &ph_svg, &renderer)
         else {
             panic!("svg-placeholder must produce an SVG RenderImage preview");
         };

@@ -3,21 +3,23 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use ferkit_core::ToolOptions;
+use ferkit_core::{PreviewKind, ToolOptions, ToolRegistry};
 use gpui_kit::component::diff::DiffMode;
 use gpui_kit::component::input::Rope;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;
 
 use crate::app::set_native_menus;
-use crate::config::WorkspaceConfig;
+use crate::config::{WindowBoundsState, WorkspaceConfig};
 use crate::i18n::Locale;
-use crate::theme::{shortcut_label, PIPELINE_TARGET_ID};
+use crate::theme::{
+    shortcut_label, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PIPELINE_TARGET_ID, SIDEBAR_WIDTH,
+};
 use crate::views::editor_pane::DiffStats;
 use crate::views::preview::parse_visual_preview;
 use crate::workspace::options::default_options_map;
 use crate::workspace::pipeline::build_pipeline_tool_choices;
-use crate::workspace::samples::sample_input_for_tool;
+use crate::workspace::samples::sample_input_for_target;
 use crate::workspace::FerKitWorkspace;
 
 pub(crate) struct TabSession {
@@ -38,6 +40,8 @@ impl FerKitWorkspace {
         if !self.options.persist_config {
             return;
         }
+        let tool_options =
+            WorkspaceConfig::capture_non_secret_tool_options(&self.registry, &self.option_values);
         let cfg = WorkspaceConfig {
             dark_mode: self.dark_mode,
             auto_run: self.auto_run,
@@ -51,8 +55,70 @@ impl FerKitWorkspace {
             editor_font_size: self.editor_font_size,
             recent_tools: self.recent_tools.iter().map(|&s| s.to_owned()).collect(),
             saved_recipes: self.saved_recipes.clone(),
+            window_bounds: self.window_bounds,
+            sidebar_width: ((self.sidebar_width - SIDEBAR_WIDTH).abs() > 0.5)
+                .then_some(self.sidebar_width),
+            sidebar_collapsed: self.sidebar_collapsed,
+            split_ratio: ((self.split_ratio - 0.5).abs() > 0.005).then_some(self.split_ratio),
+            tool_options,
         };
         cfg.save();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        if !width.is_finite() {
+            return;
+        }
+        let clamped = width.clamp(180.0, 420.0);
+        if (clamped - self.sidebar_width).abs() >= 1.0 {
+            self.sidebar_width = clamped;
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        if !ratio.is_finite() {
+            return;
+        }
+        let clamped = ratio.clamp(0.2, 0.8);
+        if (clamped - self.split_ratio).abs() >= 0.005 {
+            self.split_ratio = clamped;
+            self.persist_config();
+        }
+    }
+
+    pub(crate) fn record_window_bounds(&mut self, window: &Window) {
+        let wb = window.window_bounds();
+        let maximized = matches!(wb, WindowBounds::Maximized(_));
+        let b = wb.get_bounds();
+        let next = WindowBoundsState {
+            x: f32::from(b.origin.x).round(),
+            y: f32::from(b.origin.y).round(),
+            width: f32::from(b.size.width).round(),
+            height: f32::from(b.size.height).round(),
+            maximized,
+        };
+        if !next.is_valid(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT) {
+            return;
+        }
+        let changed = self.window_bounds.is_none_or(|prev| {
+            (prev.x - next.x).abs() >= 2.0
+                || (prev.y - next.y).abs() >= 2.0
+                || (prev.width - next.width).abs() >= 2.0
+                || (prev.height - next.height).abs() >= 2.0
+                || prev.maximized != next.maximized
+        });
+        if changed {
+            self.window_bounds = Some(next);
+            self.persist_config();
+        }
     }
 
     pub(crate) fn record_recent_tool(&mut self, tool_id: &'static str) {
@@ -139,7 +205,9 @@ impl FerKitWorkspace {
         self.snapshot_current_tab(cx);
         let tab_id = self.next_tab_id;
         self.next_tab_id += 1;
-        let (sl, sr) = sample_input_for_tool("json-format");
+        let sample = sample_input_for_target(&self.registry, "json-format");
+        let sl = sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
+        let sr = sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
         self.tabs.push(TabSession {
             tab_id,
             target_id: "json-format",
@@ -184,7 +252,22 @@ impl FerKitWorkspace {
         let output_str = self.tabs[idx].output_rope.to_string();
 
         let svg_renderer = cx.svg_renderer();
-        self.visual_preview = parse_visual_preview(self.active_tool_id, &output_str, &svg_renderer);
+        let preview_kind = self
+            .registry
+            .get(self.active_tool_id)
+            .map(|t| {
+                let default_opts;
+                let opts = match self.option_values.get(self.active_tool_id) {
+                    Some(o) => o,
+                    None => {
+                        default_opts = ToolOptions::from_defaults(&t.options_schema());
+                        &default_opts
+                    }
+                };
+                t.preview_kind(opts)
+            })
+            .unwrap_or(PreviewKind::None);
+        self.visual_preview = parse_visual_preview(preview_kind, &output_str, &svg_renderer);
         self.clear_regex_highlights(cx);
         self.rebuild_option_inputs(window, cx);
         self.sync_editor_highlighters(cx);
@@ -383,8 +466,12 @@ impl FerKitWorkspace {
             self.rebuild_option_inputs(window, cx);
             self.sync_editor_highlighters(cx);
 
-            let (prev_sample_left, prev_sample_right) = sample_input_for_tool(prev_tool_id);
-            let (sample_left, sample_right) = sample_input_for_tool(target_id);
+            let prev_sample = sample_input_for_target(&self.registry, prev_tool_id);
+            let prev_sample_left = prev_sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
+            let prev_sample_right = prev_sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
+            let next_sample = sample_input_for_target(&self.registry, target_id);
+            let sample_left = next_sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
+            let sample_right = next_sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
             let target_is_two_pane = self
                 .registry
                 .get(target_id)
@@ -398,7 +485,7 @@ impl FerKitWorkspace {
                 let rope = self.secondary_input.read(cx).text();
                 rope.len() == 0
                     || rope_equals_str(rope, prev_sample_right)
-                    || is_builtin_right_sample(rope)
+                    || is_builtin_right_sample(&self.registry, rope)
             };
 
             self.suppress_editor_autorun = true;
@@ -406,6 +493,25 @@ impl FerKitWorkspace {
                 self.primary_input.update(cx, |state, cx| {
                     state.set_value(sample_left, window, cx);
                 });
+                if let Some(sample) = &next_sample {
+                    if !sample.options.is_empty() {
+                        if let Some(tool) = self.registry.get(target_id) {
+                            let opts = self.option_values.entry(target_id).or_insert_with(|| {
+                                ToolOptions::from_defaults(&tool.options_schema())
+                            });
+                            let mut patched = false;
+                            for (k, v) in &sample.options {
+                                if opts.get_str(k, "").is_empty() {
+                                    opts.insert(*k, v.clone());
+                                    patched = true;
+                                }
+                            }
+                            if patched {
+                                self.rebuild_option_inputs(window, cx);
+                            }
+                        }
+                    }
+                }
             }
 
             if replace_right {
@@ -436,20 +542,10 @@ impl FerKitWorkspace {
     }
 }
 
-fn is_builtin_right_sample(rope: &Rope) -> bool {
-    const TWO_PANE_IDS: &[&str] = &[
-        "text-diff",
-        "json-diff",
-        "json-schema-validate",
-        "json-patch-apply",
-        "list-compare",
-        "text-similarity",
-        "sql-bind",
-        "env-diff",
-    ];
-    TWO_PANE_IDS.iter().any(|&id| {
-        let (_, sr) = sample_input_for_tool(id);
-        !sr.is_empty() && rope_equals_str(rope, sr)
+fn is_builtin_right_sample(registry: &ToolRegistry, rope: &Rope) -> bool {
+    registry.list().iter().filter(|t| t.is_two_pane()).any(|t| {
+        t.sample_input()
+            .is_some_and(|s| !s.right.is_empty() && rope_equals_str(rope, &s.right))
     })
 }
 

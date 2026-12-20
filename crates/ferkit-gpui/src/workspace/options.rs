@@ -8,7 +8,7 @@ use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectItem, Select
 use gpui_kit::component::{h_flex, ActiveTheme as _, IndexPath};
 use gpui_kit::*;
 
-use crate::theme::highlighter_languages_for_tool;
+use crate::theme::resolve_syntax_languages;
 use crate::workspace::FerKitWorkspace;
 
 /// Choices above this count render as a searchable dropdown [`Select`] instead of segmented pills.
@@ -84,41 +84,11 @@ pub(crate) fn default_options_map(registry: &ToolRegistry) -> HashMap<&'static s
 
 impl FerKitWorkspace {
     pub(crate) fn current_highlighter_pair(&self) -> (&'static str, &'static str) {
-        let opts = self.option_values.get(self.active_tool_id);
-        let (from_opt, to_opt) = match self.active_tool_id {
-            "data-convert" | "env-convert" | "table-convert" => (
-                opts.map(|o| o.get_str("from", "auto")),
-                opts.map(|o| {
-                    o.get_str(
-                        "to",
-                        if self.active_tool_id == "table-convert" {
-                            "markdown"
-                        } else {
-                            "json"
-                        },
-                    )
-                }),
-            ),
-            "json-schema-gen" => (None, opts.map(|o| o.get_str("target", "rust-serde"))),
-            "binary-codec" => (
-                opts.map(|o| o.get_str("format", "msgpack")),
-                opts.map(|o| o.get_str("direction", "json-to-binary")),
-            ),
-            "markdown-html" => (None, opts.map(|o| o.get_str("mode", "html"))),
-            "code-format" => (
-                opts.map(|o| o.get_str("language", "auto")),
-                opts.map(|o| o.get_str("mode", "pretty")),
-            ),
-            "docker-compose" => (None, opts.map(|o| o.get_str("mode", "auto"))),
-            "list-convert" => (None, opts.map(|o| o.get_str("preset", "sql-in"))),
-            "qr-generate" => (None, opts.map(|o| o.get_str("render", "unicode"))),
-            "barcode-gen" | "svg-placeholder" => (None, opts.map(|o| o.get_str("format", "svg"))),
-            "pem-jwk" => (None, opts.map(|o| o.get_str("mode", "auto"))),
-            "lorem-gen" => (None, opts.map(|o| o.get_str("mode", "paragraphs"))),
-            "curl-parse" => (None, opts.map(|o| o.get_str("target", "json"))),
-            _ => (None, None),
-        };
-        highlighter_languages_for_tool(self.active_tool_id, from_opt, to_opt)
+        resolve_syntax_languages(
+            &self.registry,
+            self.active_tool_id,
+            self.option_values.get(self.active_tool_id),
+        )
     }
 
     pub(crate) fn sync_editor_highlighters(&mut self, cx: &mut Context<Self>) {
@@ -144,6 +114,7 @@ impl FerKitWorkspace {
     ) {
         let opts = self.option_values.entry(self.active_tool_id).or_default();
         opts.insert(key, OptionValue::Bool(value));
+        self.persist_config();
         if self.auto_run {
             self.trigger_execute_immediate(window, cx);
         } else {
@@ -195,6 +166,7 @@ impl FerKitWorkspace {
 
         let opts = self.option_values.entry(self.active_tool_id).or_default();
         opts.insert(key, OptionValue::Int(clamped));
+        self.persist_config();
 
         if sync_input {
             if let Some(int_input) = self.int_option_inputs.get(key).cloned() {
@@ -242,8 +214,15 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let is_secret = self
+            .registry
+            .get(self.active_tool_id)
+            .is_some_and(|t| t.options_schema().iter().any(|s| s.key == key && s.secret));
         let opts = self.option_values.entry(self.active_tool_id).or_default();
         opts.insert(key, OptionValue::Text(value));
+        if !is_secret {
+            self.persist_config();
+        }
         if matches!(
             key,
             "from"

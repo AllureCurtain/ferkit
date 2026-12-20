@@ -1,10 +1,37 @@
 //! Persistent desktop user configuration (`~/.config/ferkit/state.json` or OS equivalent).
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use ferkit_core::{ToolOptions, ToolRegistry};
 use serde::{Deserialize, Serialize};
+use tempfile::NamedTempFile;
+
+/// Persisted desktop window geometry (logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowBoundsState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl WindowBoundsState {
+    pub fn is_valid(self, min_width: f32, min_height: f32) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+            && self.width >= min_width
+            && self.height >= min_height
+            && self.width <= 16384.0
+            && self.height <= 16384.0
+    }
+}
 
 fn default_favorite_tools() -> Vec<String> {
     vec![
@@ -85,8 +112,8 @@ impl WorkspaceOptions {
     }
 }
 
-/// Persisted workspace preferences, favorites, pipeline recipe, and open tabs saved across restarts.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Persisted workspace preferences, favorites, pipeline recipe, layout, and open tabs saved across restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspaceConfig {
     /// Whether dark theme is active (`true` by default for developer comfort).
@@ -120,6 +147,22 @@ pub struct WorkspaceConfig {
     /// Named pipeline recipes saved by the user for one-click loading.
     #[serde(default = "default_saved_recipes")]
     pub saved_recipes: Vec<SavedPipelineRecipe>,
+    /// Last desktop window position, size, and maximized state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_bounds: Option<WindowBoundsState>,
+    /// Last resized sidebar width in logical pixels (`180.0..=420.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<f32>,
+    /// Whether the left tool sidebar is currently collapsed.
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    /// Dual-pane input/output horizontal split ratio (`0.2..=0.8`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_ratio: Option<f32>,
+    /// Persisted per-tool non-default, non-secret options.
+    /// Sensitive fields (`OptionSpec::secret == true`) are strictly stripped before saving and on load.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_options: BTreeMap<String, ToolOptions>,
 }
 
 impl Default for WorkspaceConfig {
@@ -145,11 +188,67 @@ impl Default for WorkspaceConfig {
             editor_font_size: default_editor_font_size(),
             recent_tools: Vec::new(),
             saved_recipes: default_saved_recipes(),
+            window_bounds: None,
+            sidebar_width: None,
+            sidebar_collapsed: false,
+            split_ratio: None,
+            tool_options: BTreeMap::new(),
         }
     }
 }
 
 impl WorkspaceConfig {
+    /// Extracts only non-default, non-secret tool option overrides suitable for persisting to disk.
+    pub fn capture_non_secret_tool_options(
+        registry: &ToolRegistry,
+        option_values: &HashMap<&'static str, ToolOptions>,
+    ) -> BTreeMap<String, ToolOptions> {
+        let mut persisted = BTreeMap::new();
+        for tool in registry.list() {
+            let Some(current) = option_values.get(tool.id()) else {
+                continue;
+            };
+            let schema = tool.options_schema();
+            if schema.is_empty() {
+                continue;
+            }
+            let safe = current.without_secrets(&schema);
+            let defaults = ToolOptions::from_defaults(&schema).without_secrets(&schema);
+            let mut diff = ToolOptions::new();
+            for (k, v) in safe.iter() {
+                if defaults.get(k) != Some(v) {
+                    diff.insert(k, v.clone());
+                }
+            }
+            if !diff.is_empty() {
+                persisted.insert(tool.id().to_owned(), diff);
+            }
+        }
+        persisted
+    }
+
+    /// Sanitizes loaded `tool_options` against `registry`, removing unknown tools/keys and
+    /// stripping every option marked `OptionSpec::secret == true` so secrets are never restored.
+    pub fn sanitize_tool_options(&mut self, registry: &ToolRegistry) {
+        let mut clean = BTreeMap::new();
+        for (tool_id, opts) in &self.tool_options {
+            let Some(tool) = registry.get(tool_id) else {
+                continue;
+            };
+            let schema = tool.options_schema();
+            let safe = opts.without_secrets(&schema);
+            let mut valid = ToolOptions::new();
+            for (k, v) in safe.iter() {
+                if schema.iter().any(|s| s.key == k && !s.secret) {
+                    valid.insert(k, v.clone());
+                }
+            }
+            if !valid.is_empty() {
+                clean.insert(tool.id().to_owned(), valid);
+            }
+        }
+        self.tool_options = clean;
+    }
     pub fn config_path() -> Option<PathBuf> {
         dirs::config_dir().map(|dir| dir.join("ferkit").join("state.json"))
     }
@@ -170,26 +269,29 @@ impl WorkspaceConfig {
 
     pub fn save(&self) {
         if let Some(path) = Self::config_path() {
-            let _ = self.save_to(&path);
+            if let Err(err) = self.save_to(&path) {
+                tracing::warn!(?err, ?path, "failed to persist workspace config");
+            }
         }
     }
 
-    /// Atomically writes configuration to `path` via a sibling temporary file + rename so
-    /// crashes or concurrent saves never leave a truncated `state.json`.
+    /// Atomically writes configuration to `path` via `tempfile::NamedTempFile::new_in` + `persist`
+    /// so crashes or concurrent saves never leave a truncated `state.json`, and Windows overwrites
+    /// existing targets via `MOVEFILE_REPLACE_EXISTING`.
     pub fn save_to(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let pid = std::process::id();
-        let file_name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("state.json");
-        let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.tmp"));
-        fs::write(&tmp_path, json)?;
-        fs::rename(&tmp_path, path)
+        let mut tmp = NamedTempFile::new_in(parent)?;
+        tmp.write_all(json.as_bytes())?;
+        tmp.flush()?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        Ok(())
     }
 }
 
@@ -223,6 +325,16 @@ mod tests {
         let loaded = WorkspaceConfig::load_from(&cfg_path);
         assert_eq!(loaded, cfg);
 
+        // Regression test (I-01): overwriting an existing state.json must succeed on all platforms
+        // including Windows where std::fs::rename fails when the destination already exists.
+        cfg.dark_mode = true;
+        cfg.editor_font_size = 18;
+        cfg.active_target = "jwt-decode".to_owned();
+        cfg.save_to(&cfg_path)
+            .expect("second atomic save overwriting existing file should succeed");
+        let reloaded = WorkspaceConfig::load_from(&cfg_path);
+        assert_eq!(reloaded, cfg);
+
         // Backward-compatibility check: older state.json lacking newer fields loads with defaults.
         let legacy_json = r#"{
             "dark_mode": true,
@@ -238,7 +350,92 @@ mod tests {
         assert_eq!(legacy_loaded.editor_font_size, 13);
         assert!(legacy_loaded.recent_tools.is_empty());
         assert_eq!(legacy_loaded.saved_recipes.len(), 3);
+        assert!(legacy_loaded.window_bounds.is_none());
+        assert!(legacy_loaded.sidebar_width.is_none());
+        assert!(!legacy_loaded.sidebar_collapsed);
+        assert!(legacy_loaded.split_ratio.is_none());
+        assert!(legacy_loaded.tool_options.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn config_persists_layout_and_strips_secret_tool_options() {
+        use std::collections::HashMap;
+
+        use ferkit_core::{OptionValue, ToolOptions, ToolRegistry};
+
+        let registry = ToolRegistry::with_builtin_tools();
+        let mut option_values: HashMap<&'static str, ToolOptions> = HashMap::new();
+
+        // Non-secret overrides for json-format should be persisted.
+        let mut json_opts =
+            ToolOptions::from_defaults(&registry.get("json-format").unwrap().options_schema());
+        json_opts.insert("indent", OptionValue::Int(4));
+        json_opts.insert("sort_keys", OptionValue::Bool(true));
+        option_values.insert("json-format", json_opts);
+
+        // Secret fields on aes-gcm (`key`) and webhook-verify (`secret`) must NEVER persist.
+        let mut aes_opts =
+            ToolOptions::from_defaults(&registry.get("aes-gcm").unwrap().options_schema());
+        aes_opts.insert(
+            "key",
+            OptionValue::Text("00112233445566778899aabbccddeeff".to_owned()),
+        );
+        aes_opts.insert("cipher", OptionValue::Text("chacha20-poly1305".to_owned()));
+        option_values.insert("aes-gcm", aes_opts);
+
+        let mut wh_opts =
+            ToolOptions::from_defaults(&registry.get("webhook-verify").unwrap().options_schema());
+        wh_opts.insert("secret", OptionValue::Text("super-secret-value".to_owned()));
+        wh_opts.insert("provider", OptionValue::Text("stripe".to_owned()));
+        option_values.insert("webhook-verify", wh_opts);
+
+        let persisted = WorkspaceConfig::capture_non_secret_tool_options(&registry, &option_values);
+        let serialized = serde_json::to_string(&persisted).unwrap();
+        assert!(!serialized.contains("00112233445566778899aabbccddeeff"));
+        assert!(!serialized.contains("super-secret-value"));
+        assert_eq!(
+            persisted.get("json-format").and_then(|o| o.get("indent")),
+            Some(&OptionValue::Int(4))
+        );
+        assert_eq!(
+            persisted.get("aes-gcm").and_then(|o| o.get("cipher")),
+            Some(&OptionValue::Text("chacha20-poly1305".to_owned()))
+        );
+        assert!(persisted
+            .get("aes-gcm")
+            .and_then(|o| o.get("key"))
+            .is_none());
+        assert!(persisted
+            .get("webhook-verify")
+            .and_then(|o| o.get("secret"))
+            .is_none());
+
+        // Sanitize on load must also strip any manually-injected secret keys from disk.
+        let mut cfg = WorkspaceConfig {
+            window_bounds: Some(super::WindowBoundsState {
+                x: 120.0,
+                y: 80.0,
+                width: 1440.0,
+                height: 900.0,
+                maximized: false,
+            }),
+            sidebar_width: Some(300.0),
+            sidebar_collapsed: true,
+            split_ratio: Some(0.45),
+            tool_options: persisted,
+            ..WorkspaceConfig::default()
+        };
+        cfg.tool_options
+            .entry("aes-gcm".to_owned())
+            .or_default()
+            .insert("key", OptionValue::Text("injected-secret".to_owned()));
+        cfg.sanitize_tool_options(&registry);
+        assert!(cfg
+            .tool_options
+            .get("aes-gcm")
+            .and_then(|o| o.get("key"))
+            .is_none());
     }
 }

@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::Locale;
-use crate::theme::{category_icon, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
+use crate::theme::{category_icon, PIPELINE_TARGET_ID};
 use crate::workspace::FerKitWorkspace;
 
 pub fn render_sidebar(
@@ -207,9 +207,8 @@ pub fn render_sidebar(
     }
 
     v_flex()
-        .w(px(SIDEBAR_WIDTH))
+        .w_full()
         .h_full()
-        .flex_shrink_0()
         .bg(theme.sidebar)
         .border_r_1()
         .border_color(theme.sidebar_border)

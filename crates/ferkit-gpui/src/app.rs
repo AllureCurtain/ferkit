@@ -5,7 +5,7 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-use crate::config::{WorkspaceConfig, WorkspaceOptions};
+use crate::config::{WindowBoundsState, WorkspaceConfig, WorkspaceOptions};
 use crate::i18n::Locale;
 use crate::theme::{
     DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -24,6 +24,7 @@ actions!(
         CloseCommandPalette,
         RunTool,
         ToggleTheme,
+        ToggleSidebar,
         ToggleSoftWrap,
         ZoomInEditor,
         ZoomOutEditor,
@@ -116,12 +117,13 @@ pub(crate) fn set_native_menus(locale: Locale, cx: &mut App) {
 /// Registers all global and palette keybindings using `KeyBinding::load` so `secondary-`
 /// resolves cleanly to `Cmd` on macOS and `Ctrl` on Windows/Linux.
 pub(crate) fn bind_ferkit_keys(cx: &mut App) {
-    let specs: [(&str, Box<dyn Action>, Option<&str>); 33] = [
+    let specs: [(&str, Box<dyn Action>, Option<&str>); 34] = [
         ("secondary-q", QuitApp.boxed_clone(), None),
         ("secondary-h", HideApp.boxed_clone(), None),
         ("secondary-alt-h", HideOtherApps.boxed_clone(), None),
         ("secondary-m", MinimizeWindow.boxed_clone(), None),
         ("secondary-k", ToggleCommandPalette.boxed_clone(), None),
+        ("secondary-b", ToggleSidebar.boxed_clone(), None),
         ("secondary-enter", RunTool.boxed_clone(), None),
         ("secondary-o", OpenInputFile.boxed_clone(), None),
         ("secondary-s", SaveOutputFile.boxed_clone(), None),
@@ -188,6 +190,56 @@ pub(crate) fn bind_ferkit_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+/// Restores persisted window bounds when they are valid and intersect at least one connected display;
+/// otherwise falls back safely to centered default bounds on the primary display.
+fn resolve_initial_window_bounds(saved: Option<WindowBoundsState>, cx: &App) -> WindowBounds {
+    let default_bounds = Bounds::centered(
+        None,
+        size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+        cx,
+    );
+    let Some(state) = saved else {
+        return WindowBounds::Windowed(default_bounds);
+    };
+    if !state.is_valid(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT) {
+        return WindowBounds::Windowed(default_bounds);
+    }
+
+    let candidate = Bounds::new(
+        point(px(state.x), px(state.y)),
+        size(px(state.width), px(state.height)),
+    );
+    let displays = cx.displays();
+    let visible_on_display = displays.is_empty()
+        || displays.iter().any(|display| {
+            let db = display.bounds();
+            let left = f32::from(candidate.origin.x).max(f32::from(db.origin.x));
+            let top = f32::from(candidate.origin.y).max(f32::from(db.origin.y));
+            let right = f32::from(candidate.origin.x + candidate.size.width)
+                .min(f32::from(db.origin.x + db.size.width));
+            let bottom = f32::from(candidate.origin.y + candidate.size.height)
+                .min(f32::from(db.origin.y + db.size.height));
+            (right - left) >= 80.0 && (bottom - top) >= 80.0
+        });
+
+    if !visible_on_display {
+        tracing::info!(
+            x = state.x,
+            y = state.y,
+            width = state.width,
+            height = state.height,
+            "persisted window bounds are off-screen; centering on primary display"
+        );
+        return WindowBounds::Windowed(default_bounds);
+    }
+
+    if state.maximized {
+        WindowBounds::Maximized(candidate)
+    } else {
+        WindowBounds::Windowed(candidate)
+    }
+}
+
 /// Launches the native GPU-accelerated FerKit desktop window via `gpui-kit`.
 pub fn run() {
     gpui_kit::application()
@@ -220,13 +272,9 @@ pub fn run() {
             bind_ferkit_keys(cx);
             set_native_menus(initial_locale, cx);
 
-            let bounds = Bounds::centered(
-                None,
-                size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
-                cx,
-            );
+            let initial_bounds = resolve_initial_window_bounds(saved_cfg.window_bounds, cx);
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(initial_bounds),
                 window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
                 ..TitleBar::window_options()
             };

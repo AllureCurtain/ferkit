@@ -1,6 +1,6 @@
 //! Semantic theme constants, layout dimensions, platform shortcut helpers, and syntax language routing.
 
-use ferkit_core::ToolCategory;
+use ferkit_core::{ToolCategory, ToolOptions, ToolRegistry};
 use gpui_kit::component::input::{Rope, RopeExt as _};
 use gpui_kit::component::IconName;
 
@@ -60,203 +60,27 @@ pub fn rope_metrics(rope: &Rope) -> (usize, usize) {
     (lines, bytes)
 }
 
-/// Selects Tree-sitter syntax highlighting language `(input_lang, output_lang)` for a tool.
-pub fn highlighter_languages_for_tool(
-    tool_id: &str,
-    from_opt: Option<&str>,
-    to_opt: Option<&str>,
+/// Resolves Tree-sitter syntax highlighting `(input_lang, output_lang)` directly from the tool's
+/// `Tool::syntax_languages` metadata (with `"text"` fallback and pipeline default).
+pub fn resolve_syntax_languages(
+    registry: &ToolRegistry,
+    target_id: &str,
+    options: Option<&ToolOptions>,
 ) -> (&'static str, &'static str) {
-    match tool_id {
-        "json-format"
-        | "json-query"
-        | "json-diff"
-        | "json-schema-validate"
-        | "json-repair"
-        | "json-flatten"
-        | "json-patch-apply"
-        | "json-path"
-        | "har-sanitize" => ("json", "json"),
-        "data-convert" => {
-            let in_lang = match from_opt.unwrap_or("auto") {
-                "yaml" => "yaml",
-                "toml" => "toml",
-                "json" => "json",
-                "xml" => "html",
-                _ => "text",
-            };
-            let out_lang = match to_opt.unwrap_or("json") {
-                "yaml" => "yaml",
-                "toml" => "toml",
-                "json" => "json",
-                "xml" => "html",
-                _ => "text",
-            };
-            (in_lang, out_lang)
-        }
-        "table-convert" => {
-            let in_lang = match from_opt.unwrap_or("auto") {
-                "json" => "json",
-                "markdown" => "markdown",
-                _ => "text",
-            };
-            let out_lang = match to_opt.unwrap_or("markdown") {
-                "json" => "json",
-                "markdown" => "markdown",
-                "html" => "html",
-                "sql-insert" => "sql",
-                _ => "text",
-            };
-            (in_lang, out_lang)
-        }
-        "i18n-convert" => {
-            let in_lang = match from_opt.unwrap_or("auto") {
-                "android-xml" => "html",
-                "json" => "json",
-                _ => "text",
-            };
-            let out_lang = match to_opt.unwrap_or("json") {
-                "android-xml" => "html",
-                "json" => "json",
-                _ => "text",
-            };
-            (in_lang, out_lang)
-        }
-        "php-serialize" => match to_opt.unwrap_or("auto") {
-            "json-to-serialize" | "json-to-php-array" => ("json", "text"),
-            _ => ("text", "json"),
-        },
-        "env-convert" => {
-            let in_lang = match from_opt.unwrap_or("auto") {
-                "yaml" => "yaml",
-                "toml" => "toml",
-                "json" => "json",
-                "dotenv" | "auto" => "bash",
-                _ => "text",
-            };
-            let out_lang = match to_opt.unwrap_or("json") {
-                "yaml" => "yaml",
-                "toml" => "toml",
-                "json" => "json",
-                "dotenv" | "shell-export" | "docker-args" => "bash",
-                _ => "text",
-            };
-            (in_lang, out_lang)
-        }
-        "env-diff" => ("bash", "text"),
-        "json-schema-gen" => {
-            let out_lang = match to_opt.unwrap_or("rust-serde") {
-                "rust-serde" => "rust",
-                "typescript" | "zod" => "typescript",
-                "go-struct" => "go",
-                "python-pydantic" => "python",
-                "sql-ddl" => "sql",
-                "json-schema" => "json",
-                _ => "text",
-            };
-            ("json", out_lang)
-        }
-        "binary-codec" => {
-            if from_opt == Some("protobuf-wire") || to_opt == Some("binary-to-json") {
-                ("text", "json")
-            } else {
-                ("json", "text")
-            }
-        }
-        "markdown-html" => {
-            let out_lang = match to_opt.unwrap_or("html") {
-                "html" => "html",
-                "toc" => "markdown",
-                _ => "text",
-            };
-            ("markdown", out_lang)
-        }
-        "html-to-markdown" => ("html", "markdown"),
-        "code-format" => {
-            let lang = match from_opt.unwrap_or("auto") {
-                "css" => "css",
-                "html" => "html",
-                "js" => "javascript",
-                _ => "text",
-            };
-            (lang, lang)
-        }
-        "docker-compose" => match to_opt.unwrap_or("auto") {
-            "compose-to-run" => ("yaml", "bash"),
-            "run-to-compose" => ("bash", "yaml"),
-            _ => ("text", "yaml"),
-        },
-        "list-convert" => {
-            let out_lang = match to_opt.unwrap_or("sql-in") {
-                "sql-in" | "sql-in-num" => "sql",
-                "json-array" => "json",
-                "yaml-list" => "yaml",
-                "rust-vec" => "rust",
-                "python-list" => "python",
-                "go-slice" => "go",
-                _ => "text",
-            };
-            ("text", out_lang)
-        }
-        "qr-generate" | "barcode-gen" => {
-            let out_lang = if to_opt == Some("svg") {
-                "html"
-            } else {
-                "text"
-            };
-            ("text", out_lang)
-        }
-        "svg-placeholder" => {
-            let out_lang = match to_opt.unwrap_or("svg") {
-                "svg" | "html-img" => "html",
-                _ => "text",
-            };
-            ("text", out_lang)
-        }
-        "lorem-gen" => {
-            let out_lang = if to_opt == Some("mock-users-json") {
-                "json"
-            } else {
-                "text"
-            };
-            ("text", out_lang)
-        }
-        "pem-jwk" => match to_opt.unwrap_or("auto") {
-            "jwk-to-pem" => ("json", "text"),
-            _ => ("text", "json"),
-        },
-        "jwt-sign" => ("json", "text"),
-        "text-diff" => ("text", "diff"),
-        "sql-format" | "sql-bind" => ("sql", "sql"),
-        "xml-format" | "saml-decode" => ("html", "html"),
-        "svg-jsx" => match to_opt.unwrap_or("to-jsx") {
-            "svg-to-css" => ("html", "css"),
-            "svg-minify" => ("html", "html"),
-            _ => ("html", "typescript"),
-        },
-        "meta-tags" => match to_opt.unwrap_or("html-meta") {
-            "robots-txt" => ("text", "text"),
-            _ => ("text", "html"),
-        },
-        "cheatsheet" => ("text", "markdown"),
-        "jwt-decode" | "x509-decode" | "totp" | "webhook-verify" | "http-headers"
-        | "user-agent" | "url-parse" | "ip-cidr" | "http-status" | "color-convert"
-        | "number-base" | "chmod-calc" | "text-stats" | "case-convert" | "timestamp"
-        | "cron-explain" | "regex-test" | "password-hash" | "keygen" | "basic-auth"
-        | "kdf-derive" | "id-inspect" | "net-lookup" | "math-bitwise" | "image-inspect"
-        | "list-compare" | "oauth-pkce" | "email-inspect" | "cookie-parse" | "db-conn-str"
-        | "dns-records" | "text-similarity" | "llm-token" | "semver-tool" | "duration-sla" => {
-            ("text", "json")
-        }
-        "curl-parse" => {
-            let out_lang = match to_opt.unwrap_or("json") {
-                "fetch" => "javascript",
-                "reqwest" => "rust",
-                "python-requests" => "python",
-                _ => "json",
-            };
-            ("bash", out_lang)
-        }
-        PIPELINE_TARGET_ID => ("text", "json"),
-        _ => ("text", "text"),
+    if target_id == PIPELINE_TARGET_ID {
+        return ("text", "json");
     }
+    let Some(tool) = registry.get(target_id) else {
+        return ("text", "text");
+    };
+    let default_opts;
+    let opts = match options {
+        Some(o) => o,
+        None => {
+            default_opts = ToolOptions::from_defaults(&tool.options_schema());
+            &default_opts
+        }
+    };
+    let (in_lang, out_lang) = tool.syntax_languages(opts);
+    (in_lang.unwrap_or("text"), out_lang.unwrap_or("text"))
 }

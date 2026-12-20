@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferkit_core::{DetectionMatch, OptionKind, OptionSpec, Tool, ToolOptions};
+use ferkit_core::{DetectionMatch, OptionKind, OptionSpec, OptionWidthHint, Tool, ToolOptions};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, NumberInput};
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
@@ -49,29 +49,12 @@ fn select_dropdown_widths(choices: &[&'static str], locale: Locale) -> (f32, f32
     (trigger_w, menu_w)
 }
 
-/// Returns a balanced input box width for text options so compact fields like `separator`,
-/// `quote`, `prefix`, and `suffix` don't waste horizontal space on dense toolbars.
+/// Returns a balanced input box width for text options driven declaratively by `OptionSpec::width_hint`.
 fn text_option_width(spec: &OptionSpec) -> f32 {
-    if spec.wide {
-        240.0
-    } else if matches!(
-        spec.key,
-        "separator"
-            | "quote"
-            | "prefix"
-            | "suffix"
-            | "bullet"
-            | "padding"
-            | "bech32_hrp"
-            | "kid"
-            | "fg_color"
-            | "bg_color"
-            | "root_name"
-            | "info"
-    ) {
-        132.0
-    } else {
-        176.0
+    match spec.width_hint {
+        OptionWidthHint::Wide => 240.0,
+        OptionWidthHint::Compact => 132.0,
+        OptionWidthHint::Normal => 176.0,
     }
 }
 
@@ -242,9 +225,7 @@ pub fn render_toolbar(
         ToolViewLayout::DualPaneTransform => {
             if let Some(inv) = tool.and_then(|t| t.inverse_tool_id()) {
                 Some((locale.swap_flip_label(), locale.swap_flip_tool_tip(inv)))
-            } else if tool
-                .is_some_and(|t| crate::workspace::io::can_flip_tool_options(t.as_ref(), options))
-            {
+            } else if tool.is_some_and(|t| t.can_invert_options(options)) {
                 Some((
                     locale.swap_flip_label(),
                     locale.swap_flip_dir_tip().to_owned(),

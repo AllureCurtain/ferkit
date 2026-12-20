@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use ferkit_core::{OptionKind, OptionValue, SmartDetector, Tool, ToolOptions};
+use ferkit_core::{SmartDetector, ToolOptions};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui_kit::*;
@@ -19,139 +19,6 @@ use crate::views::preview::extract_exportable_binary;
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
 use crate::workspace::FerKitWorkspace;
-
-/// Reversible single-option mode/direction pairs used by the toolbar's `Swap & Flip` button.
-fn inverted_mode_value(value: &str) -> Option<&'static str> {
-    match value {
-        "encode" => Some("decode"),
-        "decode" => Some("encode"),
-        "encrypt" => Some("decrypt"),
-        "decrypt" => Some("encrypt"),
-        "escape" => Some("unescape"),
-        "unescape" => Some("escape"),
-        "defang" => Some("fang"),
-        "fang" => Some("defang"),
-        "run-to-compose" => Some("compose-to-run"),
-        "compose-to-run" => Some("run-to-compose"),
-        "pem-to-jwk" | "pem-to-jwks" => Some("jwk-to-pem"),
-        "jwk-to-pem" => Some("pem-to-jwk"),
-        "to-binary" => Some("from-binary"),
-        "from-binary" => Some("to-binary"),
-        "to-decimal" => Some("from-decimal"),
-        "from-decimal" => Some("to-decimal"),
-        "morse-encode" => Some("morse-decode"),
-        "morse-decode" => Some("morse-encode"),
-        "nato-encode" => Some("nato-decode"),
-        "nato-decode" => Some("nato-encode"),
-        "punycode-encode" => Some("punycode-decode"),
-        "punycode-decode" => Some("punycode-encode"),
-        "qp-encode" => Some("qp-decode"),
-        "qp-decode" => Some("qp-encode"),
-        "mime-header-encode-b" | "mime-header-encode-q" => Some("mime-header-decode"),
-        "mime-header-decode" => Some("mime-header-encode-b"),
-        "xor-encrypt-hex" => Some("xor-decrypt-hex"),
-        "xor-decrypt-hex" => Some("xor-encrypt-hex"),
-        "json-to-binary" => Some("binary-to-json"),
-        "binary-to-json" => Some("json-to-binary"),
-        "pretty" => Some("minify"),
-        "minify" => Some("pretty"),
-        _ => None,
-    }
-}
-
-/// Returns `true` if `Swap & Flip` can invert a directional option on `tool` in its current state.
-pub(crate) fn can_flip_tool_options(tool: &dyn Tool, options: &ToolOptions) -> bool {
-    let schema = tool.options_schema();
-    for spec in &schema {
-        if matches!(spec.key, "mode" | "direction") {
-            if let OptionKind::Select { choices } = &spec.kind {
-                let current = options.get_str(spec.key, spec.default.as_str().unwrap_or(""));
-                if let Some(flipped) = inverted_mode_value(current) {
-                    if choices.contains(&flipped) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    // Check reversible `from` / `to` converter options (e.g., data-convert, env-convert, table-convert)
-    let from_spec = schema.iter().find(|s| s.key == "from");
-    let to_spec = schema.iter().find(|s| s.key == "to");
-    if let (Some(fs), Some(ts)) = (from_spec, to_spec) {
-        if let (
-            OptionKind::Select {
-                choices: from_choices,
-            },
-            OptionKind::Select {
-                choices: to_choices,
-            },
-        ) = (&fs.kind, &ts.kind)
-        {
-            let cur_from = options.get_str("from", fs.default.as_str().unwrap_or("auto"));
-            let cur_to = options.get_str("to", ts.default.as_str().unwrap_or("json"));
-            if cur_from != "auto"
-                && cur_from != cur_to
-                && from_choices.contains(&cur_to)
-                && to_choices.contains(&cur_from)
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Attempts to flip directional options in place; returns `true` if any option changed.
-fn flip_tool_options(tool: &dyn Tool, options: &mut ToolOptions) -> bool {
-    let schema = tool.options_schema();
-    for spec in &schema {
-        if matches!(spec.key, "mode" | "direction") {
-            if let OptionKind::Select { choices } = &spec.kind {
-                let current = options
-                    .get_str(spec.key, spec.default.as_str().unwrap_or(""))
-                    .to_owned();
-                if let Some(flipped) = inverted_mode_value(&current) {
-                    if choices.contains(&flipped) {
-                        options.insert(spec.key, OptionValue::Text(flipped.to_owned()));
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-
-    let from_spec = schema.iter().find(|s| s.key == "from");
-    let to_spec = schema.iter().find(|s| s.key == "to");
-    if let (Some(fs), Some(ts)) = (from_spec, to_spec) {
-        if let (
-            OptionKind::Select {
-                choices: from_choices,
-            },
-            OptionKind::Select {
-                choices: to_choices,
-            },
-        ) = (&fs.kind, &ts.kind)
-        {
-            let cur_from = options
-                .get_str("from", fs.default.as_str().unwrap_or("auto"))
-                .to_owned();
-            let cur_to = options
-                .get_str("to", ts.default.as_str().unwrap_or("json"))
-                .to_owned();
-            if cur_from != "auto"
-                && cur_from != cur_to
-                && from_choices.contains(&cur_to.as_str())
-                && to_choices.contains(&cur_from.as_str())
-            {
-                options.insert("from", OptionValue::Text(cur_to));
-                options.insert("to", OptionValue::Text(cur_from));
-                return true;
-            }
-        }
-    }
-    false
-}
 
 fn is_probably_binary_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -283,14 +150,24 @@ impl Future for HotkeyWaitFuture {
 /// Registers the default `Alt+Space` global hotkey and wires an event-driven signal.
 pub(crate) fn register_event_driven_hotkey(
 ) -> (Option<GlobalHotKeyManager>, Option<Arc<HotkeySignal>>) {
-    let Some(manager) = GlobalHotKeyManager::new().ok() else {
-        return (None, None);
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(m) => m,
+        Err(err) => {
+            tracing::warn!(?err, "failed to initialize global hotkey manager");
+            return (None, None);
+        }
     };
     let hotkey = HotKey::new(Some(Modifiers::ALT), Code::Space);
     let registered_id = hotkey.id();
-    if manager.register(hotkey).is_err() {
+    if let Err(err) = manager.register(hotkey) {
+        tracing::warn!(
+            ?err,
+            shortcut = "Alt+Space",
+            "global hotkey registration failed (likely claimed by another application)"
+        );
         return (Some(manager), None);
     }
+    tracing::debug!(shortcut = "Alt+Space", "registered global hotkey");
 
     let signal = HotkeySignal::new();
     let signal_clone = Arc::clone(&signal);
@@ -413,7 +290,7 @@ impl FerKitWorkspace {
                     .option_values
                     .entry(self.active_tool_id)
                     .or_insert_with(|| default_options_for_tool(tool.as_ref()));
-                if flip_tool_options(tool.as_ref(), opts) {
+                if tool.invert_options(opts) {
                     self.rebuild_option_inputs(window, cx);
                     self.sync_editor_highlighters(cx);
                 }
@@ -440,10 +317,18 @@ impl FerKitWorkspace {
         let out_rope = self.output_editor.read(cx).text();
         if out_rope.len() > 0 {
             let text = out_rope.to_string();
-            if let Ok(mut cb) = arboard::Clipboard::new() {
-                if cb.set_text(text).is_ok() {
-                    self.copied_feedback = true;
-                    cx.notify();
+            match arboard::Clipboard::new() {
+                Ok(mut cb) => match cb.set_text(text) {
+                    Ok(()) => {
+                        self.copied_feedback = true;
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        tracing::warn!(?err, "failed to write output to system clipboard");
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(?err, "failed to open system clipboard for copy");
                 }
             }
         }
@@ -458,9 +343,19 @@ impl FerKitWorkspace {
         if !self.options.enable_clipboard {
             return;
         }
-        let text = arboard::Clipboard::new()
-            .ok()
-            .and_then(|mut cb| cb.get_text().ok());
+        let text = match arboard::Clipboard::new() {
+            Ok(mut cb) => match cb.get_text() {
+                Ok(t) => Some(t),
+                Err(err) => {
+                    tracing::debug!(?err, "clipboard did not contain plain text");
+                    None
+                }
+            },
+            Err(err) => {
+                tracing::warn!(?err, "failed to open system clipboard for refresh");
+                None
+            }
+        };
         self.clipboard_match = text
             .as_deref()
             .and_then(|t| SmartDetector::detect_best(&self.registry, t));
@@ -480,10 +375,25 @@ impl FerKitWorkspace {
         let Some(matched_id) = self.clipboard_match.as_ref().map(|m| m.tool_id) else {
             return;
         };
-        let Some(text) = arboard::Clipboard::new()
-            .ok()
-            .and_then(|mut cb| cb.get_text().ok())
-        else {
+        let Some(text) = (match arboard::Clipboard::new() {
+            Ok(mut cb) => match cb.get_text() {
+                Ok(t) => Some(t),
+                Err(err) => {
+                    tracing::warn!(
+                        ?err,
+                        "failed to read clipboard text when applying detection"
+                    );
+                    None
+                }
+            },
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "failed to open system clipboard when applying detection"
+                );
+                None
+            }
+        }) else {
             return;
         };
 
@@ -553,6 +463,7 @@ impl FerKitWorkspace {
                     }
                 }
                 Err(err) => {
+                    tracing::warn!(?err, "failed to load input file");
                     workspace.last_error = Some(format!("Failed to read file: {err}"));
                     cx.notify();
                 }
@@ -603,6 +514,7 @@ impl FerKitWorkspace {
                         }
                     }
                     Err(err) => {
+                        tracing::warn!(?err, "failed to read dropped files");
                         workspace.last_error = Some(format!("Failed to read dropped files: {err}"));
                         cx.notify();
                     }
@@ -636,118 +548,18 @@ impl FerKitWorkspace {
     }
 
     pub(crate) fn suggested_output_extension(&self) -> &'static str {
-        let opts = self.option_values.get(self.active_tool_id);
-        let (_, out_lang) = self.current_highlighter_pair();
-        match self.active_tool_id {
-            "qr-generate" => match opts.map(|o| o.get_str("render", "unicode")) {
-                Some("svg") => "svg",
-                Some("png-data-uri") => "png",
-                _ => "txt",
-            },
-            "barcode-gen" => match opts.map(|o| o.get_str("format", "svg")) {
-                Some("svg" | "svg-data-uri") => "svg",
-                _ => "txt",
-            },
-            "svg-placeholder" => match opts.map(|o| o.get_str("format", "svg")) {
-                Some("svg" | "data-uri") => "svg",
-                Some("html-img") => "html",
-                _ => "txt",
-            },
-            "image-inspect" => match opts.map(|o| o.get_str("mode", "inspect")) {
-                Some("strip-to-png") => "png",
-                Some("strip-to-jpeg") => "jpg",
-                Some("strip-to-webp") => "webp",
-                _ => "json",
-            },
-            "markdown-html" => match opts.map(|o| o.get_str("mode", "html")) {
-                Some("html") => "html",
-                Some("toc") => "md",
-                _ => "txt",
-            },
-            "html-to-markdown" | "cheatsheet" => "md",
-            "json-schema-gen" => match opts.map(|o| o.get_str("target", "rust-serde")) {
-                Some("rust-serde") => "rs",
-                Some("typescript") => "ts",
-                Some("json-schema") => "json",
-                _ => "txt",
-            },
-            "curl-parse" => match opts.map(|o| o.get_str("target", "json")) {
-                Some("fetch") => "js",
-                Some("reqwest") => "rs",
-                Some("python-requests") => "py",
-                _ => "json",
-            },
-            "data-convert" => match opts.map(|o| o.get_str("to", "json")) {
-                Some("csv") => "csv",
-                Some("yaml") => "yaml",
-                Some("toml") => "toml",
-                Some("xml") => "xml",
-                Some("json") => "json",
-                _ => "txt",
-            },
-            "table-convert" => match opts.map(|o| o.get_str("to", "markdown")) {
-                Some("markdown") => "md",
-                Some("html") => "html",
-                Some("csv") => "csv",
-                Some("tsv") => "tsv",
-                Some("json") => "json",
-                _ => "txt",
-            },
-            "env-convert" => match opts.map(|o| o.get_str("to", "json")) {
-                Some("dotenv") => "env",
-                Some("shell-export" | "docker-args") => "sh",
-                Some("yaml") => "yaml",
-                Some("toml") => "toml",
-                Some("json") => "json",
-                _ => "txt",
-            },
-            "code-format" => match opts.map(|o| o.get_str("language", "auto")) {
-                Some("css") => "css",
-                Some("html") => "html",
-                Some("js") => "js",
-                _ => "txt",
-            },
-            "docker-compose" => match opts.map(|o| o.get_str("mode", "auto")) {
-                Some("compose-to-run") => "sh",
-                _ => "yaml",
-            },
-            "list-convert" => match opts.map(|o| o.get_str("preset", "sql-in")) {
-                Some("sql-in" | "sql-in-num") => "sql",
-                Some("json-array") => "json",
-                Some("csv") => "csv",
-                Some("yaml-list") => "yaml",
-                Some("rust-vec") => "rs",
-                Some("python-list") => "py",
-                Some("go-slice") => "go",
-                _ => "txt",
-            },
-            "keygen" => match opts.map(|o| o.get_str("output", "bundle")) {
-                Some("json") => "json",
-                _ => "pem",
-            },
-            "pem-jwk" => match opts.map(|o| o.get_str("mode", "auto")) {
-                Some("jwk-to-pem") => "pem",
-                _ => "json",
-            },
-            "xml-format" => "xml",
-            "sql-format" => "sql",
-            "text-diff" => "patch",
-            _ => match out_lang {
-                "json" => "json",
-                "yaml" => "yaml",
-                "toml" => "toml",
-                "rust" => "rs",
-                "typescript" => "ts",
-                "javascript" => "js",
-                "python" => "py",
-                "go" => "go",
-                "css" => "css",
-                "bash" => "sh",
-                "html" => "html",
-                "markdown" => "md",
-                _ => "txt",
-            },
-        }
+        let Some(tool) = self.registry.get(self.active_tool_id) else {
+            return "txt";
+        };
+        let default_opts;
+        let opts = match self.option_values.get(self.active_tool_id) {
+            Some(o) => o,
+            None => {
+                default_opts = ToolOptions::from_defaults(&tool.options_schema());
+                &default_opts
+            }
+        };
+        tool.output_extension(opts)
     }
 
     pub fn prompt_save_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -792,6 +604,7 @@ impl FerKitWorkspace {
                         workspace.last_error = None;
                     }
                     Err(err) => {
+                        tracing::warn!(?err, "failed to save tool output to disk");
                         workspace.last_error = Some(format!("Failed to save output: {err}"));
                     }
                 }

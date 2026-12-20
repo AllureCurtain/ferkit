@@ -126,6 +126,7 @@ impl FerKitWorkspace {
         };
 
         let tool_id = tool.id();
+        let preview_kind = tool.preview_kind(&options);
         let svg_renderer = cx.svg_renderer();
         self._exec_task = Some(cx.spawn_in(window, async move |this, cx| {
             let bg = cx.background_executor().clone();
@@ -149,10 +150,9 @@ impl FerKitWorkspace {
                     } else {
                         None
                     };
-                    let parsed_visual_preview = res
-                        .as_ref()
-                        .ok()
-                        .and_then(|out| parse_visual_preview(tool_id, &out.text, &svg_renderer));
+                    let parsed_visual_preview = res.as_ref().ok().and_then(|out| {
+                        parse_visual_preview(preview_kind, &out.text, &svg_renderer)
+                    });
                     (res, elapsed_ms, parsed_diff_files, parsed_visual_preview)
                 })
                 .await;

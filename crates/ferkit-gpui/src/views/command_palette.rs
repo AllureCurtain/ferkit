@@ -1,5 +1,6 @@
-//! `Cmd+K` / `Ctrl+K` quick search palette backed by multilingual + `ToolRegistry::search()`.
+//! `Cmd+K` / `Ctrl+K` quick search palette backed by `nucleo-matcher` fuzzy search & match highlights.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use ferkit_core::Tool;
@@ -13,15 +14,68 @@ use crate::i18n::Locale;
 use crate::theme::{category_icon, PALETTE_WIDTH};
 use crate::workspace::FerKitWorkspace;
 
+/// Converts sorted Unicode scalar character indices into coalesced UTF-8 byte ranges
+/// styled with `highlight` for GPUI's `StyledText::with_highlights`.
+fn char_indices_to_highlights(
+    text: &str,
+    char_indices: &[u32],
+    highlight: HighlightStyle,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if char_indices.is_empty() || text.is_empty() {
+        return Vec::new();
+    }
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut next_idx = 0usize;
+    for (ci, (byte_start, ch)) in text.char_indices().enumerate() {
+        while next_idx < char_indices.len() && (char_indices[next_idx] as usize) < ci {
+            next_idx += 1;
+        }
+        if next_idx >= char_indices.len() {
+            break;
+        }
+        if char_indices[next_idx] as usize == ci {
+            let byte_end = byte_start + ch.len_utf8();
+            if let Some(last) = ranges.last_mut() {
+                if last.end == byte_start {
+                    last.end = byte_end;
+                    continue;
+                }
+            }
+            ranges.push(byte_start..byte_end);
+        }
+    }
+    ranges.into_iter().map(|r| (r, highlight)).collect()
+}
+
+fn render_highlighted_text(
+    text: &str,
+    char_indices: &[u32],
+    highlight: HighlightStyle,
+) -> StyledText {
+    let styled = StyledText::new(text.to_owned());
+    let spans = char_indices_to_highlights(text, char_indices, highlight);
+    if spans.is_empty() {
+        styled
+    } else {
+        styled.with_highlights(spans)
+    }
+}
+
 pub fn render_command_palette(
     input: &Entity<InputState>,
     scroll_handle: &ScrollHandle,
     results: &[Arc<dyn Tool>],
+    highlights: &[(Vec<u32>, Vec<u32>)],
     selected_index: usize,
     locale: Locale,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
+    let match_style = HighlightStyle {
+        color: Some(theme.primary),
+        font_weight: Some(FontWeight::BOLD),
+        ..Default::default()
+    };
 
     let mut list = v_flex()
         .id("command-palette-scroll")
@@ -47,6 +101,10 @@ pub fn render_command_palette(
             let icon = category_icon(tool.category());
             let name = locale.tool_name(tool.id(), tool.name());
             let summary = locale.tool_summary(tool.id(), tool.summary());
+            let (name_indices, id_indices) = highlights
+                .get(idx)
+                .map(|(n, i)| (n.as_slice(), i.as_slice()))
+                .unwrap_or((&[], &[]));
 
             list = list.child(
                 div()
@@ -96,14 +154,22 @@ pub fn render_command_palette(
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(theme.foreground)
                                                     .truncate()
-                                                    .child(name),
+                                                    .child(render_highlighted_text(
+                                                        name,
+                                                        name_indices,
+                                                        match_style,
+                                                    )),
                                             )
                                             .child(
                                                 div()
                                                     .flex_shrink_0()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child(tool.id()),
+                                                    .child(render_highlighted_text(
+                                                        tool.id(),
+                                                        id_indices,
+                                                        match_style,
+                                                    )),
                                             ),
                                     )
                                     .child(

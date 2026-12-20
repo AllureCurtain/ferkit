@@ -40,6 +40,8 @@ pub fn render_editor_area(
     locale: Locale,
     soft_wrap: bool,
     editor_font_size: u16,
+    split_ratio: f32,
+    available_width: f32,
     visual_preview: Option<&VisualPreview>,
     preview_mode_visual: bool,
     primary_input: &Entity<EditorState>,
@@ -199,27 +201,45 @@ pub fn render_editor_area(
                     .into_any_element(),
             };
 
+            let ws_weak = cx.weak_entity();
+            let initial_left_px = (available_width * split_ratio.clamp(0.2, 0.8)).max(200.0);
+
             div()
                 .size_full()
                 .overflow_hidden()
                 .child(
                     h_resizable("ferkit-dual-pane-split")
+                        .on_resize(move |state, _, cx| {
+                            let sizes = state.read(cx).sizes();
+                            if sizes.len() >= 2 {
+                                let left = f32::from(sizes[0]);
+                                let total = left + f32::from(sizes[1]);
+                                if total > 1.0 {
+                                    let ratio = left / total;
+                                    let _ = ws_weak.update(cx, |ws, _| {
+                                        ws.set_split_ratio(ratio);
+                                    });
+                                }
+                            }
+                        })
                         .child(
-                            resizable_panel().child(render_pane_card(
-                                locale.input_label(),
-                                locale,
-                                primary_metrics,
-                                regex_match_count,
-                                attached_binary,
-                                Some(wrap_controls),
-                                Editor::new(primary_input)
-                                    .h(relative(1.0))
-                                    .w_full()
-                                    .text_size(font_px)
-                                    .bordered(false)
-                                    .into_any_element(),
-                                cx,
-                            )),
+                            resizable_panel()
+                                .size(px(initial_left_px))
+                                .child(render_pane_card(
+                                    locale.input_label(),
+                                    locale,
+                                    primary_metrics,
+                                    regex_match_count,
+                                    attached_binary,
+                                    Some(wrap_controls),
+                                    Editor::new(primary_input)
+                                        .h(relative(1.0))
+                                        .w_full()
+                                        .text_size(font_px)
+                                        .bordered(false)
+                                        .into_any_element(),
+                                    cx,
+                                )),
                         )
                         .child(resizable_panel().child(render_pane_card(
                             locale.output_label(),
