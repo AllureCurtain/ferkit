@@ -10,15 +10,16 @@ use gpui_kit::*;
 
 use crate::app::{
     ApplySmartDetect, ClearInput, CloseActiveTab, CloseCommandPalette, CopyOutput, MinimizeWindow,
-    NewTab, NextTab, OpenInputFile, PrevTab, RefreshClipboard, ResetEditorZoom, RunTool,
-    SaveOutputFile, ToggleCommandPalette, ToggleSidebar, ToggleSoftWrap, ToggleTheme, ZoomInEditor,
-    ZoomOutEditor, ZoomWindow,
+    NewTab, NextTab, OpenInputFile, OpenSettings, PrevTab, RefreshClipboard, ResetEditorZoom,
+    RunTool, SaveOutputFile, ToggleCommandPalette, ToggleSidebar, ToggleSoftWrap, ToggleTheme,
+    ZoomInEditor, ZoomOutEditor, ZoomWindow,
 };
 use crate::i18n::Locale;
 use crate::theme::{rope_metrics, shortcut_label};
 use crate::views::command_palette::render_command_palette;
 use crate::views::editor_pane::{render_editor_area, PaneMetrics};
 use crate::views::pipeline_canvas::render_pipeline_canvas;
+use crate::views::settings_modal::render_settings_modal;
 use crate::views::sidebar::render_sidebar;
 use crate::views::status_bar::render_status_bar;
 use crate::views::tab_strip::{render_tab_strip, WorkspaceTabItem};
@@ -115,9 +116,14 @@ impl Render for FerKitWorkspace {
             )
             .into_any_element()
         } else {
+            let two_pane_default_labels = active_tool
+                .as_ref()
+                .map(|t| t.two_pane_labels())
+                .unwrap_or(("Left Input", "Right Input", "Output"));
             render_editor_area(
                 layout,
                 self.active_tool_id,
+                two_pane_default_labels,
                 locale,
                 self.soft_wrap,
                 self.editor_font_size,
@@ -137,13 +143,15 @@ impl Render for FerKitWorkspace {
                 self.is_running,
                 self.last_error.as_deref(),
                 self.regex_match_count,
-                self.pending_binary_file.as_deref(),
+                self.pending_binary_file.as_ref(),
                 cx,
             )
             .into_any_element()
         };
 
         let theme_tip = locale.theme_tip(&shortcut_label("⇧D"));
+        let sidebar_tip = locale.sidebar_toggle_tip(&shortcut_label("B"));
+        let settings_tip = format!("{} ({})", locale.settings_title(), shortcut_label(","));
         let title_bar = TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -171,7 +179,7 @@ impl Render for FerKitWorkspace {
                                         } else {
                                             gpui_kit::assets::IconName::PanelLeftClose
                                         })
-                                        .tooltip(format!("Sidebar ({})", shortcut_label("B")))
+                                        .tooltip(sidebar_tip)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_sidebar(cx);
                                         })),
@@ -246,6 +254,16 @@ impl Render for FerKitWorkspace {
                                 .tooltip(theme_tip)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_theme(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("titlebar-settings-btn")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Settings)
+                                .tooltip(settings_tip)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_settings(cx);
                                 })),
                         ),
                 ),
@@ -327,6 +345,9 @@ impl Render for FerKitWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.open_settings(cx);
             }))
             .on_action(cx.listener(|this, _: &CloseCommandPalette, window, cx| {
                 this.close_command_palette(window, cx);
@@ -502,6 +523,20 @@ impl Render for FerKitWorkspace {
                     }),
             )
             .when_some(locale_menu, |root, overlay| root.child(overlay))
+            .when(self.settings_open, |root| {
+                let active_combo = self.active_hotkey_combo().to_owned();
+                let hotkey_status = self.hotkey_status.clone();
+                root.child(render_settings_modal(
+                    locale,
+                    self.dark_mode,
+                    self.auto_detect_clipboard,
+                    self.global_hotkey_enabled,
+                    &active_combo,
+                    &hotkey_status,
+                    self.recent_tools.len(),
+                    cx,
+                ))
+            })
             .when(self.palette_open, |root| {
                 root.child(render_command_palette(
                     &self.palette_input,

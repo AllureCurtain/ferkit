@@ -27,6 +27,19 @@ tempfile.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 rust-i18n.workspace = true
+sys-locale.workspace = true
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-{ target }{ archive-suffix }"
+bin-dir = "ferkit-gui{ binary-ext }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-windows-x64.zip"
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-linux-x64.tar.gz"
+pkg-fmt = "tgz"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

@@ -112,8 +112,11 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let opts = self.option_values.entry(self.active_tool_id).or_default();
+        let active_id = self.active_tool_id;
+        let opts = self.option_values.entry(active_id).or_default();
         opts.insert(key, OptionValue::Bool(value));
+        let snapshot = opts.clone();
+        self.record_saved_tool_options(active_id, &snapshot);
         self.persist_config();
         if self.auto_run {
             self.trigger_execute_immediate(window, cx);
@@ -164,8 +167,11 @@ impl FerKitWorkspace {
             })
             .unwrap_or(value);
 
-        let opts = self.option_values.entry(self.active_tool_id).or_default();
+        let active_id = self.active_tool_id;
+        let opts = self.option_values.entry(active_id).or_default();
         opts.insert(key, OptionValue::Int(clamped));
+        let snapshot = opts.clone();
+        self.record_saved_tool_options(active_id, &snapshot);
         self.persist_config();
 
         if sync_input {
@@ -214,13 +220,16 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let active_id = self.active_tool_id;
         let is_secret = self
             .registry
-            .get(self.active_tool_id)
+            .get(active_id)
             .is_some_and(|t| t.options_schema().iter().any(|s| s.key == key && s.secret));
-        let opts = self.option_values.entry(self.active_tool_id).or_default();
+        let opts = self.option_values.entry(active_id).or_default();
         opts.insert(key, OptionValue::Text(value));
         if !is_secret {
+            let snapshot = opts.clone();
+            self.record_saved_tool_options(active_id, &snapshot);
             self.persist_config();
         }
         if matches!(

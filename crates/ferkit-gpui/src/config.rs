@@ -4,10 +4,226 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use ferkit_core::{ToolOptions, ToolRegistry};
+use ferkit_core::{Pipeline, ToolOptions, ToolRegistry};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
+
+/// Platform-safe default global wakeup hotkey.
+///
+/// On Windows, `Alt+Space` opens the active window's native system menu (and conflicts with
+/// PowerToys Run), so Windows defaults to `Ctrl+Alt+Space` while macOS/Linux default to `Alt+Space`.
+pub const fn default_global_hotkey() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Ctrl+Alt+Space"
+    } else {
+        "Alt+Space"
+    }
+}
+
+/// Supported presets for the global wakeup hotkey selector in Settings.
+pub const GLOBAL_HOTKEY_PRESETS: &[&str] = &[
+    "Ctrl+Alt+Space",
+    "Ctrl+Shift+Space",
+    "Alt+Shift+Space",
+    "Alt+Space",
+];
+
+fn default_true() -> bool {
+    true
+}
+
+/// Formats a single sanitized `key=value` option pair back into pipeline step argument syntax.
+fn format_step_arg_pair(k: &str, v: &str) -> String {
+    if v.is_empty()
+        || v.contains(char::is_whitespace)
+        || v.contains('|')
+        || v.contains('\'')
+        || v.contains('"')
+    {
+        let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("{k}=\"{escaped}\"")
+    } else {
+        format!("{k}={v}")
+    }
+}
+
+/// Strips any option keys marked `OptionSpec::secret == true` for `tool_id` from a pipeline step's
+/// raw `key=value` argument string so secrets are never persisted to `state.json`.
+pub fn sanitize_pipeline_step_arg(registry: &ToolRegistry, tool_id: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Some(tool) = registry.get(tool_id) else {
+        return trimmed.to_owned();
+    };
+    let schema = tool.options_schema();
+    let secret_keys: Vec<&str> = schema.iter().filter(|s| s.secret).map(|s| s.key).collect();
+    if secret_keys.is_empty() {
+        return trimmed.to_owned();
+    }
+    match Pipeline::parse_step_options(trimmed) {
+        Ok(pairs) => {
+            let mut stripped = false;
+            let kept: Vec<String> = pairs
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    if secret_keys.iter().any(|sk| *sk == k) {
+                        stripped = true;
+                        None
+                    } else {
+                        Some(format_step_arg_pair(&k, &v))
+                    }
+                })
+                .collect();
+            if stripped {
+                kept.join(" ")
+            } else {
+                trimmed.to_owned()
+            }
+        }
+        Err(_) => {
+            // While a user is mid-typing a quoted secret (e.g. `secret="abc`), avoid leaking it.
+            let lower = trimmed.to_ascii_lowercase();
+            if secret_keys
+                .iter()
+                .any(|sk| lower.contains(&format!("{}=", sk.to_ascii_lowercase())))
+            {
+                String::new()
+            } else {
+                trimmed.to_owned()
+            }
+        }
+    }
+}
+
+/// Background coalescing writer so UI-thread preference updates never stall on `sync_all()`.
+struct DebouncedConfigSaver {
+    state: Mutex<SaverState>,
+    cvar: Condvar,
+}
+
+#[derive(Default)]
+struct SaverState {
+    pending: Option<(PathBuf, WorkspaceConfig)>,
+    deadline: Option<Instant>,
+    /// Incremented whenever a new snapshot is enqueued.
+    generation: u64,
+    /// Last generation written to disk by the worker thread.
+    flushed_generation: u64,
+    /// Generations up to this watermark bypass the debounce delay and write immediately.
+    flush_target: u64,
+}
+
+impl DebouncedConfigSaver {
+    const DEBOUNCE: Duration = Duration::from_millis(300);
+
+    fn global() -> &'static Arc<Self> {
+        static SAVER: OnceLock<Arc<DebouncedConfigSaver>> = OnceLock::new();
+        SAVER.get_or_init(|| {
+            let saver = Arc::new(Self {
+                state: Mutex::new(SaverState::default()),
+                cvar: Condvar::new(),
+            });
+            let worker = Arc::clone(&saver);
+            let _ = std::thread::Builder::new()
+                .name("ferkit-config-saver".to_owned())
+                .spawn(move || Self::worker_loop(&worker));
+            saver
+        })
+    }
+
+    fn worker_loop(this: &Self) {
+        loop {
+            let task = {
+                let mut guard = match this.state.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                loop {
+                    if guard.pending.is_none() {
+                        guard = match this.cvar.wait(guard) {
+                            Ok(g) => g,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                        continue;
+                    }
+                    let immediate = guard.flush_target > guard.flushed_generation;
+                    if !immediate {
+                        if let Some(deadline) = guard.deadline {
+                            let now = Instant::now();
+                            if now < deadline {
+                                let (g, _) = match this.cvar.wait_timeout(guard, deadline - now) {
+                                    Ok(res) => res,
+                                    Err(poisoned) => poisoned.into_inner(),
+                                };
+                                guard = g;
+                                continue;
+                            }
+                        }
+                    }
+                    let generation = guard.generation;
+                    guard.deadline = None;
+                    break guard
+                        .pending
+                        .take()
+                        .map(|(path, cfg)| (path, cfg, generation));
+                }
+            };
+
+            if let Some((path, cfg, generation)) = task {
+                if let Err(err) = cfg.save_to(&path) {
+                    tracing::warn!(?err, ?path, "failed to persist workspace config");
+                }
+                let mut guard = match this.state.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.flushed_generation = guard.flushed_generation.max(generation);
+                this.cvar.notify_all();
+            }
+        }
+    }
+
+    fn enqueue(&self, path: PathBuf, cfg: WorkspaceConfig) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.generation = guard.generation.saturating_add(1);
+        guard.pending = Some((path, cfg));
+        guard.deadline = Some(Instant::now() + Self::DEBOUNCE);
+        self.cvar.notify_all();
+    }
+
+    fn flush(&self) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let target = guard.generation;
+        if guard.flushed_generation >= target && guard.pending.is_none() {
+            return;
+        }
+        guard.flush_target = guard.flush_target.max(target);
+        self.cvar.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while guard.flushed_generation < target {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let (g, _) = match self.cvar.wait_timeout(guard, deadline - now) {
+                Ok(res) => res,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            guard = g;
+        }
+    }
+}
 
 /// Persisted desktop window geometry (logical pixels).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -53,6 +269,26 @@ pub struct SavedPipelineRecipe {
     pub steps: Vec<String>,
     #[serde(default)]
     pub step_args: Vec<String>,
+}
+
+impl SavedPipelineRecipe {
+    /// Returns a copy with all secret option keys stripped from every step's argument string.
+    pub fn sanitized(&self, registry: &ToolRegistry) -> Self {
+        let step_args = self
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(idx, tool_id)| {
+                let raw = self.step_args.get(idx).map(String::as_str).unwrap_or("");
+                sanitize_pipeline_step_arg(registry, tool_id, raw)
+            })
+            .collect();
+        Self {
+            name: self.name.clone(),
+            steps: self.steps.clone(),
+            step_args,
+        }
+    }
 }
 
 fn default_saved_recipes() -> Vec<SavedPipelineRecipe> {
@@ -163,6 +399,16 @@ pub struct WorkspaceConfig {
     /// Sensitive fields (`OptionSpec::secret == true`) are strictly stripped before saving and on load.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_options: BTreeMap<String, ToolOptions>,
+    /// Whether FerKit automatically reads the system clipboard on launch and global hotkey wakeup
+    /// to show Smart Detect suggestions.
+    #[serde(default = "default_true")]
+    pub auto_detect_clipboard: bool,
+    /// Whether the system-wide global wakeup hotkey is registered.
+    #[serde(default = "default_true")]
+    pub global_hotkey_enabled: bool,
+    /// Custom global wakeup hotkey combo (e.g. `"Ctrl+Alt+Space"`). `None` uses the platform default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_hotkey: Option<String>,
 }
 
 impl Default for WorkspaceConfig {
@@ -193,6 +439,9 @@ impl Default for WorkspaceConfig {
             sidebar_collapsed: false,
             split_ratio: None,
             tool_options: BTreeMap::new(),
+            auto_detect_clipboard: true,
+            global_hotkey_enabled: true,
+            global_hotkey: None,
         }
     }
 }
@@ -248,7 +497,37 @@ impl WorkspaceConfig {
             }
         }
         self.tool_options = clean;
+        self.sanitize_pipeline_secrets(registry);
     }
+
+    /// Strips any secret option keys from both `pipeline_step_args` and `saved_recipes`.
+    pub fn sanitize_pipeline_secrets(&mut self, registry: &ToolRegistry) {
+        self.pipeline_step_args = self
+            .pipeline_steps
+            .iter()
+            .enumerate()
+            .map(|(idx, tool_id)| {
+                let raw = self
+                    .pipeline_step_args
+                    .get(idx)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                sanitize_pipeline_step_arg(registry, tool_id, raw)
+            })
+            .collect();
+        for recipe in &mut self.saved_recipes {
+            *recipe = recipe.sanitized(registry);
+        }
+    }
+
+    /// Resolves the active global hotkey combo string (custom override or platform-safe default).
+    pub fn resolved_global_hotkey(&self) -> &str {
+        self.global_hotkey
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_global_hotkey())
+    }
+
     pub fn config_path() -> Option<PathBuf> {
         dirs::config_dir().map(|dir| dir.join("ferkit").join("state.json"))
     }
@@ -267,12 +546,17 @@ impl WorkspaceConfig {
             .unwrap_or_default()
     }
 
+    /// Schedules a debounced background atomic save so UI interactions never block on disk `fsync`.
     pub fn save(&self) {
         if let Some(path) = Self::config_path() {
-            if let Err(err) = self.save_to(&path) {
-                tracing::warn!(?err, ?path, "failed to persist workspace config");
-            }
+            DebouncedConfigSaver::global().enqueue(path, self.clone());
         }
+    }
+
+    /// Blocks briefly (up to 3s) until any pending debounced config write finishes on disk.
+    /// Called on workspace drop and explicit application quit so recent edits are never lost.
+    pub fn flush_pending_saves() {
+        DebouncedConfigSaver::global().flush();
     }
 
     /// Atomically writes configuration to `path` via `tempfile::NamedTempFile::new_in` + `persist`
@@ -355,7 +639,67 @@ mod tests {
         assert!(!legacy_loaded.sidebar_collapsed);
         assert!(legacy_loaded.split_ratio.is_none());
         assert!(legacy_loaded.tool_options.is_empty());
+        assert!(legacy_loaded.auto_detect_clipboard);
+        assert!(legacy_loaded.global_hotkey_enabled);
+        assert!(legacy_loaded.global_hotkey.is_none());
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn pipeline_recipe_and_step_args_strip_secret_options() {
+        use ferkit_core::ToolRegistry;
+
+        let registry = ToolRegistry::with_builtin_tools();
+        let recipe = super::SavedPipelineRecipe {
+            name: "Sensitive Flow".to_owned(),
+            steps: vec![
+                "aes-gcm".to_owned(),
+                "webhook-verify".to_owned(),
+                "json-format".to_owned(),
+            ],
+            step_args: vec![
+                "cipher=chacha20-poly1305 key=deadbeef00112233".to_owned(),
+                "provider=stripe secret=\"whsec_super_secret\"".to_owned(),
+                "sort_keys=true indent=4".to_owned(),
+            ],
+        };
+
+        let sanitized = recipe.sanitized(&registry);
+        assert_eq!(sanitized.step_args[0], "cipher=chacha20-poly1305");
+        assert!(!sanitized.step_args[0].contains("deadbeef"));
+        assert_eq!(sanitized.step_args[1], "provider=stripe");
+        assert!(!sanitized.step_args[1].contains("whsec_super_secret"));
+        assert_eq!(sanitized.step_args[2], "sort_keys=true indent=4");
+
+        // Unclosed quote mid-typing containing a secret key must also be redacted.
+        let mid_typing = super::sanitize_pipeline_step_arg(
+            &registry,
+            "webhook-verify",
+            "provider=stripe secret=\"unclosed",
+        );
+        assert!(mid_typing.is_empty());
+    }
+
+    #[test]
+    fn debounced_saver_coalesces_and_flushes_latest_snapshot() {
+        let tmp_dir =
+            std::env::temp_dir().join(format!("ferkit-debounce-test-{}", std::process::id()));
+        let cfg_path = tmp_dir.join("state.json");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let saver = super::DebouncedConfigSaver::global();
+        for size in 11u16..=18u16 {
+            let cfg = WorkspaceConfig {
+                editor_font_size: size,
+                ..WorkspaceConfig::default()
+            };
+            saver.enqueue(cfg_path.clone(), cfg);
+        }
+        saver.flush();
+
+        let loaded = WorkspaceConfig::load_from(&cfg_path);
+        assert_eq!(loaded.editor_font_size, 18);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 

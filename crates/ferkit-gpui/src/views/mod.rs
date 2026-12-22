@@ -4,6 +4,7 @@ pub mod command_palette;
 pub mod editor_pane;
 pub mod pipeline_canvas;
 pub mod preview;
+pub mod settings_modal;
 pub mod sidebar;
 pub mod status_bar;
 pub mod tab_strip;

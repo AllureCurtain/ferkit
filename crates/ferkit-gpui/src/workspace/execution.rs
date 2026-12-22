@@ -40,7 +40,7 @@ impl FerKitWorkspace {
             let registry = self.registry.clone();
             let steps_res = self.build_pipeline_steps();
             let input = match &self.pending_binary_file {
-                Some(path) => ToolInput::from_file(path.clone()),
+                Some(bin) => ToolInput::from_file(bin.path.clone()),
                 None => ToolInput::from_rope(self.primary_input.read(cx).text().clone()),
             };
 
@@ -119,7 +119,7 @@ impl FerKitWorkspace {
             }
             ToolViewLayout::DualPaneTransform | ToolViewLayout::PipelineCanvas => {
                 match &self.pending_binary_file {
-                    Some(path) => ToolInput::from_file(path.clone()),
+                    Some(bin) => ToolInput::from_file(bin.path.clone()),
                     None => ToolInput::from_rope(self.primary_input.read(cx).text().clone()),
                 }
             }

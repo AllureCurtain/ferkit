@@ -20,6 +20,7 @@ actions!(
         HideOtherApps,
         MinimizeWindow,
         ZoomWindow,
+        OpenSettings,
         ToggleCommandPalette,
         CloseCommandPalette,
         RunTool,
@@ -48,17 +49,24 @@ actions!(
 /// Builds and installs the native OS application menu bar (`FerKit`, `File`, `Edit`, `View`, `Window`)
 /// localized to `locale`. Safe to call again whenever the user switches UI languages live.
 pub(crate) fn set_native_menus(locale: Locale, cx: &mut App) {
+    let mut app_items = vec![
+        MenuItem::action(locale.menu_settings(), OpenSettings),
+        MenuItem::separator(),
+    ];
+    #[cfg(target_os = "macos")]
+    {
+        app_items.push(MenuItem::os_submenu("Services", SystemMenuType::Services));
+        app_items.push(MenuItem::separator());
+        app_items.push(MenuItem::action(locale.menu_hide(), HideApp));
+        app_items.push(MenuItem::action(locale.menu_hide_others(), HideOtherApps));
+        app_items.push(MenuItem::separator());
+    }
+    app_items.push(MenuItem::action(locale.menu_quit(), QuitApp));
+
     cx.set_menus(vec![
         Menu {
             name: "FerKit".into(),
-            items: vec![
-                MenuItem::os_submenu("Services", SystemMenuType::Services),
-                MenuItem::separator(),
-                MenuItem::action(locale.menu_hide(), HideApp),
-                MenuItem::action(locale.menu_hide_others(), HideOtherApps),
-                MenuItem::separator(),
-                MenuItem::action(locale.menu_quit(), QuitApp),
-            ],
+            items: app_items,
             disabled: false,
         },
         Menu {
@@ -117,11 +125,9 @@ pub(crate) fn set_native_menus(locale: Locale, cx: &mut App) {
 /// Registers all global and palette keybindings using `KeyBinding::load` so `secondary-`
 /// resolves cleanly to `Cmd` on macOS and `Ctrl` on Windows/Linux.
 pub(crate) fn bind_ferkit_keys(cx: &mut App) {
-    let specs: [(&str, Box<dyn Action>, Option<&str>); 34] = [
+    let specs: Vec<(&str, Box<dyn Action>, Option<&str>)> = vec![
         ("secondary-q", QuitApp.boxed_clone(), None),
-        ("secondary-h", HideApp.boxed_clone(), None),
-        ("secondary-alt-h", HideOtherApps.boxed_clone(), None),
-        ("secondary-m", MinimizeWindow.boxed_clone(), None),
+        ("secondary-,", OpenSettings.boxed_clone(), None),
         ("secondary-k", ToggleCommandPalette.boxed_clone(), None),
         ("secondary-b", ToggleSidebar.boxed_clone(), None),
         ("secondary-enter", RunTool.boxed_clone(), None),
@@ -172,6 +178,12 @@ pub(crate) fn bind_ferkit_keys(cx: &mut App) {
         ("enter", PaletteConfirm.boxed_clone(), Some("FerKitPalette")),
         ("escape", CloseCommandPalette.boxed_clone(), Some("FerKit")),
         ("secondary-shift-w", ToggleSoftWrap.boxed_clone(), None),
+        #[cfg(target_os = "macos")]
+        ("secondary-h", HideApp.boxed_clone(), None),
+        #[cfg(target_os = "macos")]
+        ("secondary-alt-h", HideOtherApps.boxed_clone(), None),
+        #[cfg(target_os = "macos")]
+        ("secondary-m", MinimizeWindow.boxed_clone(), None),
     ];
 
     let bindings: Vec<KeyBinding> = specs
@@ -265,7 +277,10 @@ pub fn run() {
                 cx,
             );
 
-            cx.on_action(|_: &QuitApp, cx| cx.quit());
+            cx.on_action(|_: &QuitApp, cx| {
+                WorkspaceConfig::flush_pending_saves();
+                cx.quit();
+            });
             cx.on_action(|_: &HideApp, cx| cx.hide());
             cx.on_action(|_: &HideOtherApps, cx| cx.hide_other_apps());
 

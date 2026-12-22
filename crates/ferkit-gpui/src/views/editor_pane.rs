@@ -1,8 +1,6 @@
 //! Dual-pane large-text editor (`DualPaneTransform`), two-pane compare (`TwoPaneCompare`),
 //! and virtualized native `Diff` view (`SideBySideDiff`).
 
-use std::path::Path;
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
@@ -17,6 +15,7 @@ use crate::i18n::Locale;
 use crate::theme::{format_bytes, shortcut_label};
 use crate::views::preview::{render_visual_preview, VisualPreview};
 use crate::views::ToolViewLayout;
+use crate::workspace::io::AttachedBinaryFile;
 use crate::workspace::FerKitWorkspace;
 
 /// Lightweight metrics parsed from `text-diff` structured output.
@@ -37,6 +36,7 @@ pub struct PaneMetrics {
 pub fn render_editor_area(
     layout: ToolViewLayout,
     active_tool_id: &'static str,
+    two_pane_default_labels: (&'static str, &'static str, &'static str),
     locale: Locale,
     soft_wrap: bool,
     editor_font_size: u16,
@@ -56,7 +56,7 @@ pub fn render_editor_area(
     is_running: bool,
     last_error: Option<&str>,
     regex_match_count: Option<usize>,
-    attached_binary: Option<&Path>,
+    attached_binary: Option<&AttachedBinaryFile>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
     let font_px = px(f32::from(editor_font_size));
@@ -121,7 +121,8 @@ pub fn render_editor_area(
             )
             .into_any_element(),
         ToolViewLayout::TwoPaneCompare => {
-            let (left_title, right_title, out_title) = locale.two_pane_titles(active_tool_id);
+            let (left_title, right_title, out_title) =
+                locale.two_pane_titles(active_tool_id, two_pane_default_labels);
             div()
                 .size_full()
                 .overflow_hidden()
@@ -379,20 +380,19 @@ fn render_pane_card(
     locale: Locale,
     metrics: PaneMetrics,
     regex_matches: Option<usize>,
-    attached_binary: Option<&Path>,
+    attached_binary: Option<&AttachedBinaryFile>,
     header_extra: Option<AnyElement>,
     content: AnyElement,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
     let theme = cx.theme().clone();
-    let binary_badge = attached_binary.map(|path| {
-        let name = path
+    let binary_badge = attached_binary.map(|bin| {
+        let name = bin
+            .path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("binary file");
-        let size = std::fs::metadata(path)
-            .map(|m| format_bytes(m.len() as usize))
-            .unwrap_or_else(|_| "?".to_owned());
+        let size = format_bytes(bin.bytes_len);
         locale.binary_badge(name, &size)
     });
 

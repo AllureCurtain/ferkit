@@ -387,8 +387,14 @@ fn headless_workspace_two_pane_compare_and_swap_flip(cx: &mut TestAppContext) {
     cx.update(|window, cx| {
         let ws = workspace.read(cx);
         assert!(
-            ws.pending_binary_file.as_deref() == Some(tmp_png.as_path()),
+            ws.pending_binary_file.as_ref().map(|b| b.path.as_path()) == Some(tmp_png.as_path()),
             "expected binary file to be attached"
+        );
+        assert!(
+            ws.pending_binary_file
+                .as_ref()
+                .is_some_and(|b| b.bytes_len == png_bytes.len()),
+            "expected cached binary byte length to match file size"
         );
         assert!(
             ws.last_error.is_none(),
@@ -945,6 +951,113 @@ fn headless_workspace_native_ux_preview_recipes_recents_and_localized_choices(
             out.contains("\"superseded\": true"),
             "final output must reflect the latest superseded run, got: {out}"
         );
+    });
+}
+
+#[gpui_kit::test]
+fn headless_workspace_settings_modal_multitab_config_preservation_and_recipe_secret_redaction(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use ferkit_core::OptionValue;
+
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    // 1. Multi-tab config persistence: editing indent=4 in Tab 1, then switching to Tab 2
+    //    (which starts isolated at indent=2), must NOT overwrite Tab 1's saved indent=4 in config!
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.set_int_option("indent", 4, window, cx);
+            ws.open_new_tab(window, cx);
+            let tab2_indent = ws
+                .option_values
+                .get("json-format")
+                .map(|o| o.get_i64("indent", -1));
+            assert_eq!(tab2_indent, Some(2));
+
+            let snapshot = ws.build_config_snapshot();
+            assert_eq!(
+                snapshot
+                    .tool_options
+                    .get("json-format")
+                    .and_then(|o| o.get("indent")),
+                Some(&OptionValue::Int(4)),
+                "switching to a fresh tab must not clobber previously saved tool options"
+            );
+        });
+    });
+
+    // 2. Settings modal open/render/toggles/hotkey preset/clear recents/reset saved options/close
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("jwt-decode", false, window, cx);
+            assert!(!ws.recent_tools.is_empty());
+
+            ws.open_settings(cx);
+            assert!(ws.settings_open);
+
+            ws.set_auto_detect_clipboard(false, cx);
+            assert!(!ws.auto_detect_clipboard);
+
+            ws.set_global_hotkey_preset(Some("Ctrl+Shift+Space".to_owned()), window, cx);
+            assert_eq!(ws.active_hotkey_combo(), "Ctrl+Shift+Space");
+
+            ws.set_global_hotkey_enabled(false, window, cx);
+            assert!(!ws.global_hotkey_enabled);
+        });
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.clear_recent_tools(cx);
+            assert!(ws.recent_tools.is_empty());
+
+            ws.reset_saved_tool_options(window, cx);
+            let snapshot = ws.build_config_snapshot();
+            assert!(
+                snapshot.tool_options.is_empty(),
+                "resetting saved tool options should clear persisted overrides"
+            );
+
+            // Esc closes Settings modal
+            ws.close_command_palette(window, cx);
+            assert!(!ws.settings_open);
+        });
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+
+    // 3. Pipeline recipe saving & config persistence must redact secret step options (`key`, `secret`)
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+            ws.pipeline_clear_steps(window, cx);
+            ws.pipeline_add_step("webhook-verify", window, cx);
+            ws.set_pipeline_step_arg(
+                0,
+                "provider=stripe secret=whsec_never_persist_me".to_owned(),
+                window,
+                cx,
+            );
+            ws.pipeline_recipe_name_input.update(cx, |input, cx| {
+                input.set_value("Stripe Verify", window, cx);
+            });
+            ws.pipeline_save_current_recipe(window, cx);
+
+            let saved = &ws.saved_recipes[0];
+            assert_eq!(saved.name, "Stripe Verify");
+            assert_eq!(saved.step_args[0], "provider=stripe");
+            assert!(!saved.step_args[0].contains("whsec_never_persist_me"));
+
+            let snapshot = ws.build_config_snapshot();
+            assert_eq!(snapshot.pipeline_step_args[0], "provider=stripe");
+            assert!(!snapshot.pipeline_step_args[0].contains("whsec_never_persist_me"));
+        });
     });
 }
 

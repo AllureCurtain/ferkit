@@ -21,7 +21,6 @@ mod tabs;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use ferkit_core::{
@@ -35,13 +34,16 @@ use gpui_kit::component::input::{
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 
-use crate::config::{SavedPipelineRecipe, WindowBoundsState, WorkspaceConfig, WorkspaceOptions};
+use crate::config::{
+    default_global_hotkey, SavedPipelineRecipe, WindowBoundsState, WorkspaceConfig,
+    WorkspaceOptions,
+};
 use crate::i18n::Locale;
 use crate::theme::{resolve_syntax_languages, shortcut_label, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
 use crate::views::editor_pane::DiffStats;
 use crate::views::preview::VisualPreview;
 
-use self::io::register_event_driven_hotkey;
+use self::io::{register_event_driven_hotkey, AttachedBinaryFile, HotkeyStatus};
 use self::options::{default_options_map, OptionSelectChoice};
 use self::pipeline::{build_pipeline_tool_choices, PipelineToolOption};
 use self::samples::sample_input_for_target;
@@ -54,6 +56,7 @@ pub struct FerKitWorkspace {
     pub(crate) dark_mode: bool,
     pub(crate) locale: Locale,
     pub(crate) locale_menu_open: bool,
+    pub(crate) settings_open: bool,
     pub(crate) favorite_tools: Vec<&'static str>,
     pub(crate) recent_tools: Vec<&'static str>,
     pub(crate) soft_wrap: bool,
@@ -62,13 +65,17 @@ pub struct FerKitWorkspace {
     pub(crate) sidebar_width: f32,
     pub(crate) sidebar_collapsed: bool,
     pub(crate) split_ratio: f32,
+    pub(crate) auto_detect_clipboard: bool,
+    pub(crate) global_hotkey_enabled: bool,
+    pub(crate) global_hotkey: Option<String>,
+    pub(crate) hotkey_status: HotkeyStatus,
     _window_bounds_sub: Subscription,
     pub(crate) visual_preview: Option<VisualPreview>,
     pub(crate) preview_mode_visual: bool,
     pub(crate) clipboard_match: Option<DetectionMatch>,
     pub(crate) clipboard_banner_visible: bool,
-    _hotkey_manager: Option<GlobalHotKeyManager>,
-    _hotkey_task: Option<Task<()>>,
+    pub(crate) _hotkey_manager: Option<GlobalHotKeyManager>,
+    pub(crate) _hotkey_task: Option<Task<()>>,
 
     // Multi-tab workspace state
     pub(crate) tabs: Vec<TabSession>,
@@ -92,8 +99,9 @@ pub struct FerKitWorkspace {
     // Focus root for workspace-scoped actions
     focus_handle: FocusHandle,
 
-    // Per-tab option state & dynamic schema-driven widget entities
+    // Per-tab option state, workspace-level persisted overrides, & dynamic schema-driven widgets
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
+    pub(crate) saved_tool_options: HashMap<&'static str, ToolOptions>,
     pub(crate) text_option_inputs: HashMap<String, Entity<InputState>>,
     pub(crate) int_option_inputs: HashMap<String, Entity<InputState>>,
     pub(crate) select_option_states:
@@ -112,7 +120,7 @@ pub struct FerKitWorkspace {
     _editor_subs: Vec<Subscription>,
 
     // Execution & File I/O state
-    pub(crate) pending_binary_file: Option<PathBuf>,
+    pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
     pub(crate) auto_run: bool,
     pub(crate) is_running: bool,
     pub(crate) last_duration_ms: Option<f64>,
@@ -140,6 +148,9 @@ impl Drop for FerKitWorkspace {
         if self._hotkey_manager.is_some() {
             GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
         }
+        if self.options.persist_config {
+            WorkspaceConfig::flush_pending_saves();
+        }
     }
 }
 
@@ -166,7 +177,12 @@ impl FerKitWorkspace {
             .unwrap_or_else(Locale::detect_system);
         gpui_kit::component::set_locale(locale.code());
 
-        let clipboard_match = if options.enable_clipboard {
+        let auto_detect_clipboard = cfg.auto_detect_clipboard;
+        let global_hotkey_enabled = cfg.global_hotkey_enabled;
+        let global_hotkey = cfg.global_hotkey.clone();
+        let resolved_hotkey = cfg.resolved_global_hotkey().to_owned();
+
+        let clipboard_match = if options.enable_clipboard && auto_detect_clipboard {
             match arboard::Clipboard::new() {
                 Ok(mut cb) => match cb.get_text() {
                     Ok(text) => SmartDetector::detect_best(&registry, &text),
@@ -227,7 +243,7 @@ impl FerKitWorkspace {
             .filter(|r| r.is_finite())
             .map(|r| r.clamp(0.2, 0.8))
             .unwrap_or(0.5);
-        let saved_tool_options = cfg.tool_options.clone();
+        let saved_tool_options_raw = cfg.tool_options.clone();
         let window_bounds = cfg.window_bounds;
         let saved_recipes: Vec<SavedPipelineRecipe> = cfg
             .saved_recipes
@@ -236,7 +252,7 @@ impl FerKitWorkspace {
             .collect();
 
         let apply_saved_tool_options = |opt_map: &mut HashMap<&'static str, ToolOptions>| {
-            for (tool_id, saved_opts) in &saved_tool_options {
+            for (tool_id, saved_opts) in &saved_tool_options_raw {
                 if let Some(tool) = registry.get(tool_id) {
                     let schema = tool.options_schema();
                     let safe = saved_opts.without_secrets(&schema);
@@ -249,6 +265,9 @@ impl FerKitWorkspace {
             }
         };
 
+        let mut saved_tool_options = default_options_map(&registry);
+        apply_saved_tool_options(&mut saved_tool_options);
+
         let mut tabs = Vec::new();
         let mut next_tab_id = 1u64;
         for raw_tab in &cfg.open_tabs {
@@ -260,10 +279,13 @@ impl FerKitWorkspace {
             apply_saved_tool_options(&mut opt_map);
             if let Some(s) = &sample {
                 if !s.options.is_empty() {
-                    if let Some(opts) = opt_map.get_mut(target_id) {
-                        for (k, v) in &s.options {
-                            if opts.get_str(k, "").is_empty() {
-                                opts.insert(*k, v.clone());
+                    if let Some(tool) = registry.get(target_id) {
+                        let defaults = ToolOptions::from_defaults(&tool.options_schema());
+                        if let Some(opts) = opt_map.get_mut(target_id) {
+                            for (k, v) in &s.options {
+                                if opts.get(k) == defaults.get(k) {
+                                    opts.insert(*k, v.clone());
+                                }
                             }
                         }
                     }
@@ -277,6 +299,7 @@ impl FerKitWorkspace {
                 output_rope: Rope::new(),
                 pending_binary_file: None,
                 option_values: opt_map,
+                visual_preview: None,
                 last_error: None,
                 last_diff_stats: None,
                 last_duration_ms: None,
@@ -297,6 +320,7 @@ impl FerKitWorkspace {
                 output_rope: Rope::new(),
                 pending_binary_file: None,
                 option_values: opt_map,
+                visual_preview: None,
                 last_error: None,
                 last_diff_stats: None,
                 last_duration_ms: None,
@@ -427,11 +451,12 @@ impl FerKitWorkspace {
         });
 
         let palette_results = registry.list().to_vec();
-        let (hotkey_manager, hotkey_signal) = if options.enable_global_hotkey {
-            register_event_driven_hotkey()
-        } else {
-            (None, None)
-        };
+        let (hotkey_manager, hotkey_signal, hotkey_status) =
+            if options.enable_global_hotkey && global_hotkey_enabled {
+                register_event_driven_hotkey(&resolved_hotkey)
+            } else {
+                (None, None, HotkeyStatus::Disabled)
+            };
         let hotkey_task = hotkey_signal.map(|signal| {
             cx.spawn_in(window, async move |this, cx| loop {
                 signal.wait().await;
@@ -439,7 +464,9 @@ impl FerKitWorkspace {
                     .update_in(cx, |workspace, window, cx| {
                         cx.activate(true);
                         window.activate_window();
-                        workspace.refresh_clipboard(false, window, cx);
+                        if workspace.auto_detect_clipboard {
+                            workspace.refresh_clipboard(false, window, cx);
+                        }
                     })
                     .is_ok();
                 if !ok {
@@ -473,6 +500,7 @@ impl FerKitWorkspace {
             dark_mode: cfg.dark_mode,
             locale,
             locale_menu_open: false,
+            settings_open: false,
             favorite_tools,
             recent_tools,
             soft_wrap,
@@ -481,6 +509,10 @@ impl FerKitWorkspace {
             sidebar_width,
             sidebar_collapsed,
             split_ratio,
+            auto_detect_clipboard,
+            global_hotkey_enabled,
+            global_hotkey,
+            hotkey_status,
             _window_bounds_sub: window_bounds_sub,
             visual_preview: None,
             preview_mode_visual: true,
@@ -505,6 +537,7 @@ impl FerKitWorkspace {
             pipeline_cli_copied: false,
             focus_handle,
             option_values,
+            saved_tool_options,
             text_option_inputs: HashMap::new(),
             int_option_inputs: HashMap::new(),
             select_option_states: HashMap::new(),
@@ -547,5 +580,12 @@ impl FerKitWorkspace {
             workspace.trigger_execute_immediate(window, cx);
         }
         workspace
+    }
+
+    pub fn active_hotkey_combo(&self) -> &str {
+        self.global_hotkey
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_global_hotkey())
     }
 }

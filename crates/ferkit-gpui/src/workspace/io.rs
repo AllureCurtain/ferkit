@@ -13,12 +13,61 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui_kit::*;
 
+use crate::config::default_global_hotkey;
 use crate::i18n::Locale;
 use crate::theme::format_bytes;
-use crate::views::preview::extract_exportable_binary;
+use crate::views::preview::{extract_exportable_binary, sniff_data_uri_image_extension};
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
 use crate::workspace::FerKitWorkspace;
+
+/// Attached binary file metadata cached off the UI thread so rendering and locale updates
+/// never invoke synchronous `std::fs::metadata` on GPUI's main thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedBinaryFile {
+    pub path: PathBuf,
+    pub bytes_len: usize,
+}
+
+/// Live registration status for the system-wide wakeup hotkey displayed in Settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    Active(String),
+    Disabled,
+    Unavailable(String),
+}
+
+/// Parses a human-readable hotkey combo like `"Ctrl+Alt+Space"` or `"Alt+Space"` into a `HotKey`.
+pub(crate) fn parse_hotkey_combo(combo: &str) -> Option<HotKey> {
+    let mut modifiers = Modifiers::empty();
+    let mut key_code: Option<Code> = None;
+
+    for raw in combo.split('+') {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        match token.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
+            "alt" | "option" | "opt" => modifiers |= Modifiers::ALT,
+            "shift" => modifiers |= Modifiers::SHIFT,
+            "super" | "cmd" | "command" | "meta" | "win" => modifiers |= Modifiers::META,
+            "space" => key_code = Some(Code::Space),
+            "k" => key_code = Some(Code::KeyK),
+            "f" => key_code = Some(Code::KeyF),
+            "j" => key_code = Some(Code::KeyJ),
+            _ => return None,
+        }
+    }
+
+    let code = key_code?;
+    let mods = if modifiers.is_empty() {
+        None
+    } else {
+        Some(modifiers)
+    };
+    Some(HotKey::new(mods, code))
+}
 
 fn is_probably_binary_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -147,27 +196,41 @@ impl Future for HotkeyWaitFuture {
     }
 }
 
-/// Registers the default `Alt+Space` global hotkey and wires an event-driven signal.
+/// Registers the requested global wakeup hotkey and wires a zero-polling event-driven signal.
 pub(crate) fn register_event_driven_hotkey(
-) -> (Option<GlobalHotKeyManager>, Option<Arc<HotkeySignal>>) {
+    combo: &str,
+) -> (
+    Option<GlobalHotKeyManager>,
+    Option<Arc<HotkeySignal>>,
+    HotkeyStatus,
+) {
+    let normalized = if combo.trim().is_empty() {
+        default_global_hotkey().to_owned()
+    } else {
+        combo.trim().to_owned()
+    };
+    let Some(hotkey) = parse_hotkey_combo(&normalized) else {
+        tracing::warn!(shortcut = %normalized, "invalid global hotkey configuration");
+        return (None, None, HotkeyStatus::Unavailable(normalized));
+    };
+
     let manager = match GlobalHotKeyManager::new() {
         Ok(m) => m,
         Err(err) => {
             tracing::warn!(?err, "failed to initialize global hotkey manager");
-            return (None, None);
+            return (None, None, HotkeyStatus::Unavailable(normalized));
         }
     };
-    let hotkey = HotKey::new(Some(Modifiers::ALT), Code::Space);
     let registered_id = hotkey.id();
     if let Err(err) = manager.register(hotkey) {
         tracing::warn!(
             ?err,
-            shortcut = "Alt+Space",
+            shortcut = %normalized,
             "global hotkey registration failed (likely claimed by another application)"
         );
-        return (Some(manager), None);
+        return (Some(manager), None, HotkeyStatus::Unavailable(normalized));
     }
-    tracing::debug!(shortcut = "Alt+Space", "registered global hotkey");
+    tracing::debug!(shortcut = %normalized, "registered global hotkey");
 
     let signal = HotkeySignal::new();
     let signal_clone = Arc::clone(&signal);
@@ -177,7 +240,11 @@ pub(crate) fn register_event_driven_hotkey(
         }
     }));
 
-    (Some(manager), Some(signal))
+    (
+        Some(manager),
+        Some(signal),
+        HotkeyStatus::Active(normalized),
+    )
 }
 
 /// Resolves the bytes and default extension for saving `output_text`.
@@ -291,8 +358,11 @@ impl FerKitWorkspace {
                     .entry(self.active_tool_id)
                     .or_insert_with(|| default_options_for_tool(tool.as_ref()));
                 if tool.invert_options(opts) {
+                    let inverted_snapshot = opts.clone();
+                    self.record_saved_tool_options(self.active_tool_id, &inverted_snapshot);
                     self.rebuild_option_inputs(window, cx);
                     self.sync_editor_highlighters(cx);
+                    self.persist_config();
                 }
             }
         }
@@ -449,7 +519,7 @@ impl FerKitWorkspace {
                 }
                 Ok(LoadedFile::Binary { path, bytes_len }) => {
                     let placeholder = format_binary_placeholder(workspace.locale, &path, bytes_len);
-                    workspace.pending_binary_file = Some(path);
+                    workspace.pending_binary_file = Some(AttachedBinaryFile { path, bytes_len });
                     workspace.last_error = None;
                     workspace.suppress_editor_autorun = true;
                     workspace.primary_input.update(cx, |state, cx| {
@@ -487,9 +557,18 @@ impl FerKitWorkspace {
             let left_path = files[0].clone();
             let right_path = files[1].clone();
             self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
+                const MAX_TWO_PANE_BYTES: u64 = 16 * 1024 * 1024;
                 let bg = cx.background_executor().clone();
                 let loaded = bg
                     .spawn(async move {
+                        let left_len = std::fs::metadata(&left_path)?.len();
+                        let right_len = std::fs::metadata(&right_path)?.len();
+                        if left_len > MAX_TWO_PANE_BYTES || right_len > MAX_TWO_PANE_BYTES {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidInput,
+                                "two-pane drag-and-drop is limited to UTF-8 files <= 16 MiB each",
+                            ));
+                        }
                         let left = std::fs::read_to_string(&left_path)?;
                         let right = std::fs::read_to_string(&right_path)?;
                         Ok::<(String, String), std::io::Error>((left, right))
@@ -531,7 +610,7 @@ impl FerKitWorkspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open File in FerKit".into()),
+            prompt: Some(self.locale.open_file_dialog_title().into()),
         });
 
         self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -571,14 +650,21 @@ impl FerKitWorkspace {
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let fallback_ext = self.suggested_output_extension();
-        let ext = if out_rope.len() <= 32 * 1024 * 1024 {
-            let preview_text = out_rope.to_string();
-            extract_exportable_binary(&preview_text)
-                .map(|b| b.extension)
-                .unwrap_or(fallback_ext)
-        } else {
-            fallback_ext
-        };
+        // Sniff `data:image/<mime>;base64,` from at most the first 96 bytes on the UI thread
+        // so large base64 outputs never copy or decode on the main thread before opening the dialog.
+        let mut prefix = String::with_capacity(96);
+        for chunk in out_rope.chunks() {
+            for ch in chunk.chars() {
+                prefix.push(ch);
+                if prefix.len() >= 96 {
+                    break;
+                }
+            }
+            if prefix.len() >= 96 {
+                break;
+            }
+        }
+        let ext = sniff_data_uri_image_extension(&prefix).unwrap_or(fallback_ext);
         let suggested = format!("ferkit-output.{ext}");
         let rx = cx.prompt_for_new_path(&default_dir, Some(&suggested));
 

@@ -1,9 +1,9 @@
 //! Multi-tab workspace session management, tool selection, favorites, and theme persistence.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
-use ferkit_core::{PreviewKind, ToolOptions, ToolRegistry};
+use ferkit_core::{ToolOptions, ToolRegistry};
+use global_hotkey::GlobalHotKeyEvent;
 use gpui_kit::component::diff::DiffMode;
 use gpui_kit::component::input::Rope;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -16,7 +16,8 @@ use crate::theme::{
     shortcut_label, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PIPELINE_TARGET_ID, SIDEBAR_WIDTH,
 };
 use crate::views::editor_pane::DiffStats;
-use crate::views::preview::parse_visual_preview;
+use crate::views::preview::VisualPreview;
+use crate::workspace::io::{register_event_driven_hotkey, AttachedBinaryFile, HotkeyStatus};
 use crate::workspace::options::default_options_map;
 use crate::workspace::pipeline::build_pipeline_tool_choices;
 use crate::workspace::samples::sample_input_for_target;
@@ -28,21 +29,22 @@ pub(crate) struct TabSession {
     pub(crate) left_rope: Rope,
     pub(crate) right_rope: Rope,
     pub(crate) output_rope: Rope,
-    pub(crate) pending_binary_file: Option<PathBuf>,
+    pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
+    pub(crate) visual_preview: Option<VisualPreview>,
     pub(crate) last_error: Option<String>,
     pub(crate) last_diff_stats: Option<DiffStats>,
     pub(crate) last_duration_ms: Option<f64>,
 }
 
 impl FerKitWorkspace {
-    pub(crate) fn persist_config(&self) {
-        if !self.options.persist_config {
-            return;
-        }
-        let tool_options =
-            WorkspaceConfig::capture_non_secret_tool_options(&self.registry, &self.option_values);
-        let cfg = WorkspaceConfig {
+    /// Builds a sanitized `WorkspaceConfig` snapshot from current workspace state (secrets stripped).
+    pub(crate) fn build_config_snapshot(&self) -> WorkspaceConfig {
+        let tool_options = WorkspaceConfig::capture_non_secret_tool_options(
+            &self.registry,
+            &self.saved_tool_options,
+        );
+        let mut cfg = WorkspaceConfig {
             dark_mode: self.dark_mode,
             auto_run: self.auto_run,
             active_target: self.active_tool_id.to_owned(),
@@ -61,8 +63,145 @@ impl FerKitWorkspace {
             sidebar_collapsed: self.sidebar_collapsed,
             split_ratio: ((self.split_ratio - 0.5).abs() > 0.005).then_some(self.split_ratio),
             tool_options,
+            auto_detect_clipboard: self.auto_detect_clipboard,
+            global_hotkey_enabled: self.global_hotkey_enabled,
+            global_hotkey: self.global_hotkey.clone(),
         };
-        cfg.save();
+        cfg.sanitize_pipeline_secrets(&self.registry);
+        cfg
+    }
+
+    pub(crate) fn persist_config(&self) {
+        if !self.options.persist_config {
+            return;
+        }
+        self.build_config_snapshot().save();
+    }
+
+    /// Updates workspace-level saved non-secret options for `tool_id` without disturbing other tabs.
+    pub(crate) fn record_saved_tool_options(&mut self, tool_id: &'static str, opts: &ToolOptions) {
+        let Some(tool) = self.registry.get(tool_id) else {
+            return;
+        };
+        let schema = tool.options_schema();
+        let safe = opts.without_secrets(&schema);
+        let entry = self
+            .saved_tool_options
+            .entry(tool.id())
+            .or_insert_with(|| ToolOptions::from_defaults(&schema));
+        for (k, v) in safe.iter() {
+            entry.insert(k, v.clone());
+        }
+    }
+
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.locale_menu_open = false;
+        self.palette_open = false;
+        self.settings_open = true;
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            self.settings_open = false;
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_auto_detect_clipboard(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.auto_detect_clipboard = enabled;
+        if !enabled {
+            self.clipboard_banner_visible = false;
+        }
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn set_global_hotkey_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.global_hotkey_enabled = enabled;
+        self.reconfigure_global_hotkey(window, cx);
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub fn set_global_hotkey_preset(
+        &mut self,
+        preset: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.global_hotkey = preset;
+        self.reconfigure_global_hotkey(window, cx);
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub(crate) fn reconfigure_global_hotkey(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self._hotkey_task = None;
+        if self._hotkey_manager.is_some() {
+            GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
+            self._hotkey_manager = None;
+        }
+        if !self.options.enable_global_hotkey || !self.global_hotkey_enabled {
+            self.hotkey_status = HotkeyStatus::Disabled;
+            return;
+        }
+        let combo = self.active_hotkey_combo().to_owned();
+        let (manager, signal, status) = register_event_driven_hotkey(&combo);
+        self._hotkey_manager = manager;
+        self.hotkey_status = status;
+        self._hotkey_task = signal.map(|signal| {
+            cx.spawn_in(window, async move |this, cx| loop {
+                signal.wait().await;
+                let ok = this
+                    .update_in(cx, |workspace, window, cx| {
+                        cx.activate(true);
+                        window.activate_window();
+                        if workspace.auto_detect_clipboard {
+                            workspace.refresh_clipboard(false, window, cx);
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            })
+        });
+    }
+
+    pub fn clear_recent_tools(&mut self, cx: &mut Context<Self>) {
+        if !self.recent_tools.is_empty() {
+            self.recent_tools.clear();
+            self.persist_config();
+            cx.notify();
+        }
+    }
+
+    pub fn reset_saved_tool_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let defaults = default_options_map(&self.registry);
+        self.saved_tool_options = defaults.clone();
+        self.option_values = defaults.clone();
+        for tab in &mut self.tabs {
+            tab.option_values = defaults.clone();
+        }
+        self.rebuild_option_inputs(window, cx);
+        self.sync_editor_highlighters(cx);
+        self.persist_config();
+        if self.auto_run {
+            self.trigger_execute_immediate(window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
@@ -195,6 +334,7 @@ impl FerKitWorkspace {
             tab.output_rope = self.output_editor.read(cx).text().clone();
             tab.pending_binary_file = self.pending_binary_file.clone();
             tab.option_values = self.option_values.clone();
+            tab.visual_preview = self.visual_preview.clone();
             tab.last_error = self.last_error.clone();
             tab.last_diff_stats = self.last_diff_stats;
             tab.last_duration_ms = self.last_duration_ms;
@@ -216,6 +356,7 @@ impl FerKitWorkspace {
             output_rope: Rope::new(),
             pending_binary_file: None,
             option_values: default_options_map(&self.registry),
+            visual_preview: None,
             last_error: None,
             last_diff_stats: None,
             last_duration_ms: None,
@@ -241,6 +382,7 @@ impl FerKitWorkspace {
         self.active_tool_id = self.tabs[idx].target_id;
         self.pending_binary_file = self.tabs[idx].pending_binary_file.clone();
         self.option_values = self.tabs[idx].option_values.clone();
+        self.visual_preview = self.tabs[idx].visual_preview.clone();
         self.last_error = self.tabs[idx].last_error.clone();
         self.last_diff_stats = self.tabs[idx].last_diff_stats;
         self.last_duration_ms = self.tabs[idx].last_duration_ms;
@@ -251,23 +393,6 @@ impl FerKitWorkspace {
         let right_str = self.tabs[idx].right_rope.to_string();
         let output_str = self.tabs[idx].output_rope.to_string();
 
-        let svg_renderer = cx.svg_renderer();
-        let preview_kind = self
-            .registry
-            .get(self.active_tool_id)
-            .map(|t| {
-                let default_opts;
-                let opts = match self.option_values.get(self.active_tool_id) {
-                    Some(o) => o,
-                    None => {
-                        default_opts = ToolOptions::from_defaults(&t.options_schema());
-                        &default_opts
-                    }
-                };
-                t.preview_kind(opts)
-            })
-            .unwrap_or(PreviewKind::None);
-        self.visual_preview = parse_visual_preview(preview_kind, &output_str, &svg_renderer);
         self.clear_regex_highlights(cx);
         self.rebuild_option_inputs(window, cx);
         self.sync_editor_highlighters(cx);
@@ -390,18 +515,18 @@ impl FerKitWorkspace {
         self.pipeline_tool_picker.update(cx, |state, cx| {
             state.set_items(choices, window, cx);
         });
-        if let Some(bin_path) = self.pending_binary_file.clone() {
-            let bytes_len = std::fs::metadata(&bin_path)
-                .map(|m| m.len() as usize)
-                .unwrap_or(0);
+        if let Some(bin) = self.pending_binary_file.clone() {
             let updated_placeholder =
-                crate::workspace::io::format_binary_placeholder(locale, &bin_path, bytes_len);
+                crate::workspace::io::format_binary_placeholder(locale, &bin.path, bin.bytes_len);
             self.suppress_editor_autorun = true;
             self.primary_input.update(cx, |state, cx| {
                 state.set_value(updated_placeholder, window, cx);
             });
             self.suppress_editor_autorun = false;
         }
+        // Clear any cached palette highlight indices from the previous locale so char indices
+        // never mis-index newly localized tool names.
+        self.palette_highlights.clear();
         self.rebuild_option_inputs(window, cx);
         self.rebuild_pipeline_arg_inputs(window, cx);
         self.persist_config();
@@ -496,12 +621,14 @@ impl FerKitWorkspace {
                 if let Some(sample) = &next_sample {
                     if !sample.options.is_empty() {
                         if let Some(tool) = self.registry.get(target_id) {
-                            let opts = self.option_values.entry(target_id).or_insert_with(|| {
-                                ToolOptions::from_defaults(&tool.options_schema())
-                            });
+                            let defaults = ToolOptions::from_defaults(&tool.options_schema());
+                            let opts = self
+                                .option_values
+                                .entry(target_id)
+                                .or_insert_with(|| defaults.clone());
                             let mut patched = false;
                             for (k, v) in &sample.options {
-                                if opts.get_str(k, "").is_empty() {
+                                if opts.get(k) == defaults.get(k) {
                                     opts.insert(*k, v.clone());
                                     patched = true;
                                 }

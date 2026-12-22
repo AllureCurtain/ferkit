@@ -32,6 +32,8 @@ impl FerKitWorkspace {
     }
 
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        self.locale_menu_open = false;
         self.palette_open = true;
         self.palette_selected = 0;
         self.palette_results = self.registry.list().to_vec();
@@ -48,6 +50,11 @@ impl FerKitWorkspace {
         let mut changed = false;
         if self.palette_open {
             self.palette_open = false;
+            self.focus_handle.focus(window, cx);
+            changed = true;
+        }
+        if self.settings_open {
+            self.settings_open = false;
             self.focus_handle.focus(window, cx);
             changed = true;
         }

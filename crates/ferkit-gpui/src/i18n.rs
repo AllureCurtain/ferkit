@@ -79,16 +79,21 @@ impl Locale {
         }
     }
 
-    /// Detects the host OS locale from standard environment variables (`LC_ALL`, `LC_MESSAGES`,
-    /// `LANG`, `APPLELOCALE`), defaulting to `En` when unset.
+    /// Detects the host OS locale using `FERKIT_LANG` override, native OS APIs via `sys-locale`
+    /// (Windows `GetUserDefaultLocaleName`, macOS `CFLocale`, Linux `LC_*`), and standard POSIX
+    /// environment variables, defaulting to `En` when unset.
     pub fn detect_system() -> Self {
-        for var in [
-            "FERKIT_LANG",
-            "LC_ALL",
-            "LC_MESSAGES",
-            "LANG",
-            "APPLELOCALE",
-        ] {
+        if let Ok(val) = std::env::var("FERKIT_LANG") {
+            if let Some(locale) = Self::from_code(&val) {
+                return locale;
+            }
+        }
+        if let Some(native) = sys_locale::get_locale() {
+            if let Some(locale) = Self::from_code(&native) {
+                return locale;
+            }
+        }
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG", "APPLELOCALE"] {
             if let Ok(val) = std::env::var(var) {
                 if let Some(locale) = Self::from_code(&val) {
                     return locale;
@@ -533,28 +538,84 @@ impl Locale {
         self.ui("no_configurable_params")
     }
 
-    pub const fn pipeline_toolbar_hint(self) -> &'static str {
-        match self {
-            Self::En => {
-                "Compose pipeline steps in the left column — Auto-run updates every step trace live"
-            }
-            Self::ZhCn => "在左侧编排多个工具步骤 — 开启自动运行后每步结果实时追踪",
-            Self::ZhTw => "在左側編排多個工具步驟 — 開啟自動執行後每步結果即時追蹤",
-            Self::Ja => "左列でステップを組み立て — 自動実行で各ステップをリアルタイム更新",
-            Self::Ko => "왼쪽에서 단계를 구성하세요 — 자동 실행으로 각 단계가 실시간 갱신됩니다",
-        }
+    pub fn pipeline_toolbar_hint(self) -> &'static str {
+        self.ui("pipeline_toolbar_hint")
     }
 
-    pub const fn pipeline_summary(self) -> &'static str {
-        match self {
-            Self::En => {
-                "Chain multiple deterministic tools sequentially and export equivalent CLI commands"
-            }
-            Self::ZhCn => "串联多个离线工具形成处理流水线，并一键导出等价 CLI 命令",
-            Self::ZhTw => "串聯多個離線工具形成處理流水線，並一鍵匯出等價 CLI 指令",
-            Self::Ja => "複数のツールを直列に連結し、同等の CLI コマンドを出力",
-            Self::Ko => "여러 오프라인 도구를 순차 연결하고 동일한 CLI 명령을 내보냅니다",
-        }
+    pub fn pipeline_summary(self) -> &'static str {
+        self.ui("pipeline_summary")
+    }
+
+    pub fn sidebar_toggle_tip(self, shortcut: &str) -> String {
+        format!("{} ({shortcut})", self.ui("sidebar_toggle"))
+    }
+
+    pub fn open_file_dialog_title(self) -> &'static str {
+        self.ui("open_file_dialog_title")
+    }
+
+    pub fn menu_settings(self) -> &'static str {
+        self.ui("menu_settings")
+    }
+
+    pub fn settings_title(self) -> &'static str {
+        self.ui("settings_title")
+    }
+
+    pub fn settings_language(self) -> &'static str {
+        self.ui("settings_language")
+    }
+
+    pub fn settings_appearance(self) -> &'static str {
+        self.ui("settings_appearance")
+    }
+
+    pub fn settings_clipboard_auto(self) -> &'static str {
+        self.ui("settings_clipboard_auto")
+    }
+
+    pub fn settings_clipboard_desc(self) -> &'static str {
+        self.ui("settings_clipboard_desc")
+    }
+
+    pub fn settings_hotkey(self) -> &'static str {
+        self.ui("settings_hotkey")
+    }
+
+    pub fn settings_hotkey_desc(self) -> &'static str {
+        self.ui("settings_hotkey_desc")
+    }
+
+    pub fn settings_hotkey_preset(self) -> &'static str {
+        self.ui("settings_hotkey_preset")
+    }
+
+    pub fn settings_hotkey_active(self) -> &'static str {
+        self.ui("settings_hotkey_active")
+    }
+
+    pub fn settings_hotkey_disabled(self) -> &'static str {
+        self.ui("settings_hotkey_disabled")
+    }
+
+    pub fn settings_hotkey_conflict(self) -> &'static str {
+        self.ui("settings_hotkey_conflict")
+    }
+
+    pub fn settings_data(self) -> &'static str {
+        self.ui("settings_data")
+    }
+
+    pub fn settings_clear_recents(self) -> &'static str {
+        self.ui("settings_clear_recents")
+    }
+
+    pub fn settings_reset_options(self) -> &'static str {
+        self.ui("settings_reset_options")
+    }
+
+    pub fn settings_close(self) -> &'static str {
+        self.ui("settings_close")
     }
 
     pub fn smart_banner_msg(self, tool_name: &str, pct: f32) -> String {
@@ -593,109 +654,24 @@ impl Locale {
         self.ui("modified_right")
     }
 
-    pub fn two_pane_titles(self, tool_id: &str) -> (&'static str, &'static str, &'static str) {
-        match (self, tool_id) {
-            (Self::En, "json-diff") => {
-                ("Left JSON", "Right JSON", "Semantic Diff / RFC 6902 Patch")
-            }
-            (Self::En, "json-schema-validate") => {
-                ("JSON Document", "JSON Schema", "Validation Report")
-            }
-            (Self::En, "list-compare") => {
-                ("List A (Left)", "List B (Right)", "Set Comparison Result")
-            }
-            (Self::En, "json-patch-apply") => (
-                "Target JSON Document",
-                "RFC 6902 / Merge Patch",
-                "Patched JSON Result",
-            ),
-            (Self::En, "text-similarity") => {
-                ("Text A (Left)", "Text B (Right)", "Similarity Metrics")
-            }
-            (Self::En, "sql-bind") => (
-                "Parameterized SQL",
-                "Parameters (MyBatis / JSON)",
-                "Bound Executable SQL",
-            ),
-            (Self::En, "env-diff") => (
-                "Base .env (Left)",
-                "Target .env (Right)",
-                ".env Diff Report",
-            ),
-            (Self::En, _) => ("Left Input", "Right Input", "Output"),
-
-            (Self::ZhCn, "json-diff") => ("左侧 JSON", "右侧 JSON", "语义对比 / RFC 6902 补丁"),
-            (Self::ZhCn, "json-schema-validate") => ("JSON 文档", "JSON Schema", "校验报告"),
-            (Self::ZhCn, "list-compare") => ("列表 A（左）", "列表 B（右）", "集合对比结果"),
-            (Self::ZhCn, "json-patch-apply") => (
-                "目标 JSON 文档",
-                "RFC 6902 / Merge 补丁",
-                "应用补丁后的 JSON",
-            ),
-            (Self::ZhCn, "text-similarity") => ("文本 A（左）", "文本 B（右）", "文本相似度指标"),
-            (Self::ZhCn, "sql-bind") => (
-                "带占位符 SQL",
-                "参数（MyBatis / JSON）",
-                "绑定后的可执行 SQL",
-            ),
-            (Self::ZhCn, "env-diff") => ("基准 .env（左）", "目标 .env（右）", ".env 差异对比报告"),
-            (Self::ZhCn, _) => ("左侧输入", "右侧输入", "输出"),
-
-            (Self::ZhTw, "json-diff") => ("左側 JSON", "右側 JSON", "語意比對 / RFC 6902 補丁"),
-            (Self::ZhTw, "json-schema-validate") => ("JSON 文件", "JSON Schema", "驗證報告"),
-            (Self::ZhTw, "list-compare") => ("清單 A（左）", "清單 B（右）", "集合比對結果"),
-            (Self::ZhTw, "json-patch-apply") => (
-                "目標 JSON 文件",
-                "RFC 6902 / Merge 補丁",
-                "套用補丁後的 JSON",
-            ),
-            (Self::ZhTw, "text-similarity") => ("文字 A（左）", "文字 B（右）", "文字相似度指標"),
-            (Self::ZhTw, "sql-bind") => (
-                "含佔位符 SQL",
-                "參數（MyBatis / JSON）",
-                "綁定後的可執行 SQL",
-            ),
-            (Self::ZhTw, "env-diff") => ("基準 .env（左）", "目標 .env（右）", ".env 差異比對報告"),
-            (Self::ZhTw, _) => ("左側輸入", "右側輸入", "輸出"),
-
-            (Self::Ja, "json-diff") => ("左 JSON", "右 JSON", "構造差分 / RFC 6902 パッチ"),
-            (Self::Ja, "json-schema-validate") => {
-                ("JSON ドキュメント", "JSON Schema", "検証レポート")
-            }
-            (Self::Ja, "list-compare") => ("リスト A（左）", "リスト B（右）", "集合比較結果"),
-            (Self::Ja, "json-patch-apply") => {
-                ("対象 JSON", "RFC 6902 / Merge パッチ", "パッチ適用後 JSON")
-            }
-            (Self::Ja, "text-similarity") => {
-                ("テキスト A（左）", "テキスト B（右）", "類似度メトリクス")
-            }
-            (Self::Ja, "sql-bind") => (
-                "プレースホルダ SQL",
-                "パラメータ (MyBatis / JSON)",
-                "バインド済み SQL",
-            ),
-            (Self::Ja, "env-diff") => ("基準 .env（左）", "比較先 .env（右）", ".env 差分レポート"),
-            (Self::Ja, _) => ("左入力", "右入力", "出力"),
-
-            (Self::Ko, "json-diff") => ("왼쪽 JSON", "오른쪽 JSON", "구조 비교 / RFC 6902 패치"),
-            (Self::Ko, "json-schema-validate") => ("JSON 문서", "JSON 스키마", "검증 리포트"),
-            (Self::Ko, "list-compare") => ("목록 A (왼쪽)", "목록 B (오른쪽)", "집합 비교 결과"),
-            (Self::Ko, "json-patch-apply") => {
-                ("대상 JSON 문서", "RFC 6902 / Merge 패치", "패치 적용 JSON")
-            }
-            (Self::Ko, "text-similarity") => {
-                ("텍스트 A (왼쪽)", "텍스트 B (오른쪽)", "유사도 지표")
-            }
-            (Self::Ko, "sql-bind") => (
-                "파라미터 SQL",
-                "매개변수 (MyBatis / JSON)",
-                "바인딩된 실행 SQL",
-            ),
-            (Self::Ko, "env-diff") => {
-                ("기준 .env (왼쪽)", "대상 .env (오른쪽)", ".env 비교 리포트")
-            }
-            (Self::Ko, _) => ("왼쪽 입력", "오른쪽 입력", "출력"),
+    pub fn two_pane_titles(
+        self,
+        tool_id: &str,
+        core_default: (&'static str, &'static str, &'static str),
+    ) -> (&'static str, &'static str, &'static str) {
+        if self == Self::En {
+            return core_default;
         }
+        let left = lookup_locale_static(self, &format!("two_pane.{tool_id}.left"))
+            .or_else(|| lookup_locale_static(self, "two_pane.default.left"))
+            .unwrap_or(core_default.0);
+        let right = lookup_locale_static(self, &format!("two_pane.{tool_id}.right"))
+            .or_else(|| lookup_locale_static(self, "two_pane.default.right"))
+            .unwrap_or(core_default.1);
+        let output = lookup_locale_static(self, &format!("two_pane.{tool_id}.output"))
+            .or_else(|| lookup_locale_static(self, "two_pane.default.output"))
+            .unwrap_or(core_default.2);
+        (left, right, output)
     }
 
     pub fn lines_and_bytes(self, lines: usize, formatted_bytes: &str) -> String {
@@ -1204,10 +1180,12 @@ impl Locale {
         self.ui("menu_window")
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn menu_hide(self) -> &'static str {
         self.ui("menu_hide")
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn menu_hide_others(self) -> &'static str {
         self.ui("menu_hide_others")
     }
@@ -1489,12 +1467,32 @@ mod tests {
                 );
                 for spec in tool.options_schema() {
                     let opt_key = format!("option_label.{}", spec.key);
+                    let translated = backend.translate(code, &opt_key);
                     assert!(
-                        backend.translate(code, &opt_key).is_some(),
+                        translated.is_some(),
                         "missing `{opt_key}` (used by `{}`) in locales/{code}.yml",
                         tool.id()
                     );
+                    assert!(
+                        !translated.unwrap().contains("as_compact"),
+                        "`{opt_key}` in locales/{code}.yml contains corrupted `.as_compact` suffix"
+                    );
                 }
+            }
+            for key in [
+                "ui.sidebar_toggle",
+                "ui.open_file_dialog_title",
+                "ui.menu_settings",
+                "ui.settings_title",
+                "ui.settings_hotkey",
+                "ui.settings_clipboard_auto",
+                "ui.pipeline_toolbar_hint",
+                "ui.pipeline_summary",
+            ] {
+                assert!(
+                    backend.translate(code, key).is_some(),
+                    "missing `{key}` in locales/{code}.yml"
+                );
             }
         }
     }

@@ -340,7 +340,8 @@ impl FerKitWorkspace {
             name: name.clone(),
             steps: self.pipeline_steps.clone(),
             step_args,
-        };
+        }
+        .sanitized(&self.registry);
 
         if let Some(pos) = self
             .saved_recipes

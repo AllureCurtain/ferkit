@@ -19,10 +19,16 @@ pub const PIPELINE_TARGET_ID: &str = "__pipeline__";
 /// 100K+ lines does not spawn redundant parses on every keystroke.
 pub const AUTO_RUN_DEBOUNCE_MS: u64 = 60;
 
-/// Formats a platform-native primary modifier shortcut label (`⌘O` on macOS, `Ctrl+O` elsewhere).
+/// Formats a platform-native primary modifier shortcut label (`⌘O`, `⌘⇧D`, `⌘↵` on macOS;
+/// `Ctrl+O`, `Ctrl+Shift+D`, `Ctrl+Enter` on Windows/Linux).
 pub fn shortcut_label(key: &str) -> String {
     if cfg!(target_os = "macos") {
         format!("⌘{key}")
+    } else if let Some(rest) = key.strip_prefix('⇧') {
+        let normalized = if rest == "↵" { "Enter" } else { rest };
+        format!("Ctrl+Shift+{normalized}")
+    } else if key == "↵" {
+        "Ctrl+Enter".to_owned()
     } else {
         format!("Ctrl+{key}")
     }

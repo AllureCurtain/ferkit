@@ -76,6 +76,22 @@ pub fn decode_data_uri_image(text: &str) -> Option<(ImageFormat, Vec<u8>)> {
     Some((format, bytes))
 }
 
+/// Fast O(1) header sniffer for `data:image/<mime>;base64,...` that reads only the URI prefix
+/// (no base64 decode or full-buffer copy) so Save dialogs on the UI thread stay instant.
+pub fn sniff_data_uri_image_extension(prefix: &str) -> Option<&'static str> {
+    let trimmed = prefix.trim_start();
+    let rest = trimmed.strip_prefix("data:")?;
+    let (meta, _) = rest.split_once(',')?;
+    let mime = meta.split(';').next()?.trim();
+    let is_b64 = meta
+        .split(';')
+        .any(|p| p.trim().eq_ignore_ascii_case("base64"));
+    if !is_b64 {
+        return None;
+    }
+    ImageFormat::from_mime_type(mime).map(ImageFormat::extension)
+}
+
 /// Extracts a saveable binary payload if the output is a `data:image/...;base64,...` URI.
 pub fn extract_exportable_binary(text: &str) -> Option<ExportableBinary> {
     let (format, bytes) = decode_data_uri_image(text)?;
