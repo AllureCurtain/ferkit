@@ -9,7 +9,7 @@ fn ferkit_bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ferkit"))
 }
 
-fn run_with_stdin(args: &[&str], stdin_data: &str) -> std::process::Output {
+fn run_with_stdin_bytes(args: &[&str], stdin_bytes: &[u8]) -> std::process::Output {
     let mut child = ferkit_bin()
         .args(args)
         .stdin(Stdio::piped())
@@ -18,9 +18,13 @@ fn run_with_stdin(args: &[&str], stdin_data: &str) -> std::process::Output {
         .spawn()
         .expect("spawn ferkit");
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_data.as_bytes()).expect("write stdin");
+        stdin.write_all(stdin_bytes).expect("write stdin");
     }
     child.wait_with_output().expect("wait ferkit")
+}
+
+fn run_with_stdin(args: &[&str], stdin_data: &str) -> std::process::Output {
+    run_with_stdin_bytes(args, stdin_data.as_bytes())
 }
 
 #[test]
@@ -588,4 +592,184 @@ fn cli_binary_output_supports_out_file_and_raw_binary_stdout() {
         .unwrap();
     assert!(raw_out.status.success());
     assert!(raw_out.stdout.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    // Raw binary PNG bytes piped directly into `qr-decode` via stdin (non-UTF-8).
+    let decoded = run_with_stdin_bytes(&["run", "qr-decode"], &raw_out.stdout);
+    assert!(
+        decoded.status.success(),
+        "qr-decode stderr: {}",
+        String::from_utf8_lossy(&decoded.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&decoded.stdout).contains("https://ferkit.dev"),
+        "expected decoded QR payload, got: {}",
+        String::from_utf8_lossy(&decoded.stdout)
+    );
+
+    // Arbitrary non-UTF-8 binary bytes piped directly into `hash`.
+    let bin_hash = run_with_stdin_bytes(
+        &["run", "hash", "-o", "algorithm=sha256"],
+        &[0xff, 0x00, 0xfe, 0x01],
+    );
+    assert!(
+        bin_hash.status.success(),
+        "hash stderr: {}",
+        String::from_utf8_lossy(&bin_hash.stderr)
+    );
+    assert!(!bin_hash.stdout.is_empty());
+}
+
+#[test]
+fn cli_rejects_unsupported_output_flags_and_prints_mcp_config() {
+    let bad_tools = ferkit_bin()
+        .args(["--out", "ignored.txt", "tools", "list"])
+        .output()
+        .unwrap();
+    assert!(!bad_tools.status.success());
+
+    let bad_detect = ferkit_bin()
+        .args(["--raw-binary", "detect", "{\"a\":1}"])
+        .output()
+        .unwrap();
+    assert!(!bad_detect.status.success());
+
+    let bad_combo = ferkit_bin()
+        .args([
+            "--output",
+            "json",
+            "--raw-binary",
+            "run",
+            "base64-encode",
+            "hi",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_combo.status.success());
+
+    let cfg_claude = ferkit_bin()
+        .args([
+            "mcp",
+            "print-config",
+            "--client",
+            "claude-code",
+            "--categories",
+            "json-data,codec",
+        ])
+        .output()
+        .unwrap();
+    assert!(cfg_claude.status.success());
+    let claude_text = String::from_utf8(cfg_claude.stdout).unwrap();
+    assert!(claude_text.contains("claude mcp add ferkit"));
+    assert!(claude_text.contains("--categories json-data,codec"));
+
+    let cfg_cursor = ferkit_bin()
+        .args(["mcp", "print-config", "--client", "cursor"])
+        .output()
+        .unwrap();
+    assert!(cfg_cursor.status.success());
+    let cursor_json: Value = serde_json::from_slice(&cfg_cursor.stdout).unwrap();
+    assert_eq!(cursor_json["mcpServers"]["ferkit"]["args"], json!(["mcp"]));
+}
+
+#[test]
+fn mcp_deduplicates_image_structured_content_and_honors_cancellation() {
+    // 1) In MCP 2025-06-18, ImageContent must NOT duplicate base64 inside structuredContent.
+    // 2) `notifications/cancelled` arriving on stdin while an earlier worker job runs cancels
+    //    the targeted queued request cleanly before execution.
+    let reqs = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_qr_generate",
+                "arguments": { "input": "https://ferkit.dev", "render": "png-data-uri" }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_kdf_derive",
+                "arguments": {
+                    "input": "password",
+                    "algorithm": "pbkdf2-sha256",
+                    "salt": "0102030405060708",
+                    "iterations": 80000
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_pipeline",
+                "arguments": {
+                    "recipe": "base64-encode | hash",
+                    "input": "hello cancel"
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": { "requestId": 4, "reason": "client aborted" }
+        })
+        .to_string(),
+    ];
+
+    let out = run_with_stdin(&["mcp"], &format!("{}\n", reqs.join("\n")));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 4);
+
+    // id=2: QR PNG image content without duplicate base64 in structuredContent
+    assert_eq!(lines[1]["id"], 2);
+    assert_eq!(lines[1]["result"]["content"][0]["type"], "image");
+    assert_eq!(lines[1]["result"]["content"][0]["mimeType"], "image/png");
+    let structured_str = serde_json::to_string(&lines[1]["result"]["structuredContent"]).unwrap();
+    assert!(
+        !structured_str.contains("data:image/"),
+        "structuredContent must not duplicate inline data URI: {structured_str}"
+    );
+    assert_eq!(
+        lines[1]["result"]["structuredContent"]["result"]["content_encoding"],
+        "mcp_image_content"
+    );
+
+    // id=3: PBKDF2 succeeded
+    assert_eq!(lines[2]["id"], 3);
+    assert_eq!(lines[2]["result"]["isError"], false);
+
+    // id=4: cancelled while id=3 was executing on the worker thread
+    assert_eq!(lines[3]["id"], 4);
+    assert_eq!(lines[3]["result"]["isError"], true);
+    let err_text = lines[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        err_text.to_ascii_lowercase().contains("cancel"),
+        "expected cancellation error for id=4, got: {err_text}"
+    );
 }

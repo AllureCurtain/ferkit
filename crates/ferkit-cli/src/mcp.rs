@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -20,14 +21,46 @@ use serde_json::{json, Map, Value};
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// Immutable per-call execution context passed to the background MCP worker thread.
+#[derive(Debug, Clone)]
+struct CallContext {
+    emit_structured: bool,
+    allowed_categories: Option<Vec<ToolCategory>>,
+}
+
+impl CallContext {
+    fn category_allowed(&self, cat: ToolCategory) -> bool {
+        self.allowed_categories
+            .as_ref()
+            .is_none_or(|allowed| allowed.contains(&cat))
+    }
+}
+
+/// Action produced when parsing a single JSON-RPC 2.0 message on the reader thread.
+enum IncomingAction {
+    /// Notification or ignored frame (no response emitted).
+    None,
+    /// Immediate lightweight response (`initialize`, `ping`, `tools/list`, or validation error).
+    Respond(Value),
+    /// Potentially long-running `tools/call` executed on the worker thread while the reader
+    /// thread stays responsive to `notifications/cancelled`.
+    ExecuteToolCall {
+        req_id: Value,
+        req_key: String,
+        params: Value,
+        ctx: CallContext,
+        cancel: CancellationToken,
+    },
+}
+
 /// Stateful MCP stdio session tracking initialization state, negotiated protocol version,
-/// category allowlist, and in-flight cancellation tokens.
+/// category allowlist, and shared in-flight cancellation tokens.
 #[derive(Debug, Default)]
 pub struct McpSession {
     initialized: bool,
     negotiated_version: Option<&'static str>,
     allowed_categories: Option<Vec<ToolCategory>>,
-    in_flight: HashMap<String, CancellationToken>,
+    in_flight: Arc<Mutex<HashMap<String, CancellationToken>>>,
 }
 
 impl McpSession {
@@ -42,14 +75,8 @@ impl McpSession {
             initialized: false,
             negotiated_version: None,
             allowed_categories: categories,
-            in_flight: HashMap::new(),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
-    }
-
-    fn category_allowed(&self, cat: ToolCategory) -> bool {
-        self.allowed_categories
-            .as_ref()
-            .is_none_or(|allowed| allowed.contains(&cat))
     }
 
     fn supports_annotations(&self) -> bool {
@@ -63,10 +90,11 @@ impl McpSession {
         self.negotiated_version.unwrap_or(DEFAULT_PROTOCOL_VERSION) == "2025-06-18"
     }
 
-    /// Processes a single JSON-RPC 2.0 message (returns `None` for valid notifications).
-    pub fn handle_message(&mut self, req: &Value, registry: &ToolRegistry) -> Option<Value> {
+    /// Classifies and validates an incoming JSON-RPC 2.0 message on the reader thread.
+    /// `notifications/cancelled` triggers immediate cancellation of the matching in-flight token.
+    fn classify_message(&mut self, req: &Value, registry: &ToolRegistry) -> IncomingAction {
         let Some(obj) = req.as_object() else {
-            return Some(rpc_err(
+            return IncomingAction::Respond(rpc_err(
                 Value::Null,
                 -32600,
                 "Invalid Request: JSON-RPC message must be a JSON object",
@@ -78,7 +106,7 @@ impl McpSession {
 
         if let Some(id_val) = id_opt {
             if !matches!(id_val, Value::Null | Value::Number(_) | Value::String(_)) {
-                return Some(rpc_err(
+                return IncomingAction::Respond(rpc_err(
                     Value::Null,
                     -32600,
                     "Invalid Request: `id` must be a string, number, or null",
@@ -88,18 +116,27 @@ impl McpSession {
         let req_id = id_opt.cloned().unwrap_or(Value::Null);
 
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return (!is_notification)
-                .then(|| rpc_err(req_id, -32600, "Invalid Request: `jsonrpc` must be \"2.0\""));
+            return if is_notification {
+                IncomingAction::None
+            } else {
+                IncomingAction::Respond(rpc_err(
+                    req_id,
+                    -32600,
+                    "Invalid Request: `jsonrpc` must be \"2.0\"",
+                ))
+            };
         }
 
         let Some(method) = obj.get("method").and_then(Value::as_str) else {
-            return (!is_notification).then(|| {
-                rpc_err(
+            return if is_notification {
+                IncomingAction::None
+            } else {
+                IncomingAction::Respond(rpc_err(
                     req_id,
                     -32600,
                     "Invalid Request: missing or non-string `method`",
-                )
-            });
+                ))
+            };
         };
 
         // JSON-RPC 2.0 notifications omit `id` and expect no response frame.
@@ -110,20 +147,25 @@ impl McpSession {
                     .and_then(|p| p.get("requestId"))
                     .map(request_id_key)
                 {
-                    if let Some(token) = self.in_flight.remove(&req_key) {
+                    let removed = self
+                        .in_flight
+                        .lock()
+                        .ok()
+                        .and_then(|mut map| map.remove(&req_key));
+                    if let Some(token) = removed {
                         token.cancel();
                         tracing::debug!(request_id = %req_key, "cancelled in-flight MCP request");
                     }
                 }
             }
-            return None;
+            return IncomingAction::None;
         }
 
         let params = match obj.get("params") {
             None | Some(Value::Null) => json!({}),
             Some(v @ Value::Object(_)) => v.clone(),
             Some(_) => {
-                return Some(rpc_err(
+                return IncomingAction::Respond(rpc_err(
                     req_id,
                     -32602,
                     "Invalid params: `params` must be a JSON object",
@@ -132,7 +174,7 @@ impl McpSession {
         };
 
         let started = Instant::now();
-        let response = match method {
+        let action = match method {
             "initialize" => {
                 let requested = params.get("protocolVersion").and_then(Value::as_str);
                 let negotiated = requested
@@ -147,7 +189,7 @@ impl McpSession {
                 self.initialized = true;
                 tracing::info!(protocol_version = negotiated, "MCP session initialized");
 
-                rpc_ok(
+                IncomingAction::Respond(rpc_ok(
                     req_id,
                     json!({
                         "protocolVersion": negotiated,
@@ -161,18 +203,18 @@ impl McpSession {
                             "version": env!("CARGO_PKG_VERSION")
                         }
                     }),
-                )
+                ))
             }
-            "ping" => rpc_ok(req_id, json!({})),
+            "ping" => IncomingAction::Respond(rpc_ok(req_id, json!({}))),
             "tools/list" => {
                 if !self.initialized {
-                    return Some(rpc_err(
+                    return IncomingAction::Respond(rpc_err(
                         req_id,
                         -32002,
                         "Server not initialized: call `initialize` before `tools/list`",
                     ));
                 }
-                rpc_ok(
+                IncomingAction::Respond(rpc_ok(
                     req_id,
                     json!({
                         "tools": build_mcp_tool_list(
@@ -182,11 +224,11 @@ impl McpSession {
                             self.supports_structured_content(),
                         )
                     }),
-                )
+                ))
             }
             "tools/call" => {
                 if !self.initialized {
-                    return Some(rpc_err(
+                    return IncomingAction::Respond(rpc_err(
                         req_id,
                         -32002,
                         "Server not initialized: call `initialize` before `tools/call`",
@@ -194,20 +236,56 @@ impl McpSession {
                 }
                 let req_key = request_id_key(&req_id);
                 let cancel = CancellationToken::new();
-                self.in_flight.insert(req_key.clone(), cancel.clone());
-                let resp = handle_tool_call(req_id, &params, registry, self, &cancel);
-                self.in_flight.remove(&req_key);
-                resp
+                if let Ok(mut map) = self.in_flight.lock() {
+                    map.insert(req_key.clone(), cancel.clone());
+                }
+                let ctx = CallContext {
+                    emit_structured: self.supports_structured_content(),
+                    allowed_categories: self.allowed_categories.clone(),
+                };
+                IncomingAction::ExecuteToolCall {
+                    req_id,
+                    req_key,
+                    params,
+                    ctx,
+                    cancel,
+                }
             }
-            _ => rpc_err(req_id, -32601, format!("Method not found: `{method}`")),
+            _ => IncomingAction::Respond(rpc_err(
+                req_id,
+                -32601,
+                format!("Method not found: `{method}`"),
+            )),
         };
 
         tracing::debug!(
             method = method,
             elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-            "handled MCP request"
+            "dispatched MCP request"
         );
-        Some(response)
+        action
+    }
+
+    /// Processes a single JSON-RPC 2.0 message synchronously (returns `None` for valid notifications).
+    #[allow(dead_code)]
+    pub fn handle_message(&mut self, req: &Value, registry: &ToolRegistry) -> Option<Value> {
+        match self.classify_message(req, registry) {
+            IncomingAction::None => None,
+            IncomingAction::Respond(resp) => Some(resp),
+            IncomingAction::ExecuteToolCall {
+                req_id,
+                req_key,
+                params,
+                ctx,
+                cancel,
+            } => {
+                let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
+                if let Ok(mut map) = self.in_flight.lock() {
+                    map.remove(&req_key);
+                }
+                Some(resp)
+            }
+        }
     }
 }
 
@@ -219,47 +297,174 @@ fn request_id_key(id: &Value) -> String {
     }
 }
 
+enum WorkerJob {
+    Emit(Value),
+    ToolCall {
+        req_id: Value,
+        req_key: String,
+        params: Value,
+        ctx: CallContext,
+        cancel: CancellationToken,
+    },
+}
+
 /// Runs the line-delimited JSON-RPC 2.0 MCP server loop reading `stdin` and writing `stdout`.
+///
+/// Incoming `tools/call` jobs execute on a dedicated worker thread in FIFO order so that:
+/// 1. The `stdin` reader thread never blocks during long-running tool calls and can process
+///    `notifications/cancelled` immediately, interrupting the active `CancellationToken`.
+/// 2. Pipelined request batches still receive responses in strict arrival order.
 pub fn run_stdio_server(
     registry: &ToolRegistry,
     allowed_categories: Option<Vec<ToolCategory>>,
 ) -> Result<()> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
     let mut session = McpSession::with_categories(allowed_categories);
+    let in_flight = Arc::clone(&session.in_flight);
+    let (tx, rx) = mpsc::channel::<WorkerJob>();
 
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let req: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(err) => {
-                tracing::warn!(?err, "failed to parse incoming MCP JSON-RPC frame");
-                let resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": {
-                        "code": -32700,
-                        "message": format!("Parse error: {err}"),
+    std::thread::scope(|scope| -> Result<()> {
+        let worker = scope.spawn(move || -> Result<()> {
+            let stdout = io::stdout();
+            let mut out = stdout.lock();
+            while let Ok(job) = rx.recv() {
+                let resp = match job {
+                    WorkerJob::Emit(v) => v,
+                    WorkerJob::ToolCall {
+                        req_id,
+                        req_key,
+                        params,
+                        ctx,
+                        cancel,
+                    } => {
+                        let started = Instant::now();
+                        let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
+                        if let Ok(mut map) = in_flight.lock() {
+                            map.remove(&req_key);
+                        }
+                        tracing::debug!(
+                            request_id = %req_key,
+                            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                            cancelled = cancel.is_cancelled(),
+                            "completed MCP tools/call"
+                        );
+                        resp
                     }
-                });
+                };
                 writeln!(out, "{}", serde_json::to_string(&resp)?)?;
                 out.flush()?;
+            }
+            Ok(())
+        });
+
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let line = line?;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
                 continue;
             }
-        };
 
-        if let Some(resp) = session.handle_message(&req, registry) {
-            writeln!(out, "{}", serde_json::to_string(&resp)?)?;
-            out.flush()?;
+            let req: Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(err) => {
+                    tracing::warn!(?err, "failed to parse incoming MCP JSON-RPC frame");
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": format!("Parse error: {err}"),
+                        }
+                    });
+                    if tx.send(WorkerJob::Emit(resp)).is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            };
+
+            match session.classify_message(&req, registry) {
+                IncomingAction::None => {}
+                IncomingAction::Respond(resp) => {
+                    if tx.send(WorkerJob::Emit(resp)).is_err() {
+                        break;
+                    }
+                }
+                IncomingAction::ExecuteToolCall {
+                    req_id,
+                    req_key,
+                    params,
+                    ctx,
+                    cancel,
+                } => {
+                    let job = WorkerJob::ToolCall {
+                        req_id,
+                        req_key,
+                        params,
+                        ctx,
+                        cancel,
+                    };
+                    if tx.send(job).is_err() {
+                        break;
+                    }
+                }
+            }
         }
+
+        // Drop sender so the worker drains remaining queued jobs and exits cleanly.
+        drop(tx);
+        match worker.join() {
+            Ok(res) => res,
+            Err(_) => anyhow::bail!("MCP worker thread panicked"),
+        }
+    })
+}
+
+/// Prints ready-to-paste MCP client configuration snippets for popular AI coding clients.
+pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result<String> {
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or_else(|| "ferkit".to_owned());
+
+    let mut args: Vec<String> = vec!["mcp".to_owned()];
+    if !categories.is_empty() {
+        let joined = categories
+            .iter()
+            .map(ToolCategory::slug)
+            .collect::<Vec<_>>()
+            .join(",");
+        args.push("--categories".to_owned());
+        args.push(joined);
     }
-    Ok(())
+
+    match client {
+        "claude-code" => {
+            let quoted_cmd = if exe.contains(' ') {
+                format!("\"{exe}\"")
+            } else {
+                exe
+            };
+            Ok(format!(
+                "claude mcp add ferkit -- {quoted_cmd} {}",
+                args.join(" ")
+            ))
+        }
+        "claude-desktop" | "cursor" | "generic" => {
+            let doc = json!({
+                "mcpServers": {
+                    "ferkit": {
+                        "command": exe,
+                        "args": args
+                    }
+                }
+            });
+            Ok(serde_json::to_string_pretty(&doc)?)
+        }
+        other => anyhow::bail!(
+            "unsupported MCP client `{other}` (valid: claude-code, claude-desktop, cursor, generic)"
+        ),
+    }
 }
 
 /// Stateless helper processing a single JSON-RPC 2.0 message (returns `None` for notifications).
@@ -435,7 +640,7 @@ fn handle_tool_call(
     req_id: Value,
     params: &Value,
     registry: &ToolRegistry,
-    session: &McpSession,
+    ctx: &CallContext,
     cancel: &CancellationToken,
 ) -> Value {
     let raw_name = match params.get("name").and_then(Value::as_str) {
@@ -462,7 +667,7 @@ fn handle_tool_call(
         }
     };
 
-    let emit_structured = session.supports_structured_content();
+    let emit_structured = ctx.emit_structured;
 
     if raw_name == "ferkit_pipeline" {
         if let Err(msg) = reject_unknown_keys(args, &["recipe", "input"]) {
@@ -484,7 +689,7 @@ fn handle_tool_call(
         // Enforce `--categories` policy on every step before executing anything.
         for (idx, step) in pipeline.steps().iter().enumerate() {
             if let Some(tool) = registry.get(&step.tool_id) {
-                if !session.category_allowed(tool.category()) {
+                if !ctx.category_allowed(tool.category()) {
                     return rpc_err(
                         req_id,
                         -32602,
@@ -520,7 +725,7 @@ fn handle_tool_call(
         };
         let matches: Vec<_> = SmartDetector::detect(registry, input)
             .into_iter()
-            .filter(|m| session.category_allowed(m.category))
+            .filter(|m| ctx.category_allowed(m.category))
             .collect();
         let structured = serde_json::to_value(&matches).unwrap_or(Value::Null);
         let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
@@ -535,7 +740,7 @@ fn handle_tool_call(
     let Some(tool) = registry.get(&lookup_id) else {
         return rpc_err(req_id, -32602, format!("Unknown FerKit tool `{raw_name}`"));
     };
-    if !session.category_allowed(tool.category()) {
+    if !ctx.category_allowed(tool.category()) {
         return rpc_err(
             req_id,
             -32602,
@@ -589,23 +794,18 @@ fn handle_tool_call(
 }
 
 fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Value {
-    let content = if let Some((bytes, mime)) = out.resolved_binary() {
-        if mime.starts_with("image/") {
-            json!([
-                {
-                    "type": "image",
-                    "data": STANDARD.encode(bytes.as_ref()),
-                    "mimeType": mime.as_ref()
-                }
-            ])
-        } else {
-            json!([
-                {
-                    "type": "text",
-                    "text": out.text
-                }
-            ])
-        }
+    let resolved_image = out
+        .resolved_binary()
+        .filter(|(_, mime)| mime.starts_with("image/"));
+
+    let content = if let Some((bytes, mime)) = &resolved_image {
+        json!([
+            {
+                "type": "image",
+                "data": STANDARD.encode(bytes.as_ref()),
+                "mimeType": mime.as_ref()
+            }
+        ])
     } else {
         json!([
             {
@@ -620,10 +820,37 @@ fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Val
         "isError": false
     });
     if emit_structured {
-        let payload = out
-            .structured
-            .clone()
-            .unwrap_or_else(|| Value::String(out.text.clone()));
+        let payload = if let Some((bytes, mime)) = &resolved_image {
+            // Avoid duplicating large inline Base64 image blobs inside `structuredContent`
+            // when the image is already transmitted as native MCP `ImageContent`.
+            match out.structured.clone() {
+                Some(Value::Object(mut map)) => {
+                    map.remove("data_uri");
+                    map.remove("base64");
+                    map.remove("image_base64");
+                    map.retain(|_, v| !v.as_str().is_some_and(|s| s.starts_with("data:image/")));
+                    map.entry("mime_type".to_owned())
+                        .or_insert_with(|| Value::String(mime.as_ref().to_owned()));
+                    map.entry("byte_len".to_owned())
+                        .or_insert_with(|| json!(bytes.len()));
+                    map.insert(
+                        "content_encoding".to_owned(),
+                        Value::String("mcp_image_content".to_owned()),
+                    );
+                    Value::Object(map)
+                }
+                _ => json!({
+                    "kind": "image",
+                    "mime_type": mime.as_ref(),
+                    "byte_len": bytes.len(),
+                    "content_encoding": "mcp_image_content",
+                }),
+            }
+        } else {
+            out.structured
+                .clone()
+                .unwrap_or_else(|| Value::String(out.text.clone()))
+        };
         result["structuredContent"] = json!({ "result": payload });
     }
     rpc_ok(req_id, result)

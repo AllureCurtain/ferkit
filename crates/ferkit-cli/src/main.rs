@@ -124,12 +124,29 @@ enum Commands {
         /// Optional comma-separated or repeatable category slugs to expose (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`)
         #[arg(short = 'c', long = "categories", value_delimiter = ',')]
         categories: Vec<String>,
+
+        #[command(subcommand)]
+        action: Option<McpAction>,
     },
 
     /// Generate shell auto-completion scripts (`bash`, `zsh`, `fish`, `elvish`, `powershell`)
     Completions {
         /// Target shell
         shell: Shell,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpAction {
+    /// Print ready-to-paste MCP client configuration snippet (`claude-code`, `claude-desktop`, `cursor`, `generic`)
+    PrintConfig {
+        /// Target AI client format
+        #[arg(long, default_value = "claude-desktop")]
+        client: String,
+
+        /// Optional category allowlist to embed in the generated MCP args
+        #[arg(short = 'c', long = "categories", value_delimiter = ',')]
+        categories: Vec<String>,
     },
 }
 
@@ -191,14 +208,58 @@ fn main() -> ExitCode {
     }
 }
 
+fn reject_unsupported_output_flags(cli: &Cli, context_label: &str) -> Result<()> {
+    if cli.out_file.is_some() {
+        anyhow::bail!(
+            "`--out` / `-O` is only supported with `run`, `pipe`, or `detect --apply` (not `{context_label}`)"
+        );
+    }
+    if cli.raw_binary {
+        anyhow::bail!(
+            "`--raw-binary` is only supported with `run`, `pipe`, or `detect --apply` (not `{context_label}`)"
+        );
+    }
+    Ok(())
+}
+
+fn reject_conflicting_raw_binary(cli: &Cli) -> Result<()> {
+    if cli.raw_binary && cli.output == OutputFormat::Json {
+        anyhow::bail!("`--raw-binary` cannot be combined with `--output json`");
+    }
+    Ok(())
+}
+
+fn parse_mcp_categories(categories: &[String]) -> Result<Option<Vec<ToolCategory>>> {
+    if categories.is_empty() {
+        return Ok(None);
+    }
+    let mut parsed = Vec::with_capacity(categories.len());
+    for slug in categories {
+        let cat = ToolCategory::from_slug(slug).ok_or_else(|| {
+            let valid = ToolCategory::ALL
+                .iter()
+                .map(ToolCategory::slug)
+                .collect::<Vec<_>>()
+                .join(", ");
+            anyhow::anyhow!("unknown MCP category `{slug}` (valid: {valid})")
+        })?;
+        if !parsed.contains(&cat) {
+            parsed.push(cat);
+        }
+    }
+    Ok(Some(parsed))
+}
+
 fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
     if cli.describe {
+        reject_unsupported_output_flags(cli, "--describe")?;
         let descriptors = registry.describe_all();
         println!("{}", serde_json::to_string_pretty(&descriptors)?);
         return Ok(());
     }
 
     let Some(cmd) = &cli.command else {
+        reject_unsupported_output_flags(cli, "tools list")?;
         print_tools_table(registry, None, None, cli.output)?;
         return Ok(());
     };
@@ -212,6 +273,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             right_file,
             options,
         } => {
+            reject_conflicting_raw_binary(cli)?;
             let resolved = registry
                 .get(tool)
                 .ok_or_else(|| ToolError::UnknownTool(tool.clone()))?;
@@ -232,16 +294,16 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
                 ToolInput::from_file(p)
             } else {
-                let left_text = read_input_optional(input.as_deref(), None)?;
-                ToolInput::from_text(left_text)
+                read_tool_input_optional(input.as_deref())?
             };
 
             // Only run SmartDetector when JSON metadata actually includes `detected_type`.
             let detected = if cli.output == OutputFormat::Json {
                 match &tool_input {
-                    ToolInput::File(_) | ToolInput::Pair { .. } | ToolInput::RopePair { .. } => {
-                        None
-                    }
+                    ToolInput::File(_)
+                    | ToolInput::Bytes(_)
+                    | ToolInput::Pair { .. }
+                    | ToolInput::RopePair { .. } => None,
                     other => other
                         .try_borrow_text()
                         .ok()
@@ -272,6 +334,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             input,
             file,
         } => {
+            reject_conflicting_raw_binary(cli)?;
             let pipeline = Pipeline::parse(recipe)?;
             let first_accepts_empty = pipeline
                 .steps()
@@ -282,15 +345,15 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             let tool_input = if let Some(p) = file.as_deref() {
                 ToolInput::from_file(p)
             } else if first_accepts_empty {
-                ToolInput::from_text(read_input_optional(input.as_deref(), None)?)
+                read_tool_input_optional(input.as_deref())?
             } else {
-                ToolInput::from_text(read_input_required(input.as_deref(), None)?)
+                read_tool_input_required(input.as_deref())?
             };
 
             let want_json = cli.output == OutputFormat::Json;
             let detected = if want_json {
                 match &tool_input {
-                    ToolInput::File(_) => None,
+                    ToolInput::File(_) | ToolInput::Bytes(_) => None,
                     other => other
                         .try_borrow_text()
                         .ok()
@@ -334,6 +397,11 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         }
 
         Commands::Detect { input, file, apply } => {
+            if !*apply {
+                reject_unsupported_output_flags(cli, "detect (pass `--apply` to export output)")?;
+            } else {
+                reject_conflicting_raw_binary(cli)?;
+            }
             let raw = read_input_required(input.as_deref(), file.as_deref())?;
             let start = Instant::now();
             let matches = SmartDetector::detect(registry, &raw);
@@ -392,50 +460,58 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             }
         }
 
-        Commands::Tools { action } => match action {
-            None => print_tools_table(registry, None, None, cli.output)?,
-            Some(ToolsAction::List { category, search }) => {
-                print_tools_table(registry, category.as_deref(), search.as_deref(), cli.output)?;
-            }
-            Some(ToolsAction::Describe { tool }) => {
-                if let Some(name) = tool {
-                    let resolved = registry
-                        .get(name)
-                        .ok_or_else(|| ToolError::UnknownTool(name.clone()))?;
-                    println!("{}", serde_json::to_string_pretty(&resolved.descriptor())?);
-                } else {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&registry.describe_all())?
-                    );
+        Commands::Tools { action } => {
+            reject_unsupported_output_flags(cli, "tools")?;
+            match action {
+                None => print_tools_table(registry, None, None, cli.output)?,
+                Some(ToolsAction::List { category, search }) => {
+                    print_tools_table(
+                        registry,
+                        category.as_deref(),
+                        search.as_deref(),
+                        cli.output,
+                    )?;
                 }
-            }
-        },
-
-        Commands::Mcp { categories } => {
-            let filter = if categories.is_empty() {
-                None
-            } else {
-                let mut parsed = Vec::with_capacity(categories.len());
-                for slug in categories {
-                    let cat = ToolCategory::from_slug(slug).ok_or_else(|| {
-                        let valid = ToolCategory::ALL
-                            .iter()
-                            .map(ToolCategory::slug)
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        anyhow::anyhow!("unknown MCP category `{slug}` (valid: {valid})")
-                    })?;
-                    if !parsed.contains(&cat) {
-                        parsed.push(cat);
+                Some(ToolsAction::Describe { tool }) => {
+                    if let Some(name) = tool {
+                        let resolved = registry
+                            .get(name)
+                            .ok_or_else(|| ToolError::UnknownTool(name.clone()))?;
+                        println!("{}", serde_json::to_string_pretty(&resolved.descriptor())?);
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&registry.describe_all())?
+                        );
                     }
                 }
-                Some(parsed)
-            };
-            mcp::run_stdio_server(registry, filter)?;
+            }
+        }
+
+        Commands::Mcp { categories, action } => {
+            reject_unsupported_output_flags(cli, "mcp")?;
+            match action {
+                Some(McpAction::PrintConfig {
+                    client,
+                    categories: sub_categories,
+                }) => {
+                    let combined: Vec<String> = categories
+                        .iter()
+                        .chain(sub_categories.iter())
+                        .cloned()
+                        .collect();
+                    let parsed = parse_mcp_categories(&combined)?.unwrap_or_default();
+                    println!("{}", mcp::render_client_config(client, &parsed)?);
+                }
+                None => {
+                    let filter = parse_mcp_categories(categories)?;
+                    mcp::run_stdio_server(registry, filter)?;
+                }
+            }
         }
 
         Commands::Completions { shell } => {
+            reject_unsupported_output_flags(cli, "completions")?;
             let mut cmd = Cli::command();
             clap_complete::generate(*shell, &mut cmd, "ferkit", &mut io::stdout());
         }
@@ -597,6 +673,41 @@ fn parse_kv_flags(raw_flags: &[String]) -> Result<Vec<(String, String)>> {
         out.push((k.trim().to_owned(), v.to_owned()));
     }
     Ok(out)
+}
+
+/// Reads optional inline text or raw stdin bytes, returning `ToolInput::Bytes` when
+/// piped stdin contains non-UTF-8 binary data (e.g. PNG/JPEG/Gzip/DER streams).
+fn read_tool_input_optional(inline: Option<&str>) -> Result<ToolInput> {
+    if let Some(s) = inline {
+        return Ok(ToolInput::from_text(s));
+    }
+    if !io::stdin().is_terminal() {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .read_to_end(&mut bytes)
+            .context("failed to read stdin")?;
+        return Ok(match String::from_utf8(bytes) {
+            Ok(text) => ToolInput::from_text(text),
+            Err(err) => ToolInput::from_bytes(err.into_bytes()),
+        });
+    }
+    Ok(ToolInput::from_text(""))
+}
+
+fn read_tool_input_required(inline: Option<&str>) -> Result<ToolInput> {
+    let input = read_tool_input_optional(inline)?;
+    let is_empty = match &input {
+        ToolInput::Empty => true,
+        ToolInput::Text(s) => s.is_empty(),
+        ToolInput::Bytes(b) => b.is_empty(),
+        _ => false,
+    };
+    if is_empty && inline.is_none() {
+        anyhow::bail!(
+            "no input provided (pass an inline argument, `--file <path>`, or pipe via stdin)"
+        );
+    }
+    Ok(input)
 }
 
 fn read_input_optional(inline: Option<&str>, file: Option<&std::path::Path>) -> Result<String> {
