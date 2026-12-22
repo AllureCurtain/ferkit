@@ -14,7 +14,7 @@ env:
 
 jobs:
   macos:
-    name: macOS Universal (${{ matrix.os }})
+    name: macOS Universal (arm64 + x86_64)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,17 +22,17 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build Universal FerKit.app + DMG
+      - name: Build Universal FerKit.app + DMG (ad-hoc signed for Apple Silicon)
         env:
           FERKIT_UNIVERSAL: "1"
-          FERKIT_SKIP_CODESIGN: "1"
         run: bash scripts/bundle-macos.sh
       - name: Package macOS CLI tarball
         run: |
           VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
           mkdir -p dist/pkg
-          cp dist/ferkit.universal dist/pkg/ferkit
+          cp dist/FerKit.app/Contents/MacOS/ferkit dist/pkg/ferkit
           chmod +x dist/pkg/ferkit
+          codesign --force --sign - dist/pkg/ferkit
           tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg ferkit
           rm -rf dist/pkg
       - uses: actions/upload-artifact@v4
@@ -122,12 +122,17 @@ jobs:
           DESKTOP
           cat > "$APPDIR/AppRun" <<'APPRUN'
           #!/usr/bin/env bash
+          set -euo pipefail
           HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export PATH="$HERE/usr/bin:${PATH:-}"
           exec "$HERE/usr/bin/ferkit-gui" "$@"
           APPRUN
           chmod +x "$APPDIR/AppRun"
-          curl -sSL -o dist/appimagetool \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          APPIMAGETOOL_VER="1.9.1"
+          APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          curl -fsSL -o dist/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VER}/appimagetool-x86_64.AppImage"
+          echo "${APPIMAGETOOL_SHA256}  dist/appimagetool" | sha256sum -c -
           chmod +x dist/appimagetool
           ARCH=x86_64 dist/appimagetool --appimage-extract-and-run "$APPDIR" "dist/FerKit-${VERSION}-linux-x64.AppImage"
       - uses: actions/upload-artifact@v4
@@ -154,7 +159,15 @@ jobs:
             sha256sum "$file"
           done > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: softprops/action-gh-release@v2
+      - name: Upload checksums artifact (dry-run / workflow_dispatch)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-checksums
+          path: artifacts/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
           generate_release_notes: true

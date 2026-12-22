@@ -29,10 +29,24 @@
       <Directory Id="LocalAppDataFolder">
         <Directory Id="INSTALLDIR" Name="FerKit">
           <Component Id="CliBinary" Guid="04C2616A-E228-48B0-8AFC-56F29AC85BD3" Win64="yes">
-            <File Id="FerKitExe" Name="ferkit.exe" Source="target\release\ferkit.exe" KeyPath="yes" />
+            <File Id="FerKitExe" Name="ferkit.exe" Source="target\release\ferkit.exe" KeyPath="no" />
+            <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\FerKit" Name="CliInstalled" Type="integer" Value="1" KeyPath="yes" />
           </Component>
           <Component Id="GuiBinary" Guid="3464F83E-6975-455E-96DD-D85FC157AB4B" Win64="yes">
-            <File Id="FerKitGuiExe" Name="ferkit-gui.exe" Source="target\release\ferkit-gui.exe" KeyPath="yes" />
+            <File Id="FerKitGuiExe" Name="ferkit-gui.exe" Source="target\release\ferkit-gui.exe" KeyPath="no" />
+            <RegistryValue Root="HKCU" Key="Software\FerKit" Name="GuiInstalled" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+          <Component Id="PathEnvironment" Guid="8E51B7F2-9A61-4E53-B44B-1431B9128B6D" Win64="yes">
+            <Environment
+              Id="FerKitUserPath"
+              Name="PATH"
+              Value="[INSTALLDIR]"
+              Permanent="no"
+              Part="last"
+              Action="set"
+              System="no" />
+            <RegistryValue Root="HKCU" Key="Software\FerKit" Name="PathRegistered" Type="integer" Value="1" KeyPath="yes" />
           </Component>
         </Directory>
       </Directory>
@@ -56,6 +70,7 @@
     <Feature Id="ProductFeature" Title="FerKit" Level="1">
       <ComponentRef Id="CliBinary" />
       <ComponentRef Id="GuiBinary" />
+      <ComponentRef Id="PathEnvironment" />
       <ComponentRef Id="ApplicationShortcut" />
     </Feature>
   </Product>

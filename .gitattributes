@@ -1,0 +1,19 @@
+# Keep Unix (LF) line endings across Windows, macOS, and Linux so `rustfmt.toml`
+# (`newline_style = "Unix"`) and POSIX shell scripts work identically everywhere.
+* text=auto eol=lf
+
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.svg text eol=lf
+*.wxs text eol=lf
+
+# Binary icon and archive assets
+*.png binary
+*.ico binary
+*.icns binary

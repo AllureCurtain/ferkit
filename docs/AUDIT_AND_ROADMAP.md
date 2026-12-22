@@ -4,7 +4,7 @@
 > **审计基线**：`0cc659a`（`main` 首个基线提交，165 个文件，58,814 LOC Rust）  
 > **验证环境**：`rustc 1.100.1` / `cargo 1.100.1` / macOS (`Darwin 27.3.0`)
 
-> **整改完成状态（2026-12-20）**：Phase 0 ~ Phase 3 的 P0-1 至 P3-4 全部条目已落地。最终验证通过：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（112 个工具 / 76 个 core 测试 + 10 个 CLI/MCP 测试 + 10 个 GPUI Headless 测试）、`cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets`、`cargo bench -p ferkit-bench -- --test`（8 大类 + engine 全部 Success）、`cargo deny check bans licenses sources`、`cargo audit --deny warnings`；`ferkit-core` 的 8 个领域 feature 可单独或组合编译（`--no-default-features --features <domain>`）；`ferkit-gpui` 的 MSRV 经实测按 `gpui-kit 1.0`（`gpui-macros 0.3.0`）依赖要求从 1.95 如实更新为 `1.100`（1.95–1.99 均无法编译该依赖），CI MSRV Job 与 README 已同步。
+> **整改完成状态（2026-12-20）**：Phase 0 ~ Phase 3 的 P0-1 至 P3-4 全部条目已落地，并完成二轮全栈深度审计修复（含 `ferkit-core` `.as_compact()` 选项键修复 / `totp` secret 标注 / `jwt-decode` `pinned_alg` PEM 误拒 / `kdf-derive` Argon2id `iterations` 接线 / `code-format` UTF-8 & 原始标签安全重写 / `cjk-text` `u128` 精确金额 / `image-inspect` EXIF Orientation 烘焙与 64 MiB 解码防炸弹 / `Tool::two_pane_labels` 收口 / CRLF 双栏分隔统一；`ferkit-cli` 真正非阻塞 `notifications/cancelled` 取消协作 / MCP 图片 `structuredContent` 去重 / 二进制 stdin 支持 / 冲突输出参数拒绝 / `ferkit mcp print-config`；`ferkit-gpui` 后台防抖原子写盘 / 多标签选项防覆写 / UI 线程零同步磁盘与预览解析 / `sys-locale` Windows 语言检测 / Windows 安全默认全局热键 `Ctrl+Alt+Space` 与平台隔离菜单键位 / Settings 设置面板 / Pipeline 配方密钥脱敏；以及 CI/Release/WiX ICE38·ICE64 与 `cargo-binstall` 元数据修复）。
 
 本文档系统汇总了当前 FerKit 仓库的完成度评估、全部已知缺陷与架构债、不符合最佳实践的细节定位、可复用/替换的成熟开源 Rust 生态库评估，以及分阶段落地的技术方案与验收标准，作为后续迭代与重构的统一工程蓝图。
 
