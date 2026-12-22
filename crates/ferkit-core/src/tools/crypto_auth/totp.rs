@@ -112,7 +112,8 @@ impl Tool for TotpTool {
                 "otpauth:// URI",
                 "Optional otpauth://totp/ or otpauth://hotp/ URI (overrides text input)",
                 "",
-            ),
+            )
+            .as_secret(),
             OptionSpec::text_opt(
                 "issuer",
                 "Issuer",

@@ -71,13 +71,14 @@ impl Tool for KdfDeriveTool {
             OptionSpec::text_opt(
                 "info",
                 "HKDF Info",
-                "Application context info string (HKDF only).as_compact()",
+                "Application context info string (HKDF only)",
                 "",
-            ),
+            )
+            .as_compact(),
             OptionSpec::int_opt(
                 "iterations",
                 "Iterations / Cost",
-                "PBKDF2 iterations (or Scrypt log_n 10..=17)",
+                "PBKDF2 iterations (1..=1000000), Scrypt log_n (10..=17), or Argon2id time cost (1..=20)",
                 100_000,
                 Some(1),
                 Some(1_000_000),
@@ -131,13 +132,16 @@ impl Tool for KdfDeriveTool {
         }
         let mut derived = Zeroizing::new(vec![0u8; key_len]);
 
+        let mut effective_iterations: Option<u32> = None;
         match alg {
             "pbkdf2-sha256" => {
                 let rounds = iterations.clamp(1, 1_000_000) as u32;
+                effective_iterations = Some(rounds);
                 pbkdf2_hmac::<Sha256>(&secret, &salt, rounds, &mut derived);
             }
             "pbkdf2-sha512" => {
                 let rounds = iterations.clamp(1, 1_000_000) as u32;
+                effective_iterations = Some(rounds);
                 pbkdf2_hmac::<Sha512>(&secret, &salt, rounds, &mut derived);
             }
             "hkdf-sha256" => {
@@ -159,6 +163,7 @@ impl Tool for KdfDeriveTool {
                 } else {
                     14
                 };
+                effective_iterations = Some(u32::from(log_n));
                 let params = ScryptParams::new(log_n, 8, 1)
                     .map_err(|e| ToolError::Execution(format!("Scrypt params invalid: {e}")))?;
                 scrypt(&secret, &salt, &params, &mut derived)
@@ -171,7 +176,15 @@ impl Tool for KdfDeriveTool {
                         reason: "Argon2id requires at least 8 bytes of salt".to_owned(),
                     });
                 }
-                let params = Argon2Params::new(19 * 1024, 2, 1, Some(key_len))
+                // Allow passing explicit Argon2id time cost (1..=20); fall back to OWASP default 2
+                // when `iterations` still holds the PBKDF2 default (100_000).
+                let t_cost = if (1..=20).contains(&iterations) {
+                    iterations as u32
+                } else {
+                    2
+                };
+                effective_iterations = Some(t_cost);
+                let params = Argon2Params::new(19 * 1024, t_cost, 1, Some(key_len))
                     .map_err(|e| ToolError::Execution(format!("Argon2id params invalid: {e}")))?;
                 let argon2 = Argon2::new(Argon2Alg::Argon2id, Version::V0x13, params);
                 argon2
@@ -192,6 +205,7 @@ impl Tool for KdfDeriveTool {
         let b64_key = STANDARD.encode(&derived);
         let structured = json!({
             "algorithm": alg,
+            "iterations": effective_iterations,
             "key_bytes": key_len,
             "key_bits": key_len * 8,
             "salt_hex": hex::encode(&salt),

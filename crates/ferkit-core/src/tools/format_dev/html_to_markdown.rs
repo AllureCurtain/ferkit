@@ -86,7 +86,7 @@ impl Tool for HtmlToMarkdownTool {
     }
 
     fn sample_input(&self) -> Option<ToolSample> {
-        Some(ToolSample::single("<h1>FerKit Docs</h1><p>Fast <strong>offline</strong> <code>Rust + GPUI</code> toolbox with <a href=\"https://ferkit.dev\">78 tools</a>.</p><ul><li>Zero cloud upload</li><li>MCP ready</li></ul>"))
+        Some(ToolSample::single("<h1>FerKit Docs</h1><p>Fast <strong>offline</strong> <code>Rust + GPUI</code> toolbox with <a href=\"https://ferkit.dev\">112 tools</a>.</p><ul><li>Zero cloud upload</li><li>MCP ready</li></ul>"))
     }
 
     fn execute(

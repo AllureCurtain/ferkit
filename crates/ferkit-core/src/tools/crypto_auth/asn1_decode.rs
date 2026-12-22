@@ -128,7 +128,7 @@ fn oid_registry() -> &'static OidRegistry<'static> {
 }
 
 fn decode_asn1_input(input: &ToolInput) -> ToolResult<Vec<u8>> {
-    if let ToolInput::File(_) = input {
+    if matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
         let raw_bytes = input.try_to_bytes()?;
         if let Ok(text) = std::str::from_utf8(&raw_bytes) {
             if let Ok(parsed) = parse_text_asn1(text) {

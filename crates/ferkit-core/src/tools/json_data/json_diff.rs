@@ -43,6 +43,10 @@ impl Tool for JsonDiffTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("Left JSON", "Right JSON", "Semantic Diff / RFC 6902 Patch")
+    }
+
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![
             OptionSpec::select_opt(

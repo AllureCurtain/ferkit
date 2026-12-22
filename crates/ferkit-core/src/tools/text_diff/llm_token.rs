@@ -78,7 +78,10 @@ impl Tool for LlmTokenTool {
                 "tokenizer",
                 "Token Counter",
                 "Counting method: `auto` uses exact tiktoken BPE when built with the `tiktoken` feature (otherwise the offline heuristic); `heuristic` forces the offline estimator",
+                #[cfg(feature = "tiktoken")]
                 vec!["auto", "heuristic", "o200k_base", "cl100k_base"],
+                #[cfg(not(feature = "tiktoken"))]
+                vec!["auto", "heuristic"],
                 "auto",
             ),
             OptionSpec::text_opt(
@@ -102,7 +105,7 @@ impl Tool for LlmTokenTool {
         &self,
         _options: &ToolOptions,
     ) -> (Option<&'static str>, Option<&'static str>) {
-        (None, Some("json"))
+        (None, None)
     }
 
     fn sample_input(&self) -> Option<ToolSample> {

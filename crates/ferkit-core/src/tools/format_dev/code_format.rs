@@ -120,12 +120,12 @@ impl Tool for CodeFormatTool {
         };
 
         let result = match (lang, mode) {
-            ("css", "pretty") => format_css(&raw, indent),
-            ("css", "minify") => minify_css(&raw),
-            ("html", "pretty") => format_html(&raw, indent),
-            ("html", "minify") => minify_html(&raw),
-            ("js", "pretty") => format_js(&raw, indent),
-            ("js", "minify") => minify_js(&raw),
+            ("css", "pretty") => format_css(&raw, indent, cancel)?,
+            ("css", "minify") => minify_css(&raw, cancel)?,
+            ("html", "pretty") => format_html(&raw, indent, cancel)?,
+            ("html", "minify") => minify_html(&raw, cancel)?,
+            ("js", "pretty") => format_js(&raw, indent, cancel)?,
+            ("js", "minify") => minify_js(&raw, cancel)?,
             (_, other_mode) if other_mode != "pretty" && other_mode != "minify" => {
                 return Err(ToolError::InvalidOption {
                     key: "mode".to_owned(),
@@ -172,13 +172,13 @@ fn detect_code_lang(raw: &str) -> &'static str {
     "js"
 }
 
-fn format_css(src: &str, indent_size: usize) -> String {
+fn format_css(src: &str, indent_size: usize, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(src.len() + 64);
-    let bytes = src.as_bytes();
-    let mut i = 0;
+    let mut i = 0usize;
     let mut depth = 0usize;
-    let mut in_quote: Option<u8> = None;
+    let mut in_quote: Option<char> = None;
     let mut paren_depth = 0usize;
+    let mut steps = 0usize;
 
     let push_indent = |s: &mut String, d: usize| {
         for _ in 0..d * indent_size {
@@ -186,51 +186,58 @@ fn format_css(src: &str, indent_size: usize) -> String {
         }
     };
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(c) = char_at(src, i) {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+
         if let Some(q) = in_quote {
-            out.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                out.push(bytes[i] as char);
-            } else if b == q {
+            out.push(c);
+            i += c.len_utf8();
+            if c == '\\' {
+                if let Some(esc) = char_at(src, i) {
+                    out.push(esc);
+                    i += esc.len_utf8();
+                }
+            } else if c == q {
                 in_quote = None;
             }
-            i += 1;
             continue;
         }
         // Block comment /* ... */
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if c == '/' && src.get(i..).is_some_and(|s| s.starts_with("/*")) {
             if !out.is_empty() && !out.ends_with('\n') {
                 out.push('\n');
             }
             push_indent(&mut out, depth);
             let start = i;
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+            if let Some(end_rel) = src[i..].find("*/") {
+                i += end_rel + 2;
+            } else {
+                i = src.len();
             }
-            i = (i + 2).min(bytes.len());
             out.push_str(&src[start..i]);
             out.push('\n');
             continue;
         }
-        if b == b'"' || b == b'\'' {
-            in_quote = Some(b);
-            out.push(b as char);
+        if c == '"' || c == '\'' {
+            in_quote = Some(c);
+            out.push(c);
             i += 1;
             continue;
         }
-        match b {
-            b'(' => {
+        match c {
+            '(' => {
                 paren_depth += 1;
                 out.push('(');
             }
-            b')' => {
+            ')' => {
                 paren_depth = paren_depth.saturating_sub(1);
                 out.push(')');
             }
-            b'{' => {
+            '{' => {
                 while out.ends_with(' ') || out.ends_with('\t') {
                     out.pop();
                 }
@@ -238,7 +245,7 @@ fn format_css(src: &str, indent_size: usize) -> String {
                 depth += 1;
                 push_indent(&mut out, depth);
             }
-            b'}' => {
+            '}' => {
                 while out.ends_with(' ') || out.ends_with('\t') || out.ends_with('\n') {
                     out.pop();
                 }
@@ -252,29 +259,29 @@ fn format_css(src: &str, indent_size: usize) -> String {
                     push_indent(&mut out, depth);
                 }
             }
-            b';' if paren_depth == 0 => {
+            ';' if paren_depth == 0 => {
                 while out.ends_with(' ') {
                     out.pop();
                 }
                 out.push_str(";\n");
                 push_indent(&mut out, depth);
             }
-            b',' if depth == 0 && paren_depth == 0 => {
+            ',' if depth == 0 && paren_depth == 0 => {
                 while out.ends_with(' ') {
                     out.pop();
                 }
                 out.push_str(",\n");
                 push_indent(&mut out, depth);
             }
-            b':' if depth > 0 && paren_depth == 0 => {
+            ':' if depth > 0 && paren_depth == 0 => {
                 // Keep pseudo-selectors (`::before`, `:hover`) compact if not inside declaration
                 out.push(':');
-                let next_is_colon = bytes.get(i + 1) == Some(&b':');
+                let next_is_colon = char_at(src, i + 1) == Some(':');
                 if !next_is_colon {
                     out.push(' ');
                 }
             }
-            b' ' | b'\t' | b'\r' | b'\n' => {
+            ' ' | '\t' | '\r' | '\n' => {
                 if !out.is_empty()
                     && !out.ends_with(' ')
                     && !out.ends_with('\n')
@@ -283,90 +290,144 @@ fn format_css(src: &str, indent_size: usize) -> String {
                     out.push(' ');
                 }
             }
-            _ => out.push(b as char),
+            _ => out.push(c),
         }
-        i += 1;
+        i += c.len_utf8();
     }
 
-    out.lines()
+    Ok(out
+        .lines()
         .map(str::trim_end)
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
-        .to_owned()
+        .to_owned())
 }
 
-fn minify_css(src: &str) -> String {
-    let bytes = src.as_bytes();
+fn minify_css(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    let mut in_quote: Option<u8> = None;
+    let mut i = 0usize;
+    let mut in_quote: Option<char> = None;
+    let mut steps = 0usize;
 
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(c) = char_at(src, i) {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+
         if let Some(q) = in_quote {
-            out.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 1;
-                out.push(bytes[i] as char);
-            } else if b == q {
+            out.push(c);
+            i += c.len_utf8();
+            if c == '\\' {
+                if let Some(esc) = char_at(src, i) {
+                    out.push(esc);
+                    i += esc.len_utf8();
+                }
+            } else if c == q {
                 in_quote = None;
             }
-            i += 1;
             continue;
         }
-        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+        if c == '/' && src.get(i..).is_some_and(|s| s.starts_with("/*")) {
             i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
+            if let Some(end_rel) = src[i..].find("*/") {
+                i += end_rel + 2;
+            } else {
+                i = src.len();
             }
-            i = (i + 2).min(bytes.len());
             continue;
         }
-        if b == b'"' || b == b'\'' {
-            in_quote = Some(b);
-            out.push(b as char);
+        if c == '"' || c == '\'' {
+            in_quote = Some(c);
+            out.push(c);
             i += 1;
             continue;
         }
-        if b.is_ascii_whitespace() {
-            let prev = out.as_bytes().last().copied().unwrap_or(b' ');
+        if c.is_ascii_whitespace() {
+            let prev = out.chars().last().unwrap_or(' ');
             if !matches!(
                 prev,
-                b' ' | b'{' | b'}' | b':' | b';' | b',' | b'>' | b'+' | b'~' | b'('
+                ' ' | '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | '('
             ) {
                 out.push(' ');
             }
             i += 1;
             continue;
         }
-        if matches!(
-            b,
-            b'{' | b'}' | b':' | b';' | b',' | b'>' | b'+' | b'~' | b')'
-        ) && out.ends_with(' ')
-        {
+        if matches!(c, '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | ')') && out.ends_with(' ') {
             out.pop();
         }
-        if b == b'}' && out.ends_with(';') {
+        if c == '}' && out.ends_with(';') {
             out.pop();
         }
-        out.push(b as char);
-        i += 1;
+        out.push(c);
+        i += c.len_utf8();
     }
-    out.trim().to_owned()
+    Ok(out.trim().to_owned())
 }
 
-fn format_html(src: &str, indent_size: usize) -> String {
+/// Finds the byte offset of the closing `>` for an HTML tag starting at `start` (which points at `<`),
+/// skipping over `>` characters inside single- or double-quoted attribute values.
+/// Returns `None` if the tag is unclosed before EOF.
+fn find_html_tag_end(src: &str, start: usize) -> Option<usize> {
+    let rest = src.get(start..)?;
+    if rest.starts_with("<!--") {
+        let end = rest.get(4..)?.find("-->")?;
+        return Some(start + 4 + end + 2);
+    }
+    let mut in_quote: Option<char> = None;
+    for (rel, ch) in rest.char_indices().skip(1) {
+        if let Some(q) = in_quote {
+            if ch == q {
+                in_quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            in_quote = Some(ch);
+        } else if ch == '>' {
+            return Some(start + rel);
+        }
+    }
+    None
+}
+
+/// ASCII case-insensitive search for `needle` (which must be ASCII lowercase) inside `haystack`,
+/// returning the byte offset in `haystack` without allocating a lowercased copy (and safe with multi-byte UTF-8).
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return None;
+    }
+    for i in 0..=hb.len() - nb.len() {
+        if hb[i..i + nb.len()]
+            .iter()
+            .zip(nb.iter())
+            .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+            && haystack.is_char_boundary(i)
+        {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn format_html(src: &str, indent_size: usize, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(src.len() + 64);
-    let bytes = src.as_bytes();
-    let mut i = 0;
+    let mut i = 0usize;
     let mut depth = 0usize;
     let mut in_raw_tag: Option<String> = None;
+    let mut steps = 0usize;
 
-    while i < bytes.len() {
+    while i < src.len() {
+        steps += 1;
+        if steps.is_multiple_of(2048) {
+            cancel.check()?;
+        }
+
         if let Some(ref raw_tag) = in_raw_tag {
             let close_needle = format!("</{raw_tag}");
-            if let Some(pos) = src[i..].to_ascii_lowercase().find(&close_needle) {
+            if let Some(pos) = find_ascii_case_insensitive(&src[i..], &close_needle) {
                 out.push_str(&src[i..i + pos]);
                 i += pos;
                 in_raw_tag = None;
@@ -376,10 +437,17 @@ fn format_html(src: &str, indent_size: usize) -> String {
             break;
         }
 
-        if bytes[i] == b'<' {
-            let end_rel = src[i..].find('>').unwrap_or(src.len() - i - 1);
-            let tag = &src[i..=i + end_rel];
-            let inner = tag[1..tag.len() - 1].trim();
+        if src[i..].starts_with('<') {
+            let Some(end_abs) = find_html_tag_end(src, i) else {
+                // Unclosed `<...` at EOF: emit remaining text safely without slicing panic.
+                let tail = src[i..].trim();
+                if !tail.is_empty() {
+                    push_html_line(&mut out, depth, indent_size, tail);
+                }
+                break;
+            };
+            let tag = &src[i..=end_abs];
+            let inner = tag.get(1..tag.len().saturating_sub(1)).unwrap_or("").trim();
             if inner.starts_with('/') {
                 depth = depth.saturating_sub(1);
                 push_html_line(&mut out, depth, indent_size, tag);
@@ -394,14 +462,14 @@ fn format_html(src: &str, indent_size: usize) -> String {
                 let self_closing =
                     inner.ends_with('/') || HTML_VOID_ELEMENTS.contains(&tag_name.as_str());
                 push_html_line(&mut out, depth, indent_size, tag);
-                if !self_closing {
+                if !self_closing && !tag_name.is_empty() {
                     if matches!(tag_name.as_str(), "pre" | "script" | "style" | "textarea") {
                         in_raw_tag = Some(tag_name);
                     }
                     depth += 1;
                 }
             }
-            i += end_rel + 1;
+            i = end_abs + 1;
         } else {
             let next_lt = src[i..].find('<').unwrap_or(src.len() - i);
             let text = src[i..i + next_lt].trim();
@@ -412,7 +480,7 @@ fn format_html(src: &str, indent_size: usize) -> String {
         }
     }
 
-    out.trim().to_owned()
+    Ok(out.trim().to_owned())
 }
 
 fn push_html_line(out: &mut String, depth: usize, indent_size: usize, content: &str) {
@@ -426,11 +494,30 @@ fn push_html_line(out: &mut String, depth: usize, indent_size: usize, content: &
     out.push('\n');
 }
 
-fn minify_html(src: &str) -> String {
+fn minify_html(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    let bytes = src.as_bytes();
-    while i < bytes.len() {
+    let mut i = 0usize;
+    let mut in_raw_tag: Option<String> = None;
+    let mut steps = 0usize;
+
+    while i < src.len() {
+        steps += 1;
+        if steps.is_multiple_of(2048) {
+            cancel.check()?;
+        }
+
+        if let Some(ref raw_tag) = in_raw_tag {
+            let close_needle = format!("</{raw_tag}");
+            if let Some(pos) = find_ascii_case_insensitive(&src[i..], &close_needle) {
+                out.push_str(&src[i..i + pos]);
+                i += pos;
+                in_raw_tag = None;
+                continue;
+            }
+            out.push_str(&src[i..]);
+            break;
+        }
+
         if src[i..].starts_with("<!--") {
             if let Some(end) = src[i + 4..].find("-->") {
                 i = i + 4 + end + 3;
@@ -438,9 +525,13 @@ fn minify_html(src: &str) -> String {
             }
             break;
         }
-        if bytes[i] == b'<' {
-            let end_rel = src[i..].find('>').unwrap_or(src.len() - i - 1);
-            let tag = &src[i..=i + end_rel];
+        if src[i..].starts_with('<') {
+            let Some(end_abs) = find_html_tag_end(src, i) else {
+                // Unclosed `<` at EOF: preserve safely without slicing panic.
+                out.push_str(src[i..].trim());
+                break;
+            };
+            let tag = &src[i..=end_abs];
             // Collapse whitespace inside tag attributes while preserving quotes.
             let mut in_q: Option<char> = None;
             let mut prev_ws = false;
@@ -464,7 +555,22 @@ fn minify_html(src: &str) -> String {
                     out.push(c);
                 }
             }
-            i += end_rel + 1;
+            let inner = tag.get(1..tag.len().saturating_sub(1)).unwrap_or("").trim();
+            if !inner.starts_with('/') && !inner.starts_with('!') && !inner.starts_with('?') {
+                let tag_name = inner
+                    .split(|c: char| c.is_whitespace() || c == '/')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let self_closing =
+                    inner.ends_with('/') || HTML_VOID_ELEMENTS.contains(&tag_name.as_str());
+                if !self_closing
+                    && matches!(tag_name.as_str(), "pre" | "script" | "style" | "textarea")
+                {
+                    in_raw_tag = Some(tag_name);
+                }
+            }
+            i = end_abs + 1;
         } else {
             let next_lt = src[i..].find('<').unwrap_or(src.len() - i);
             let chunk = &src[i..i + next_lt];
@@ -476,7 +582,7 @@ fn minify_html(src: &str) -> String {
             i += next_lt;
         }
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +972,7 @@ fn push_js_token(
     *pending_line_break = false;
 }
 
-fn lex_js(src: &str) -> Vec<JsToken> {
+fn lex_js(src: &str, cancel: &CancellationToken) -> ToolResult<Vec<JsToken>> {
     let mut tokens: Vec<JsToken> = Vec::new();
     let mut i = 0usize;
     let mut pending_line_break = false;
@@ -874,8 +980,13 @@ fn lex_js(src: &str) -> Vec<JsToken> {
     let mut paren_stack: Vec<bool> = Vec::new(); // true = control-flow head `if (...)`
     let mut brace_stack: Vec<bool> = Vec::new(); // true = block, false = object literal
     let mut prev = PrevSig::None;
+    let mut steps = 0usize;
 
     while let Some(c) = char_at(src, i) {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         if c.is_whitespace() || c == '\u{FEFF}' {
             if is_line_term(c) {
                 pending_line_break = true;
@@ -1107,7 +1218,7 @@ fn lex_js(src: &str) -> Vec<JsToken> {
         prev = PrevSig::Punct(text.to_owned());
     }
 
-    tokens
+    Ok(tokens)
 }
 
 fn token_text<'a>(src: &'a str, tok: &JsToken) -> &'a str {
@@ -1164,14 +1275,17 @@ fn needs_pretty_space(prev: Option<&JsToken>, tok: &JsToken, src: &str) -> bool 
     true
 }
 
-fn format_js(src: &str, indent_size: usize) -> String {
-    let tokens = lex_js(src);
+fn format_js(src: &str, indent_size: usize, cancel: &CancellationToken) -> ToolResult<String> {
+    let tokens = lex_js(src, cancel)?;
     let mut out = String::with_capacity(src.len() + 64);
     let mut depth = 0usize;
     let mut paren_depth = 0usize;
     let mut prev: Option<&JsToken> = None;
 
     for (idx, tok) in tokens.iter().enumerate() {
+        if idx.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         let text = token_text(src, tok);
         match tok.kind {
             JsKind::Shebang => {
@@ -1290,11 +1404,12 @@ fn format_js(src: &str, indent_size: usize) -> String {
         prev = Some(tok);
     }
 
-    out.lines()
+    Ok(out
+        .lines()
         .map(str::trim_end)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n"))
 }
 
 fn is_continuation_operator(text: &str) -> bool {
@@ -1418,8 +1533,8 @@ fn minify_needs_space(prev: &JsToken, tok: &JsToken, src: &str) -> bool {
     false
 }
 
-fn minify_js(src: &str) -> String {
-    let tokens = lex_js(src);
+fn minify_js(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
+    let tokens = lex_js(src, cancel)?;
     let mut out = String::with_capacity(src.len());
 
     let mut sig: Vec<JsToken> = Vec::with_capacity(tokens.len());
@@ -1451,7 +1566,10 @@ fn minify_js(src: &str) -> String {
     }
 
     let mut prev: Option<&JsToken> = None;
-    for tok in &sig {
+    for (idx, tok) in sig.iter().enumerate() {
+        if idx.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         if let Some(prev_tok) = prev {
             if tok.line_break_before && !can_drop_line_break(prev_tok, tok, src) {
                 out.push('\n');
@@ -1462,5 +1580,5 @@ fn minify_js(src: &str) -> String {
         out.push_str(token_text(src, tok));
         prev = Some(tok);
     }
-    out.trim().to_owned()
+    Ok(out.trim().to_owned())
 }

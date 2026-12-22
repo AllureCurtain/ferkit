@@ -109,6 +109,7 @@ pub enum ToolInput {
     Empty,
     Text(String),
     Rope(Rope),
+    Bytes(Vec<u8>),
     File(PathBuf),
     Pair { left: String, right: String },
     RopePair { left: Rope, right: Rope },
@@ -121,6 +122,10 @@ impl ToolInput {
 
     pub fn from_rope(rope: Rope) -> Self {
         Self::Rope(rope)
+    }
+
+    pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::Bytes(bytes.into())
     }
 
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
@@ -139,7 +144,7 @@ impl ToolInput {
     }
 
     /// Borrows single-pane UTF-8 text without allocating whenever contiguous in memory,
-    /// returning a proper `ToolError` if reading a `ToolInput::File` fails.
+    /// returning a proper `ToolError` if reading a `ToolInput::File` or decoding raw bytes fails.
     pub fn try_borrow_text(&self) -> ToolResult<Cow<'_, str>> {
         match self {
             Self::Empty => Ok(Cow::Borrowed("")),
@@ -148,6 +153,9 @@ impl ToolInput {
                 Some(s) => Ok(Cow::Borrowed(s)),
                 None => Ok(Cow::Owned(r.to_string())),
             },
+            Self::Bytes(b) => std::str::from_utf8(b).map(Cow::Borrowed).map_err(|e| {
+                ToolError::InvalidInput(format!("input bytes are not valid UTF-8: {e}"))
+            }),
             Self::File(path) => {
                 let text = std::fs::read_to_string(path).map_err(|e| {
                     ToolError::InvalidInput(format!(
@@ -171,7 +179,7 @@ impl ToolInput {
         Ok(self.try_borrow_text()?.into_owned())
     }
 
-    /// Materializes single-pane input as raw bytes (supporting binary files without UTF-8 checks).
+    /// Materializes single-pane input as raw bytes (supporting binary files and stdin without UTF-8 checks).
     pub fn try_to_bytes(&self) -> ToolResult<Vec<u8>> {
         match self {
             Self::Empty => Ok(Vec::new()),
@@ -183,6 +191,7 @@ impl ToolInput {
                 }
                 Ok(out)
             }
+            Self::Bytes(b) => Ok(b.clone()),
             Self::File(path) => std::fs::read(path).map_err(|e| {
                 ToolError::InvalidInput(format!("failed to read file `{}`: {e}", path.display()))
             }),
@@ -224,6 +233,7 @@ impl ToolInput {
             Self::Empty => Some(""),
             Self::Text(s) => Some(s.as_str()),
             Self::Rope(r) => r.as_str(),
+            Self::Bytes(b) => std::str::from_utf8(b).ok(),
             Self::File(_) | Self::Pair { .. } | Self::RopePair { .. } => None,
         }
     }
@@ -242,6 +252,7 @@ impl ToolInput {
                 }
                 Ok(())
             }
+            Self::Bytes(b) => f(b.as_slice()),
             Self::File(path) => stream_file_chunks(path, &mut f),
             Self::Pair { left, right } => {
                 f(left.as_bytes())?;
@@ -267,6 +278,12 @@ impl ToolInput {
             Self::Rope(r) => Ok(r.clone()),
             Self::Empty => Ok(Rope::new()),
             Self::Text(s) => Ok(Rope::from_str(s)),
+            Self::Bytes(b) => {
+                let s = std::str::from_utf8(b).map_err(|e| {
+                    ToolError::InvalidInput(format!("input bytes are not valid UTF-8: {e}"))
+                })?;
+                Ok(Rope::from_str(s))
+            }
             Self::File(path) => {
                 let text = std::fs::read_to_string(path).map_err(|e| {
                     ToolError::InvalidInput(format!(
@@ -287,6 +304,9 @@ impl ToolInput {
     }
 
     /// Borrows or extracts `(left, right)` panes for comparison tools, propagating file errors.
+    ///
+    /// Supports both LF (`\n`) and CRLF (`\r\n`) standalone separator lines:
+    /// `---FERKIT_SPLIT---`, `===`, and `---` (checked in that order).
     pub fn try_borrow_pair(&self) -> ToolResult<Option<(Cow<'_, str>, Cow<'_, str>)>> {
         match self {
             Self::Pair { left, right } => Ok(Some((
@@ -306,9 +326,7 @@ impl ToolInput {
             }
             _ => {
                 let raw = self.try_borrow_text()?;
-                if let Some((l, r)) = raw.split_once("\n---FERKIT_SPLIT---\n") {
-                    Ok(Some((Cow::Owned(l.to_owned()), Cow::Owned(r.to_owned()))))
-                } else if let Some((l, r)) = raw.split_once("\n===\n") {
+                if let Some((l, r)) = split_pair_delimiter(&raw) {
                     Ok(Some((Cow::Owned(l.to_owned()), Cow::Owned(r.to_owned()))))
                 } else {
                     Ok(None)
@@ -327,6 +345,23 @@ impl ToolInput {
         self.borrow_pair()
             .map(|(l, r)| (l.into_owned(), r.into_owned()))
     }
+}
+
+fn split_pair_delimiter(raw: &str) -> Option<(&str, &str)> {
+    const DELIMS: &[&str] = &[
+        "\r\n---FERKIT_SPLIT---\r\n",
+        "\n---FERKIT_SPLIT---\n",
+        "\r\n===\r\n",
+        "\n===\n",
+        "\r\n---\r\n",
+        "\n---\n",
+    ];
+    for delim in DELIMS {
+        if let Some(pair) = raw.split_once(delim) {
+            return Some(pair);
+        }
+    }
+    None
 }
 
 fn stream_file_chunks(path: &Path, f: &mut impl FnMut(&[u8]) -> ToolResult<()>) -> ToolResult<()> {
@@ -519,6 +554,13 @@ pub trait Tool: Send + Sync {
     /// such as `text-diff`, `json-diff`, `list-compare`, or `json-schema-validate`.
     fn is_two_pane(&self) -> bool {
         false
+    }
+
+    /// Default English `(left, right, output)` pane labels for two-pane tools.
+    ///
+    /// UI frontends may override these via locale tables keyed by `self.id()`.
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("Left Input", "Right Input", "Output")
     }
 
     /// Optional counterpart tool ID for one-click "Swap & Flip" reversal in desktop UI

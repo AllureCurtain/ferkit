@@ -135,7 +135,7 @@ impl Tool for QrDecodeTool {
 }
 
 fn resolve_qr_grayscale_candidates(input: &ToolInput) -> ToolResult<Vec<image::GrayImage>> {
-    if !matches!(input, ToolInput::File(_)) {
+    if !matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
         if let Ok(text) = input.try_to_text() {
             if let Some(pair) = try_rasterize_unicode_qr(&text) {
                 return Ok(pair);
@@ -146,9 +146,30 @@ fn resolve_qr_grayscale_candidates(input: &ToolInput) -> ToolResult<Vec<image::G
         }
     }
     let img_bytes = load_image_input_bytes(input)?;
-    let dyn_img = image::load_from_memory(&img_bytes)
-        .map_err(|e| ToolError::InvalidInput(format!("failed to decode image: {e}")))?;
+    let dyn_img = decode_image_bounded(&img_bytes, None)?;
     Ok(vec![dyn_img.to_luma8()])
+}
+
+/// Decodes a raster image with bounded memory and pixel dimensions (64 MiB ceiling)
+/// to protect against PNG/JPEG/WebP decompression bombs.
+pub(crate) fn decode_image_bounded(
+    bytes: &[u8],
+    known_format: Option<image::ImageFormat>,
+) -> ToolResult<image::DynamicImage> {
+    let mut reader = match known_format {
+        Some(fmt) => image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt),
+        None => image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|e| ToolError::InvalidInput(format!("unrecognized image format: {e}")))?,
+    };
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    reader.limits(limits);
+    reader
+        .decode()
+        .map_err(|e| ToolError::InvalidInput(format!("failed to decode image: {e}")))
 }
 
 /// Rasterizes Unicode half-block QR art (`█`, `▀`, `▄`, ` `) as emitted by `qr-generate`
@@ -400,9 +421,9 @@ fn fill_rect(img: &mut image::GrayImage, x: i32, y: i32, w: i32, h: i32) -> usiz
     count
 }
 
-/// Resolves image bytes from `ToolInput::File`, an image Data URI, Base64 text, or a file path string.
+/// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, an image Data URI, Base64 text, or a file path string.
 pub(crate) fn load_image_input_bytes(input: &ToolInput) -> ToolResult<Vec<u8>> {
-    if matches!(input, ToolInput::File(_)) {
+    if matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
         return input.try_to_bytes();
     }
     let text = input.try_to_text()?;

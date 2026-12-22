@@ -51,6 +51,10 @@ impl Tool for ListCompareTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("List A (Left)", "List B (Right)", "Set Comparison Result")
+    }
+
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![
             OptionSpec::select_opt(

@@ -45,6 +45,10 @@ impl Tool for JsonSchemaValidateTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("JSON Document", "JSON Schema", "Validation Report")
+    }
+
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![
             OptionSpec::bool_opt(

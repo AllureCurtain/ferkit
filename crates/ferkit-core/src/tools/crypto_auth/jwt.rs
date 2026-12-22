@@ -242,7 +242,7 @@ fn verify_jwt_signature(
 
     let decoding_key = match alg {
         Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512 => {
-            if looks_like_pem {
+            if looks_like_pem && pinned_alg == "auto" {
                 return Err(ToolError::InvalidOption {
                     key: "secret".to_owned(),
                     reason: format!(

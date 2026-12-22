@@ -67,10 +67,11 @@ impl Tool for PemJwkTool {
             ),
             OptionSpec::text_opt(
                 "kid",
-                "Key ID (kid).as_compact()",
+                "Key ID (kid)",
                 "Optional `kid` field for generated JWK (defaults to RFC 7638 thumbprint when empty)",
                 "",
-            ),
+            )
+            .as_compact(),
         ]
     }
 

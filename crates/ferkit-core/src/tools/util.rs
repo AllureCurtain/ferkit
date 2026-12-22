@@ -58,19 +58,13 @@ pub(crate) fn decode_hex_clean(raw: &str) -> ToolResult<Vec<u8>> {
 }
 
 pub(crate) fn extract_pair(input: &ToolInput) -> ToolResult<(String, String)> {
-    match input {
-        ToolInput::Pair { left, right } => Ok((left.clone(), right.clone())),
-        ToolInput::RopePair { left, right } => Ok((left.to_string(), right.to_string())),
-        _ => {
-            let text = input.try_to_text()?;
-            if let Some((a, b)) = text.split_once("\n---\n") {
-                Ok((a.to_owned(), b.to_owned()))
-            } else {
-                Err(ToolError::InvalidInput(
-                    "two-pane input required: pass Pair input or separate left and right documents with `\\n---\\n`"
-                        .to_owned(),
-                ))
-            }
-        }
-    }
+    input
+        .try_borrow_pair()?
+        .map(|(l, r)| (l.into_owned(), r.into_owned()))
+        .ok_or_else(|| {
+            ToolError::InvalidInput(
+                "two-pane input required: pass Pair input or separate left and right documents with `\\n---\\n` or `\\n===\\n`"
+                    .to_owned(),
+            )
+        })
 }

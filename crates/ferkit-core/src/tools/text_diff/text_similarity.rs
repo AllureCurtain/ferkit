@@ -34,6 +34,10 @@ impl Tool for TextSimilarityTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        ("Text A (Left)", "Text B (Right)", "Similarity Metrics")
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["levenshtein", "edit-distance", "similarity"]
     }

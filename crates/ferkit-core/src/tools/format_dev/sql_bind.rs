@@ -33,6 +33,14 @@ impl Tool for SqlBindTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        (
+            "Parameterized SQL",
+            "Parameters (MyBatis / JSON)",
+            "Bound Executable SQL",
+        )
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["mybatis-sql", "sql-params", "bind-sql"]
     }

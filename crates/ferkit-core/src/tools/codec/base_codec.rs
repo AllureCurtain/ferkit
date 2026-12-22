@@ -89,9 +89,10 @@ impl Tool for BaseCodecTool {
             OptionSpec::text_opt(
                 "bech32_hrp",
                 "Bech32 HRP",
-                "Human-readable prefix when encoding Bech32 (e.g. `bc`, `tb`, `npub`).as_compact()",
+                "Human-readable prefix when encoding Bech32 (e.g. `bc`, `tb`, `npub`)",
                 "bc",
-            ),
+            )
+            .as_compact(),
             OptionSpec::select_opt(
                 "decode_output",
                 "Decode Output",

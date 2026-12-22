@@ -625,7 +625,7 @@ impl Tool for GzipDecompressTool {
         let max_mib = options.get_i64("max_output_mib", 64).clamp(1, 256) as usize;
         let max_bytes = max_mib * 1024 * 1024;
 
-        let candidates = if matches!(input, ToolInput::File(_)) {
+        let candidates = if matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
             let file_bytes = input.try_to_bytes()?;
             if file_bytes.is_empty() {
                 return Err(ToolError::InvalidInput(

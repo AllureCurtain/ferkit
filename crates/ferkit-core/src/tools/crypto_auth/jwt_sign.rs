@@ -75,12 +75,8 @@ impl Tool for JwtSignTool {
                 Some(0),
                 Some(315_360_000),
             ),
-            OptionSpec::text_opt(
-                "kid",
-                "Key ID (kid).as_compact()",
-                "Optional JWT header `kid` value",
-                "",
-            ),
+            OptionSpec::text_opt("kid", "Key ID (kid)", "Optional JWT header `kid` value", "")
+                .as_compact(),
         ]
     }
 

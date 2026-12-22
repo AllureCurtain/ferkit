@@ -13,7 +13,7 @@ use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
 use crate::schema::{OptionSpec, ToolOptions};
 use crate::tool::{PreviewKind, Tool, ToolCategory, ToolInput, ToolOutput, ToolSample};
-use crate::tools::generate_media::qr_decode::load_image_input_bytes;
+use crate::tools::generate_media::qr_decode::{decode_image_bounded, load_image_input_bytes};
 
 /// Inspects raster image metadata (format, dimensions, color type, aspect ratio, EXIF tags),
 /// or strips metadata / converts format / resizes into a clean Data URI.
@@ -131,8 +131,7 @@ impl Tool for ImageInspectTool {
         let raw_bytes = load_image_input_bytes(input)?;
         let detected_fmt = image::guess_format(&raw_bytes)
             .map_err(|e| ToolError::InvalidInput(format!("unrecognized image format: {e}")))?;
-        let img = image::load_from_memory_with_format(&raw_bytes, detected_fmt)
-            .map_err(|e| ToolError::InvalidInput(format!("image decode failed: {e}")))?;
+        let img = decode_image_bounded(&raw_bytes, Some(detected_fmt))?;
 
         let (w, h) = (img.width(), img.height());
         let color_type = format!("{:?}", img.color());
@@ -140,8 +139,9 @@ impl Tool for ImageInspectTool {
         let gcd = gcd_u32(w, h).max(1);
         let aspect = format!("{}:{}", w / gcd, h / gcd);
 
+        let parsed_exif = parse_exif(&raw_bytes);
+
         if mode == "inspect" {
-            let parsed_exif = parse_exif(&raw_bytes);
             let has_exif = parsed_exif
                 .as_ref()
                 .is_some_and(|exif| exif.fields().next().is_some());
@@ -187,16 +187,26 @@ impl Tool for ImageInspectTool {
         };
 
         cancel.check()?;
+        // Bake EXIF Orientation into pixels before re-encoding strips the EXIF tag,
+        // so portrait smartphone photos stay upright after metadata removal.
+        let orientation = parsed_exif
+            .as_ref()
+            .and_then(|ex| find_exif_field(ex, Tag::Orientation))
+            .and_then(|f| f.value.get_uint(0))
+            .unwrap_or(1);
+        let oriented = apply_exif_orientation(img, orientation);
+        let (ow, oh) = (oriented.width(), oriented.height());
+
         let processed = if max_w > 0 || max_h > 0 {
             let bound_w = if max_w > 0 { max_w } else { u32::MAX };
             let bound_h = if max_h > 0 { max_h } else { u32::MAX };
-            if w > bound_w || h > bound_h {
-                img.resize(bound_w, bound_h, FilterType::Lanczos3)
+            if ow > bound_w || oh > bound_h {
+                oriented.resize(bound_w, bound_h, FilterType::Lanczos3)
             } else {
-                img
+                oriented
             }
         } else {
-            img
+            oriented
         };
 
         // Re-encoding fresh pixel buffers drops all EXIF / XMP / IPTC / PNG text chunks.
@@ -227,10 +237,25 @@ impl Tool for ImageInspectTool {
             "output_bytes": out_bytes.len(),
             "bytes_saved": savings_bytes,
             "exif_stripped": true,
+            "orientation_applied": orientation,
             "data_uri": data_uri,
         });
 
         Ok(ToolOutput::with_structured(data_uri, structured).with_binary(out_bytes, mime))
+    }
+}
+
+/// Applies the EXIF Orientation tag (TIFF 1..=8) directly to pixel data.
+fn apply_exif_orientation(img: image::DynamicImage, orientation: u32) -> image::DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.rotate90().fliph(),
+        6 => img.rotate90(),
+        7 => img.rotate270().fliph(),
+        8 => img.rotate270(),
+        _ => img,
     }
 }
 

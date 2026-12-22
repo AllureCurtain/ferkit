@@ -33,6 +33,14 @@ impl Tool for JsonPatchApplyTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        (
+            "Target JSON Document",
+            "RFC 6902 / Merge Patch",
+            "Patched JSON Result",
+        )
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["jpatch", "patch-json", "merge-patch"]
     }

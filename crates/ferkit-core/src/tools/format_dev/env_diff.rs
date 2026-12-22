@@ -34,6 +34,14 @@ impl Tool for EnvDiffTool {
         true
     }
 
+    fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
+        (
+            "Base .env (Left)",
+            "Target .env (Right)",
+            ".env Diff Report",
+        )
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["dotenv-diff", "compare-env"]
     }

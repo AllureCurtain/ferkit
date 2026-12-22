@@ -99,8 +99,9 @@ impl Tool for ListConvertTool {
                 "suffix",
                 "Custom Suffix",
                 "Trailing wrapper for `custom` preset",
-                ").as_compact()",
-            ),
+                ")",
+            )
+            .as_compact(),
         ]
     }
 

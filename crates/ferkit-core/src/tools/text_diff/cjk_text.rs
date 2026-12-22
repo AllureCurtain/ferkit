@@ -192,22 +192,18 @@ fn to_fullwidth(input: &str) -> String {
     out
 }
 
-/// Converts a numeric string (e.g. `123456.78`) to standard Chinese RMB financial uppercase.
+/// Converts a numeric string (e.g. `123456.78`) to standard Chinese RMB financial uppercase
+/// using exact decimal integer arithmetic (no IEEE-754 floating-point precision loss).
 fn number_to_rmb(raw: &str) -> ToolResult<String> {
     let clean = raw.trim().replace([',', '¥', '￥', ' '], "");
     let (negative, body) = match clean.strip_prefix('-') {
         Some(rest) => (true, rest),
-        None => (false, clean.as_str()),
+        None => match clean.strip_prefix('+') {
+            Some(rest) => (false, rest),
+            None => (false, clean.as_str()),
+        },
     };
-    let val: f64 = body
-        .parse()
-        .map_err(|_| ToolError::InvalidInput(format!("invalid numeric amount `{raw}`")))?;
-    if !val.is_finite() || val < 0.0 || val >= 1e16 {
-        return Err(ToolError::InvalidInput(
-            "amount must be a finite number below 10^16".into(),
-        ));
-    }
-    let cents_total = (val * 100.0).round() as u64;
+    let cents_total = parse_decimal_cents(body, raw)?;
     if cents_total == 0 {
         return Ok("零元整".to_owned());
     }
@@ -282,6 +278,72 @@ fn number_to_rmb(raw: &str) -> ToolResult<String> {
         }
     }
     Ok(out)
+}
+
+/// Parses a non-negative decimal string into exact cents (`u128`), rounding half-up at the 3rd
+/// fractional digit and enforcing `< 10^16` yuan so `BIG_UNITS` (`元/万/亿/兆`) stays in bounds.
+fn parse_decimal_cents(body: &str, raw: &str) -> ToolResult<u128> {
+    if body.is_empty() {
+        return Err(ToolError::InvalidInput(format!(
+            "invalid numeric amount `{raw}`"
+        )));
+    }
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((i, f)) => {
+            if f.contains('.') {
+                return Err(ToolError::InvalidInput(format!(
+                    "invalid numeric amount `{raw}`"
+                )));
+            }
+            (i, f)
+        }
+        None => (body, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return Err(ToolError::InvalidInput(format!(
+            "invalid numeric amount `{raw}`"
+        )));
+    }
+    if !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(ToolError::InvalidInput(format!(
+            "invalid numeric amount `{raw}`"
+        )));
+    }
+
+    let trimmed_int = int_part.trim_start_matches('0');
+    if trimmed_int.len() > 16 {
+        return Err(ToolError::InvalidInput(
+            "amount must be a finite number below 10^16".into(),
+        ));
+    }
+    let yuan: u128 = if trimmed_int.is_empty() {
+        0
+    } else {
+        trimmed_int
+            .parse()
+            .map_err(|_| ToolError::InvalidInput(format!("invalid numeric amount `{raw}`")))?
+    };
+
+    let frac_bytes = frac_part.as_bytes();
+    let d1 = frac_bytes.first().map_or(0u128, |&b| u128::from(b - b'0'));
+    let d2 = frac_bytes.get(1).map_or(0u128, |&b| u128::from(b - b'0'));
+    let round_up = frac_bytes.get(2).is_some_and(|&b| b >= b'5');
+
+    let cents = yuan
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(d1 * 10 + d2 + u128::from(round_up)))
+        .ok_or_else(|| {
+            ToolError::InvalidInput("amount must be a finite number below 10^16".into())
+        })?;
+
+    if cents >= 10_000_000_000_000_000u128 * 100 {
+        return Err(ToolError::InvalidInput(
+            "amount must be a finite number below 10^16".into(),
+        ));
+    }
+    Ok(cents)
 }
 
 /// Curated 1-to-1 Simplified <-> Traditional Chinese character pairs covering software
