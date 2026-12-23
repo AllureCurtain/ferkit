@@ -1,4 +1,4 @@
-//! Visual CyberChef-style Recipe Pipeline state, arbitrary 112-tool picker, per-step options,
+//! Visual CyberChef-style Recipe Pipeline state, full tool picker, per-step options,
 //! intermediate output inspection, and `ferkit pipe` CLI command generation.
 
 use ferkit_core::{OptionValue, Pipeline, PipelineStep, ToolError, ToolOptions, ToolRegistry};
@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use crate::config::SavedPipelineRecipe;
 use crate::i18n::{tool_matches_localized_query, Locale};
-use crate::workspace::FerKitWorkspace;
+use crate::workspace::{replace_editor_text, FerKitWorkspace};
 
 /// Searchable dropdown item representing any registered tool that can be appended to a recipe.
 #[derive(Clone, Debug)]
@@ -259,9 +259,7 @@ impl FerKitWorkspace {
                 .unwrap_or_else(|| self.pipeline_final_output.clone()),
             None => self.pipeline_final_output.clone(),
         };
-        self.output_editor.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-        });
+        replace_editor_text(&self.output_editor, text, window, cx);
     }
 
     pub fn pipeline_add_step(

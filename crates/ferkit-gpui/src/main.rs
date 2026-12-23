@@ -6,6 +6,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 mod app;
 mod config;
+#[cfg(feature = "frame-bench")]
+mod frame_bench;
 mod i18n;
 mod theme;
 mod views;

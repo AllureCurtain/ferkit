@@ -15,8 +15,13 @@ workspace = true
 name = "ferkit-gui"
 path = "src/main.rs"
 
+[features]
+frame-bench = ["gpui-kit/profiler"]
+
 [dependencies]
+base64.workspace = true
 ferkit-core.workspace = true
+csv.workspace = true
 gpui-kit.workspace = true
 arboard.workspace = true
 global-hotkey.workspace = true

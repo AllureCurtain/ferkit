@@ -45,6 +45,9 @@ pub fn category_icon(category: ToolCategory) -> IconName {
         ToolCategory::FormatDev => IconName::Palette,
         ToolCategory::TimeSchedule => IconName::Calendar,
         ToolCategory::Generator => IconName::Star,
+        ToolCategory::TableData => IconName::FileText,
+        ToolCategory::ImageDesign => IconName::Palette,
+        ToolCategory::FileDocs => IconName::File,
     }
 }
 

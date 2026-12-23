@@ -11,10 +11,24 @@ use gpui_kit::*;
 
 use crate::theme::{AUTO_RUN_DEBOUNCE_MS, PIPELINE_TARGET_ID};
 use crate::views::editor_pane::DiffStats;
-use crate::views::preview::parse_visual_preview;
+use crate::views::preview::output_preview;
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
-use crate::workspace::FerKitWorkspace;
+use crate::workspace::{replace_editor_text, FerKitWorkspace};
+
+#[derive(Clone)]
+pub(crate) struct ChangeRange {
+    report: Range<usize>,
+    sources: Option<[Range<usize>; 2]>,
+}
+
+fn source_ranges(change: &serde_json::Value) -> Option<[Range<usize>; 2]> {
+    let range = |side: &str| {
+        let value = &change[side];
+        Some(value["start"].as_u64()? as usize..value["end"].as_u64()? as usize)
+    };
+    Some([range("left")?, range("right")?])
+}
 
 impl FerKitWorkspace {
     pub fn cancel_execution(&mut self, cx: &mut Context<Self>) {
@@ -33,6 +47,10 @@ impl FerKitWorkspace {
         self.copied_feedback = false;
         self.saved_feedback = false;
         self.visual_preview = None;
+        self.json_tree = None;
+        self.data_grid = None;
+        self.change_ranges.clear();
+        self.encoded_output = None;
         self.pipeline_traces.clear();
         self.pipeline_final_output.clear();
         if self.last_diff_stats.take().is_some() {
@@ -41,8 +59,7 @@ impl FerKitWorkspace {
         }
         self.clear_regex_highlights(cx);
         if self.output_editor.read(cx).text().len() > 0 {
-            self.output_editor
-                .update(cx, |editor, cx| editor.set_value("", window, cx));
+            replace_editor_text(&self.output_editor, "", window, cx);
         }
     }
 
@@ -130,6 +147,7 @@ impl FerKitWorkspace {
                             workspace.last_error = None;
                             workspace.visual_preview = None;
                             workspace.pipeline_traces = report.steps;
+                            workspace.encoded_output = export_bytes(report.final_output.binary);
                             workspace.pipeline_final_output = report.final_output.text;
                             if let Some(sel) = workspace.pipeline_selected_step {
                                 if sel >= workspace.pipeline_traces.len() {
@@ -196,8 +214,24 @@ impl FerKitWorkspace {
             let result = bg
                 .spawn(async move {
                     let started = Instant::now();
-                    let res = super::io::resolve_pair(input, files, &token)
-                        .and_then(|input| tool.execute(&input, &options, &token));
+                    let mut tree = None;
+                    let mut res =
+                        super::io::resolve_pair(input, files, tool.accepts_binary_pair(), &token)
+                            .and_then(|input| {
+                                let output = tool.execute(&input, &options, &token)?;
+                                if tool_id == "json-tree"
+                                    && options.get_str("action", "children") == "children"
+                                    && options.get_str("pointer", "").is_empty()
+                                {
+                                    tree = super::json_tree::JsonTree::parse(
+                                        &input.try_borrow_text()?,
+                                        &options,
+                                        &token,
+                                    )
+                                    .map(std::sync::Arc::new);
+                                }
+                                Ok(output)
+                            });
                     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                     // Parse diff files and visual previews on the background worker thread to avoid blocking UI frames.
                     let parsed_diff_files = if tool_id == "text-diff" {
@@ -207,80 +241,191 @@ impl FerKitWorkspace {
                     } else {
                         None
                     };
-                    let parsed_visual_preview = res.as_ref().ok().and_then(|out| {
-                        parse_visual_preview(preview_kind, &out.text, &svg_renderer)
-                    });
-                    (res, elapsed_ms, parsed_diff_files, parsed_visual_preview)
+                    let parsed_visual_preview = res
+                        .as_mut()
+                        .ok()
+                        .and_then(|out| output_preview(out, preview_kind, &svg_renderer));
+                    let grid = res
+                        .as_ref()
+                        .ok()
+                        .and_then(|out| super::data_grid::DataGrid::parse(out, &token));
+                    let mut ranges = Vec::new();
+                    if matches!(
+                        tool_id,
+                        "file-compare" | "code-diff" | "openapi-diff" | "yaml-diff"
+                    ) {
+                        if let Ok(out) = &res {
+                            let mut offset = 0;
+                            for line in out.text.split_inclusive('\n') {
+                                if line.starts_with('@') {
+                                    let sources = out
+                                        .structured
+                                        .as_ref()
+                                        .and_then(|data| data["changes"].get(ranges.len()))
+                                        .and_then(source_ranges);
+                                    ranges.push(ChangeRange {
+                                        report: offset..offset + line.trim_end().len(),
+                                        sources,
+                                    });
+                                }
+                                offset += line.len();
+                            }
+                        }
+                    }
+                    (
+                        res,
+                        elapsed_ms,
+                        parsed_diff_files,
+                        parsed_visual_preview,
+                        ranges,
+                        tree,
+                        grid,
+                    )
                 })
                 .await;
 
-            let _ = this.update_in(cx, |workspace, window, cx| {
-                if workspace.exec_generation != generation {
-                    return;
-                }
-                workspace.is_running = false;
-                let (res, elapsed_ms, parsed_diff_files, parsed_visual_preview) = result;
+            let _ =
+                this.update_in(cx, |workspace, window, cx| {
+                    if workspace.exec_generation != generation {
+                        return;
+                    }
+                    workspace.is_running = false;
+                    let (
+                        res,
+                        elapsed_ms,
+                        parsed_diff_files,
+                        parsed_visual_preview,
+                        ranges,
+                        tree,
+                        grid,
+                    ) = result;
+                    workspace.json_tree = tree;
+                    workspace.data_grid = grid;
+                    workspace.change_ranges = ranges;
 
-                match res {
-                    Ok(output) => {
-                        workspace.last_duration_ms = Some(elapsed_ms);
-                        workspace.last_error = None;
-                        workspace.visual_preview = parsed_visual_preview;
+                    match res {
+                        Ok(output) => {
+                            workspace.last_duration_ms = Some(elapsed_ms);
+                            workspace.last_error = None;
+                            workspace.encoded_output = export_bytes(output.binary);
+                            workspace.visual_preview = parsed_visual_preview;
 
-                        if tool_id == "text-diff" {
-                            workspace.last_diff_stats =
-                                output.structured.as_ref().map(|v| DiffStats {
-                                    additions: v
-                                        .get("additions")
-                                        .and_then(|x| x.as_u64())
-                                        .unwrap_or(0)
-                                        as usize,
-                                    removals: v
-                                        .get("removals")
-                                        .and_then(|x| x.as_u64())
-                                        .unwrap_or(0)
-                                        as usize,
-                                    hunks: v.get("hunks").and_then(|x| x.as_u64()).unwrap_or(0)
-                                        as usize,
+                            if tool_id == "text-diff" {
+                                workspace.last_diff_stats =
+                                    output.structured.as_ref().map(|v| DiffStats {
+                                        additions: v
+                                            .get("additions")
+                                            .and_then(|x| x.as_u64())
+                                            .unwrap_or(0)
+                                            as usize,
+                                        removals: v
+                                            .get("removals")
+                                            .and_then(|x| x.as_u64())
+                                            .unwrap_or(0)
+                                            as usize,
+                                        hunks: v.get("hunks").and_then(|x| x.as_u64()).unwrap_or(0)
+                                            as usize,
+                                    });
+                                let files = parsed_diff_files.unwrap_or_default();
+                                workspace.diff_state.update(cx, |ds, cx| {
+                                    ds.set_files(files, cx);
                                 });
-                            let files = parsed_diff_files.unwrap_or_default();
-                            workspace.diff_state.update(cx, |ds, cx| {
-                                ds.set_files(files, cx);
-                            });
-                        } else {
+                            } else {
+                                workspace.last_diff_stats = None;
+                            }
+
+                            if matches!(tool_id, "regex-test" | "unicode-inspect") {
+                                let ranges = extract_regex_ranges(output.structured.as_ref());
+                                workspace.apply_regex_highlights(ranges, cx);
+                            } else {
+                                workspace.clear_regex_highlights(cx);
+                            }
+
+                            replace_editor_text(&workspace.output_editor, output.text, window, cx);
+                        }
+                        Err(err) if err.is_cancelled() => {}
+                        Err(err) => {
+                            workspace.last_duration_ms = None;
+                            workspace.last_error = Some(err.to_string());
                             workspace.last_diff_stats = None;
-                        }
-
-                        if tool_id == "regex-test" {
-                            let ranges = extract_regex_ranges(output.structured.as_ref());
-                            workspace.apply_regex_highlights(ranges, cx);
-                        } else {
-                            workspace.clear_regex_highlights(cx);
-                        }
-
-                        workspace.output_editor.update(cx, |state, cx| {
-                            state.set_value(output.text, window, cx);
-                        });
-                    }
-                    Err(err) if err.is_cancelled() => {}
-                    Err(err) => {
-                        workspace.last_duration_ms = None;
-                        workspace.last_error = Some(err.to_string());
-                        workspace.last_diff_stats = None;
-                        workspace.visual_preview = None;
-                        if tool_id == "text-diff" {
-                            workspace.diff_state.update(cx, |ds, cx| {
-                                ds.set_files(Vec::new(), cx);
-                            });
-                        }
-                        if tool_id == "regex-test" {
-                            workspace.clear_regex_highlights(cx);
+                            workspace.visual_preview = None;
+                            if tool_id == "text-diff" {
+                                workspace.diff_state.update(cx, |ds, cx| {
+                                    ds.set_files(Vec::new(), cx);
+                                });
+                            }
+                            if matches!(tool_id, "regex-test" | "unicode-inspect") {
+                                workspace.clear_regex_highlights(cx);
+                            }
                         }
                     }
-                }
-                cx.notify();
-            });
+                    cx.notify();
+                });
         }));
+    }
+
+    pub(crate) fn navigate_match(
+        &self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = |ranges: &[Range<usize>], selected: Range<usize>| {
+            if ranges.is_empty() {
+                return None;
+            }
+            if forward {
+                Some(
+                    ranges
+                        .iter()
+                        .position(|r| r.start >= selected.end)
+                        .unwrap_or(0),
+                )
+            } else {
+                Some(
+                    ranges
+                        .iter()
+                        .rposition(|r| r.end <= selected.start)
+                        .unwrap_or(ranges.len() - 1),
+                )
+            }
+        };
+        if self.change_ranges.is_empty() {
+            let matches = self.regex_decorations.get_ranges(cx);
+            self.primary_input.update(cx, |editor, cx| {
+                if let Some(index) = target(&matches, editor.selected_range()) {
+                    editor.set_selected_range(matches[index].clone(), cx);
+                    editor.focus(window, cx);
+                }
+            });
+            return;
+        }
+        let selected = self.output_editor.read(cx).selected_range();
+        let reports: Vec<_> = self
+            .change_ranges
+            .iter()
+            .map(|change| change.report.clone())
+            .collect();
+        let Some(index) = target(&reports, selected) else {
+            return;
+        };
+        let change = &self.change_ranges[index];
+        if let Some(sources) = &change.sources {
+            for (input, range) in [&self.primary_input, &self.secondary_input]
+                .into_iter()
+                .zip(sources)
+            {
+                input.update(cx, |editor, cx| {
+                    if range.end <= editor.text().len() {
+                        editor.set_selected_range(range.clone(), cx);
+                    }
+                });
+            }
+        }
+        self.output_editor.update(cx, |editor, cx| {
+            editor.set_selected_range(change.report.clone(), cx);
+            editor.focus(window, cx);
+        });
     }
 
     pub(crate) fn apply_regex_highlights(
@@ -303,6 +448,12 @@ impl FerKitWorkspace {
             self.regex_decorations.clear(cx);
         }
     }
+}
+
+fn export_bytes(binary: Option<ferkit_core::BinaryOutput>) -> Option<std::sync::Arc<Vec<u8>>> {
+    binary
+        .filter(|b| b.mime != "image/svg+xml")
+        .map(|b| std::sync::Arc::new(b.bytes))
 }
 
 fn extract_regex_ranges(structured: Option<&serde_json::Value>) -> Vec<Range<usize>> {

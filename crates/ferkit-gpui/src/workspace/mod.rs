@@ -1,16 +1,18 @@
 //! Main GPUI + GPUI Kit workspace shell wired to `ferkit-core`.
 //!
 //! Modular layout:
-//! - [`samples`]: curated default inputs for all 112 tools + pipeline composer
+//! - [`samples`]: curated default inputs for all tools + pipeline composer
 //! - [`options`]: per-tab option values, dynamic `Input` / `NumberInput` / `Select` builders, syntax routing
 //! - [`tabs`]: multi-tab session isolation, favorites, theme & config persistence
 //! - [`execution`]: debounced background execution, cancellation, diff parsing, regex highlights
-//! - [`pipeline`]: CyberChef-style visual recipe composer with arbitrary 112-tool picker & CLI export
+//! - [`pipeline`]: CyberChef-style visual recipe composer with full tool picker & CLI export
 //! - [`io`]: file open/save, drag-and-drop binary/text loading, Swap & Flip, clipboard & global hotkeys
 
 mod actions;
+mod data_grid;
 mod execution;
 pub(crate) mod io;
+mod json_tree;
 pub(crate) mod options;
 pub(crate) mod pipeline;
 mod preferences;
@@ -27,7 +29,9 @@ use std::sync::Arc;
 use ferkit_core::{CancellationToken, DetectionMatch, StepTrace, Tool, ToolOptions, ToolRegistry};
 
 use gpui_kit::component::diff::{DiffMode, DiffState};
-use gpui_kit::component::input::{EditorState, InputEvent, InputState, RangeDecorationCollection};
+use gpui_kit::component::input::{
+    EditorState, InputContent, InputEvent, InputState, RangeDecorationCollection,
+};
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 
@@ -39,13 +43,31 @@ use crate::i18n::Locale;
 use crate::theme::{resolve_syntax_languages, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
 use crate::views::editor_pane::DiffStats;
 use crate::views::preview::VisualPreview;
+use crate::views::sidebar::Sidebar;
 
 use self::io::{register_event_driven_hotkey, AttachedBinaryFile, HotkeyStatus};
 use self::options::{default_options_map, OptionSelectChoice};
 use self::pipeline::{build_pipeline_tool_choices, PipelineToolOption};
 use self::tabs::{TabEditors, TabSession};
 
+/// GPUI Kit updates the current syntax tree on set_value, then discards it.
+/// Drop it first for whole-document replacements to avoid reparsing the old buffer.
+pub(crate) fn replace_editor_text(
+    editor: &Entity<EditorState>,
+    text: impl Into<InputContent>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    editor.update(cx, |state, cx| {
+        if state.text().len() > 0 {
+            state.set_highlighter(state.language_name(), cx);
+        }
+        state.set_value(text, window, cx);
+    });
+}
+
 pub struct FerKitWorkspace {
+    sidebar: Entity<Sidebar>,
     pub(crate) registry: ToolRegistry,
     pub(crate) options: WorkspaceOptions,
     pub(crate) active_tool_id: &'static str,
@@ -90,7 +112,7 @@ pub struct FerKitWorkspace {
     pub(crate) active_tab_id: u64,
     pub(crate) next_tab_id: u64,
 
-    // Visual Recipe Pipeline state (steps, arbitrary 112-tool picker, saved recipes, per-step args, intermediate preview)
+    // Visual Recipe Pipeline state (steps, full tool picker, saved recipes, per-step args, intermediate preview)
     pub(crate) pipeline_steps: Vec<String>,
     pub(crate) pipeline_step_args: Vec<String>,
     pub(crate) saved_recipes: Vec<SavedPipelineRecipe>,
@@ -100,6 +122,10 @@ pub struct FerKitWorkspace {
     pub(crate) pipeline_tool_picker: Entity<SelectState<SearchableVec<PipelineToolOption>>>,
     _pipeline_picker_sub: Subscription,
     pub(crate) pipeline_traces: Vec<StepTrace>,
+    json_tree: Option<Arc<json_tree::JsonTree>>,
+    data_grid: Option<Arc<data_grid::DataGrid>>,
+    pub(crate) change_ranges: Vec<execution::ChangeRange>,
+    pub(crate) encoded_output: Option<std::sync::Arc<Vec<u8>>>,
     pub(crate) pipeline_final_output: String,
     pub(crate) pipeline_selected_step: Option<usize>,
     pub(crate) pipeline_cli_copied: bool,
@@ -408,7 +434,9 @@ impl FerKitWorkspace {
             this.record_window_bounds(window);
         });
 
+        let workspace_handle = cx.entity();
         let mut workspace = Self {
+            sidebar: cx.new(|cx| Sidebar::new(workspace_handle, cx)),
             registry,
             options,
             active_tool_id,
@@ -466,6 +494,10 @@ impl FerKitWorkspace {
             pipeline_tool_picker,
             _pipeline_picker_sub: pipeline_picker_sub,
             pipeline_traces: Vec::new(),
+            json_tree: None,
+            data_grid: None,
+            change_ranges: vec![],
+            encoded_output: None,
             pipeline_final_output: String::new(),
             pipeline_selected_step: None,
             pipeline_cli_copied: false,

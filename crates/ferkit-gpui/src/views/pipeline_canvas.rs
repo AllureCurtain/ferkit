@@ -1,6 +1,6 @@
 //! Visual CyberChef-style Recipe Pipeline Composer (`PipelineCanvas`).
 //!
-//! Lets users search & add any of the 112 registered tools, configure per-step `key=value` options,
+//! Lets users search & add any of the registered tools, configure per-step `key=value` options,
 //! click any step `#N` to inspect its intermediate output, and copy the equivalent `ferkit pipe` CLI command.
 
 use ferkit_core::{StepTrace, ToolRegistry};

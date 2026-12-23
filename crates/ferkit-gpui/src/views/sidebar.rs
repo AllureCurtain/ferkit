@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use ferkit_core::{DetectionMatch, Tool, ToolRegistry};
+use ferkit_core::{DetectionMatch, Tool};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -14,15 +14,83 @@ use crate::i18n::Locale;
 use crate::theme::{category_icon, PIPELINE_TARGET_ID};
 use crate::workspace::FerKitWorkspace;
 
-pub fn render_sidebar(
-    registry: &ToolRegistry,
-    active_target_id: &'static str,
-    favorites: &[&'static str],
-    recent_tools: &[&'static str],
-    clipboard_match: Option<&DetectionMatch>,
+// Keep the entire tool list out of the editor's per-frame layout and paint work.
+pub(crate) struct Sidebar {
+    workspace: WeakEntity<FerKitWorkspace>,
+    rendered: Option<SidebarState>,
+}
+
+struct SidebarState {
+    active: &'static str,
+    favorites: Vec<&'static str>,
+    recent: Vec<&'static str>,
+    detection: Option<(&'static str, f32)>,
     locale: Locale,
-    cx: &mut Context<FerKitWorkspace>,
-) -> impl IntoElement {
+    dark: bool,
+}
+
+impl SidebarState {
+    fn matches(&self, ws: &FerKitWorkspace) -> bool {
+        self.active == ws.active_tool_id
+            && self.favorites == ws.favorite_tools
+            && self.recent == ws.recent_tools
+            && self.detection
+                == ws
+                    .clipboard_match
+                    .as_ref()
+                    .map(|m| (m.tool_id, m.confidence))
+            && self.locale == ws.locale
+            && self.dark == ws.dark_mode
+    }
+}
+
+impl Sidebar {
+    pub(crate) fn new(workspace: Entity<FerKitWorkspace>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&workspace, |sidebar, ws, cx| {
+            if sidebar
+                .rendered
+                .as_ref()
+                .is_none_or(|s| !s.matches(ws.read(cx)))
+            {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            workspace: workspace.downgrade(),
+            rendered: None,
+        }
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.workspace
+            .update(cx, |ws, cx| {
+                self.rendered = Some(SidebarState {
+                    active: ws.active_tool_id,
+                    favorites: ws.favorite_tools.clone(),
+                    recent: ws.recent_tools.clone(),
+                    detection: ws
+                        .clipboard_match
+                        .as_ref()
+                        .map(|m| (m.tool_id, m.confidence)),
+                    locale: ws.locale,
+                    dark: ws.dark_mode,
+                });
+                render_sidebar(ws, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| Empty.into_any_element())
+    }
+}
+
+fn render_sidebar(ws: &FerKitWorkspace, cx: &mut Context<FerKitWorkspace>) -> impl IntoElement {
+    let registry = &ws.registry;
+    let active_target_id = ws.active_tool_id;
+    let favorites = &ws.favorite_tools;
+    let recent_tools = &ws.recent_tools;
+    let clipboard_match = ws.clipboard_match.as_ref();
+    let locale = ws.locale;
     let theme = cx.theme().clone();
     let total_tools = registry.list().len();
     let grouped = registry.by_category();
@@ -292,6 +360,7 @@ fn render_tool_item(
                 .id(SharedString::from(format!(
                     "sidebar-{id_prefix}-tool-{tool_id}"
                 )))
+                .debug_selector(|| format!("sidebar-{id_prefix}-tool-{tool_id}"))
                 .flex_1()
                 .min_w_0()
                 .py_0p5()

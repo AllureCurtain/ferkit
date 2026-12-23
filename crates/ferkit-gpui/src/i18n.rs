@@ -2,7 +2,7 @@
 //!
 //! Supports English (`en`), Simplified Chinese (`zh-CN`), Traditional Chinese (`zh-TW`),
 //! Japanese (`ja`), and Korean (`ko`) with instant live switching and localized search across
-//! all 112 built-in tools and toolbar parameters.
+//! all built-in tools and toolbar parameters.
 
 use ferkit_core::ToolCategory;
 
@@ -141,6 +141,9 @@ impl Locale {
             (Self::En, ToolCategory::TextDiff) => "Text & Diff",
             (Self::En, ToolCategory::FormatDev) => "Format & Dev",
             (Self::En, ToolCategory::TimeSchedule) => "Time & Schedule",
+            (Self::En, ToolCategory::TableData) => "Tables & Analysis",
+            (Self::En, ToolCategory::FileDocs) => "Files & Documents",
+            (Self::En, ToolCategory::ImageDesign) => "Images & Design",
             (Self::En, ToolCategory::Generator) => "Generators & Media",
 
             (Self::ZhCn, ToolCategory::JsonData) => "JSON 与数据",
@@ -150,6 +153,9 @@ impl Locale {
             (Self::ZhCn, ToolCategory::TextDiff) => "文本与对比",
             (Self::ZhCn, ToolCategory::FormatDev) => "格式化与开发",
             (Self::ZhCn, ToolCategory::TimeSchedule) => "时间与调度",
+            (Self::ZhCn, ToolCategory::TableData) => "表格与数据分析",
+            (Self::ZhCn, ToolCategory::FileDocs) => "文件与文档",
+            (Self::ZhCn, ToolCategory::ImageDesign) => "图片与设计",
             (Self::ZhCn, ToolCategory::Generator) => "生成与媒体",
 
             (Self::ZhTw, ToolCategory::JsonData) => "JSON 與資料",
@@ -159,6 +165,9 @@ impl Locale {
             (Self::ZhTw, ToolCategory::TextDiff) => "文字與比對",
             (Self::ZhTw, ToolCategory::FormatDev) => "格式化與開發",
             (Self::ZhTw, ToolCategory::TimeSchedule) => "時間與排程",
+            (Self::ZhTw, ToolCategory::TableData) => "表格與資料分析",
+            (Self::ZhTw, ToolCategory::FileDocs) => "檔案與文件",
+            (Self::ZhTw, ToolCategory::ImageDesign) => "圖片與設計",
             (Self::ZhTw, ToolCategory::Generator) => "產生與媒體",
 
             (Self::Ja, ToolCategory::JsonData) => "JSON・データ",
@@ -168,6 +177,9 @@ impl Locale {
             (Self::Ja, ToolCategory::TextDiff) => "テキスト・差分",
             (Self::Ja, ToolCategory::FormatDev) => "整形・開発",
             (Self::Ja, ToolCategory::TimeSchedule) => "日時・スケジュール",
+            (Self::Ja, ToolCategory::TableData) => "表とデータ分析",
+            (Self::Ja, ToolCategory::FileDocs) => "ファイルと文書",
+            (Self::Ja, ToolCategory::ImageDesign) => "画像とデザイン",
             (Self::Ja, ToolCategory::Generator) => "生成・メディア",
 
             (Self::Ko, ToolCategory::JsonData) => "JSON 및 데이터",
@@ -177,6 +189,9 @@ impl Locale {
             (Self::Ko, ToolCategory::TextDiff) => "텍스트 및 비교",
             (Self::Ko, ToolCategory::FormatDev) => "포맷 및 개발",
             (Self::Ko, ToolCategory::TimeSchedule) => "시간 및 스케줄",
+            (Self::Ko, ToolCategory::TableData) => "표 및 데이터 분석",
+            (Self::Ko, ToolCategory::FileDocs) => "파일 및 문서",
+            (Self::Ko, ToolCategory::ImageDesign) => "이미지 및 디자인",
             (Self::Ko, ToolCategory::Generator) => "생성 및 미디어",
         }
     }
@@ -947,7 +962,7 @@ impl Locale {
     }
 
     // -------------------------------------------------------------------------
-    // Localized names & summaries for all 112 built-in tools
+    // Localized names & summaries for all built-in tools
     // -------------------------------------------------------------------------
 
     pub fn tool_name(self, tool_id: &str, fallback: &'static str) -> &'static str {
@@ -970,7 +985,7 @@ impl Locale {
         if self == Self::En {
             return fallback;
         }
-        if matches!(self, Self::ZhCn | Self::ZhTw) {
+        {
             let ctx_key = format!("option_label_ctx.{key}::{fallback}");
             if let Some(v) = lookup_static_exact(self.code(), &ctx_key) {
                 return v;
@@ -984,6 +999,10 @@ impl Locale {
     pub fn option_description(self, key: &str, fallback: &'static str) -> &'static str {
         if self == Self::En {
             return fallback;
+        }
+        let ctx_key = format!("option_description_ctx.{key}::{fallback}");
+        if let Some(v) = lookup_static_exact(self.code(), &ctx_key) {
+            return v;
         }
         let k = format!("option_description.{key}");
         lookup_locale_static(self, &k).unwrap_or(fallback)
@@ -1477,6 +1496,19 @@ mod tests {
                         !translated.unwrap().contains("as_compact"),
                         "`{opt_key}` in locales/{code}.yml contains corrupted `.as_compact` suffix"
                     );
+                    if locale != Locale::En {
+                        let desc_ctx_key =
+                            format!("option_description_ctx.{}::{}", spec.key, spec.description);
+                        let desc_key = format!("option_description.{}", spec.key);
+                        let desc_translated = backend
+                            .translate(code, &desc_ctx_key)
+                            .or_else(|| backend.translate(code, &desc_key));
+                        assert!(
+                            desc_translated.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                            "missing `{desc_ctx_key}` or `{desc_key}` (used by `{}`) in locales/{code}.yml",
+                            tool.id()
+                        );
+                    }
                 }
             }
             for key in [

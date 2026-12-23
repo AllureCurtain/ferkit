@@ -101,6 +101,24 @@ pub fn extract_exportable_binary(text: &str) -> Option<ExportableBinary> {
     })
 }
 
+pub fn output_preview(
+    output: &mut ferkit_core::ToolOutput,
+    kind: PreviewKind,
+    renderer: &SvgRenderer,
+) -> Option<VisualPreview> {
+    if let Some(png) = output.preview_png.take() {
+        return build_image_preview(ImageFormat::Png, png, false, renderer);
+    }
+    if kind == PreviewKind::Image {
+        if let Some(bin) = &output.binary {
+            if let Some(format) = ImageFormat::from_mime_type(&bin.mime) {
+                return build_image_preview(format, bin.bytes.clone(), true, renderer);
+            }
+        }
+    }
+    parse_visual_preview(kind, &output.text, renderer)
+}
+
 fn build_image_preview(
     format: ImageFormat,
     bytes: Vec<u8>,

@@ -22,7 +22,7 @@ use crate::workspace::io::{register_event_driven_hotkey, AttachedBinaryFile, Hot
 use crate::workspace::options::default_options_map;
 use crate::workspace::pipeline::build_pipeline_tool_choices;
 use crate::workspace::samples::sample_input_for_target;
-use crate::workspace::FerKitWorkspace;
+use crate::workspace::{replace_editor_text, FerKitWorkspace};
 
 pub(crate) struct TabSession {
     pub(crate) tab_id: u64,
@@ -35,6 +35,10 @@ pub(crate) struct TabSession {
     final_output: String,
     selected: Option<usize>,
     right_file: Option<AttachedBinaryFile>,
+    json_tree: Option<std::sync::Arc<super::json_tree::JsonTree>>,
+    data_grid: Option<std::sync::Arc<super::data_grid::DataGrid>>,
+    change_ranges: Vec<super::execution::ChangeRange>,
+    encoded_output: Option<std::sync::Arc<Vec<u8>>>,
     matches: Option<usize>,
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
@@ -82,6 +86,10 @@ impl TabSession {
             final_output: String::new(),
             selected: None,
             right_file: None,
+            json_tree: None,
+            data_grid: None,
+            change_ranges: vec![],
+            encoded_output: None,
             matches: None,
             pending_binary_file: None,
             option_values,
@@ -596,6 +604,10 @@ impl FerKitWorkspace {
             tab.traces = std::mem::take(&mut self.pipeline_traces);
             tab.final_output = std::mem::take(&mut self.pipeline_final_output);
             tab.selected = self.pipeline_selected_step;
+            tab.json_tree = self.json_tree.take();
+            tab.data_grid = self.data_grid.take();
+            tab.change_ranges = std::mem::take(&mut self.change_ranges);
+            tab.encoded_output = self.encoded_output.take();
             tab.matches = self.regex_match_count;
             tab.pending_binary_file = self.pending_binary_file.take();
             tab.right_file = self.right_file.take();
@@ -643,6 +655,10 @@ impl FerKitWorkspace {
         self.last_error = tab.last_error.take();
         self.last_diff_stats = tab.last_diff_stats;
         self.last_duration_ms = tab.last_duration_ms;
+        self.json_tree = tab.json_tree.take();
+        self.data_grid = tab.data_grid.take();
+        self.change_ranges = std::mem::take(&mut tab.change_ranges);
+        self.encoded_output = tab.encoded_output.take();
         self.regex_match_count = tab.matches;
         self.pipeline_steps = tab.recipe.steps.clone();
         self.pipeline_step_args = tab.recipe.step_args.clone();
@@ -863,9 +879,7 @@ impl FerKitWorkspace {
             let updated_placeholder =
                 crate::workspace::io::format_binary_placeholder(locale, &bin.path, bin.bytes_len);
             self.suppress_editor_autorun = true;
-            self.primary_input.update(cx, |state, cx| {
-                state.set_value(updated_placeholder, window, cx);
-            });
+            replace_editor_text(&self.primary_input, updated_placeholder, window, cx);
             self.suppress_editor_autorun = false;
         }
         // Clear any cached palette highlight indices from the previous locale so char indices
@@ -924,6 +938,10 @@ impl FerKitWorkspace {
             self.edit_revision = self.edit_revision.wrapping_add(1);
             self.editing_step = None;
             self.invalidate_output(window, cx);
+            self.json_tree = None;
+            self.data_grid = None;
+            self.change_ranges.clear();
+            self.encoded_output = None;
             self.last_error = None;
             self.last_diff_stats = None;
             self.last_duration_ms = None;
@@ -960,9 +978,7 @@ impl FerKitWorkspace {
 
             self.suppress_editor_autorun = true;
             if replace_left {
-                self.primary_input.update(cx, |state, cx| {
-                    state.set_value(sample_left, window, cx);
-                });
+                replace_editor_text(&self.primary_input, sample_left, window, cx);
                 if let Some(sample) = &next_sample {
                     if !sample.options.is_empty() {
                         if let Some(tool) = self.registry.get(target_id) {
@@ -987,9 +1003,7 @@ impl FerKitWorkspace {
             }
 
             if replace_right {
-                self.secondary_input.update(cx, |state, cx| {
-                    state.set_value(sample_right, window, cx);
-                });
+                replace_editor_text(&self.secondary_input, sample_right, window, cx);
             }
 
             self.suppress_editor_autorun = false;

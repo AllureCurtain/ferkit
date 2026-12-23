@@ -22,7 +22,7 @@ use crate::theme::format_bytes;
 use crate::views::preview::{extract_exportable_binary, sniff_data_uri_image_extension};
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
-use crate::workspace::FerKitWorkspace;
+use crate::workspace::{replace_editor_text, FerKitWorkspace};
 
 /// Attached binary file metadata cached off the UI thread so rendering and locale updates
 /// never invoke synchronous `std::fs::metadata` on GPUI's main thread.
@@ -70,6 +70,7 @@ fn is_probably_binary_extension(path: &Path) -> bool {
             | "ico"
             | "tif"
             | "tiff"
+            | "docx"
             | "pdf"
             | "zip"
             | "gz"
@@ -96,7 +97,13 @@ struct LoadedFile {
     attachment: Option<AttachedBinaryFile>,
 }
 
-fn load_file(path: PathBuf, locale: Locale) -> std::io::Result<LoadedFile> {
+fn load_file(path: PathBuf, locale: Locale, tool: &str) -> std::io::Result<LoadedFile> {
+    if matches!(tool, "directory-diff" | "duplicate-files") && path.is_dir() {
+        return Ok(LoadedFile {
+            text: path.display().to_string(),
+            attachment: Some(AttachedBinaryFile { path, bytes_len: 0 }),
+        });
+    }
     let file = std::fs::File::open(&path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -108,7 +115,7 @@ fn load_file(path: PathBuf, locale: Locale) -> std::io::Result<LoadedFile> {
     let bytes_len = metadata.len() as usize;
     let large = bytes_len > 16 * 1024 * 1024;
     let mut raw = Vec::new();
-    if !is_probably_binary_extension(&path) {
+    if tool != "file-type" && !is_probably_binary_extension(&path) {
         let limit = if large {
             16 * 1024
         } else {
@@ -145,6 +152,7 @@ fn load_file(path: PathBuf, locale: Locale) -> std::io::Result<LoadedFile> {
 pub(super) fn resolve_pair(
     input: ToolInput,
     files: (Option<AttachedBinaryFile>, Option<AttachedBinaryFile>),
+    binary: bool,
     token: &CancellationToken,
 ) -> ToolResult<ToolInput> {
     if files.0.is_none() && files.1.is_none() {
@@ -153,6 +161,18 @@ pub(super) fn resolve_pair(
     let ToolInput::RopePair { left, right } = input else {
         return Ok(input);
     };
+    if binary {
+        use ferkit_core::BinarySource;
+        let side =
+            |file: Option<AttachedBinaryFile>, rope: gpui_kit::component::input::Rope| match file {
+                Some(f) => Ok(BinarySource::File(f.path)),
+                None => BinarySource::from_inline(&rope.to_string()),
+            };
+        return Ok(ToolInput::BinaryPair {
+            left: side(files.0, left)?,
+            right: side(files.1, right)?,
+        });
+    }
     let read = |file: Option<AttachedBinaryFile>,
                 rope: gpui_kit::component::input::Rope|
      -> ToolResult<String> {
@@ -337,6 +357,10 @@ pub(crate) fn resolve_export_payload(
 
 impl FerKitWorkspace {
     pub fn clear_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.json_tree = None;
+        self.data_grid = None;
+        self.change_ranges.clear();
+        self.encoded_output = None;
         self.cancel_token.cancel();
         self.exec_generation = self.exec_generation.wrapping_add(1);
         self.is_running = false;
@@ -348,13 +372,9 @@ impl FerKitWorkspace {
         }
         self.pending_binary_file = None;
         self.suppress_editor_autorun = true;
-        self.primary_input.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-        });
+        replace_editor_text(&self.primary_input, "", window, cx);
         if self.active_layout().is_two_pane() {
-            self.secondary_input.update(cx, |state, cx| {
-                state.set_value("", window, cx);
-            });
+            replace_editor_text(&self.secondary_input, "", window, cx);
             self.diff_state.update(cx, |ds, cx| {
                 ds.set_files(Vec::new(), cx);
             });
@@ -364,9 +384,7 @@ impl FerKitWorkspace {
             self.pipeline_final_output.clear();
             self.pipeline_selected_step = None;
         }
-        self.output_editor.update(cx, |state, cx| {
-            state.set_value("", window, cx);
-        });
+        replace_editor_text(&self.output_editor, "", window, cx);
         self.suppress_editor_autorun = false;
 
         self.clear_regex_highlights(cx);
@@ -388,12 +406,8 @@ impl FerKitWorkspace {
             let right_str = self.secondary_input.read(cx).text().to_string();
             std::mem::swap(&mut self.pending_binary_file, &mut self.right_file);
             self.suppress_editor_autorun = true;
-            self.primary_input.update(cx, |state, cx| {
-                state.set_value(right_str, window, cx);
-            });
-            self.secondary_input.update(cx, |state, cx| {
-                state.set_value(left_str, window, cx);
-            });
+            replace_editor_text(&self.primary_input, right_str, window, cx);
+            replace_editor_text(&self.secondary_input, left_str, window, cx);
             self.suppress_editor_autorun = false;
             self.inputs_changed(true, false, window, cx);
             return;
@@ -441,9 +455,7 @@ impl FerKitWorkspace {
         }
 
         self.suppress_editor_autorun = true;
-        self.primary_input.update(cx, |state, cx| {
-            state.set_value(out_rope.to_string(), window, cx);
-        });
+        replace_editor_text(&self.primary_input, out_rope.to_string(), window, cx);
         self.suppress_editor_autorun = false;
 
         self.inputs_changed(true, false, window, cx);
@@ -552,9 +564,7 @@ impl FerKitWorkspace {
 
         self.pending_binary_file = None;
         self.suppress_editor_autorun = true;
-        self.primary_input.update(cx, |state, cx| {
-            state.set_value(text, window, cx);
-        });
+        replace_editor_text(&self.primary_input, text, window, cx);
         self.suppress_editor_autorun = false;
         self.inputs_changed(true, false, window, cx);
         if !self.auto_run {
@@ -563,8 +573,9 @@ impl FerKitWorkspace {
     }
 
     /// Loads a local file into the active tab, seamlessly detecting binary vs UTF-8 content.
+    #[cfg(test)]
     pub fn load_file_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.load_paths(path, None, window, cx);
+        self.load_paths(vec![path], window, cx);
     }
 
     pub fn handle_external_paths_drop(
@@ -573,32 +584,38 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(path) = paths.first() {
-            let second = if self.active_layout().is_two_pane() {
-                paths.get(1).cloned()
-            } else {
-                None
-            };
-            self.load_paths(path.clone(), second, window, cx);
+        if !paths.is_empty() {
+            self.load_paths(paths.to_vec(), window, cx);
         }
     }
 
-    fn load_paths(
-        &mut self,
-        path: PathBuf,
-        second: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let revision = self.edit_revision;
         let tab = self.active_tab_id;
         let locale = self.locale;
+        let tool = self.active_tool_id;
+        let paired = self.active_layout().is_two_pane();
         self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let left = load_file(path, locale)?;
-                    let right = second.map(|p| load_file(p, locale)).transpose()?;
+                    if tool == "pdf-merge" && paths.iter().all(|p|p.extension().is_some_and(|s|s.eq_ignore_ascii_case("pdf"))) {
+                        use base64::{engine::general_purpose::STANDARD, Engine};
+                        let mut files=Vec::new();
+                        let mut remaining=128 * 1024 * 1024;
+                        for path in paths {
+                            let mut data=Vec::new();
+                            std::fs::File::open(&path)?.take(remaining+1).read_to_end(&mut data)?;
+                            remaining=remaining.checked_sub(data.len() as u64).ok_or_else(||std::io::Error::other(locale.ui("file_error")))?;
+                            files.push(serde_json::json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"data":format!("data:application/pdf;base64,{}",STANDARD.encode(data))}));
+                        }
+                        let text=serde_json::json!({"files":files}).to_string();
+                        return Ok((LoadedFile{text,attachment:None},None));
+                    }
+                    let mut paths=paths.into_iter();
+                    let path=paths.next().ok_or_else(||std::io::Error::other(locale.ui("file_error")))?;
+                    let left = load_file(path, locale, tool)?;
+                    let right = paths.next().filter(|_|paired).map(|p| load_file(p, locale,tool)).transpose()?;
                     Ok::<_, std::io::Error>((left, right))
                 })
                 .await;
@@ -609,12 +626,10 @@ impl FerKitWorkspace {
                 match result {
                     Ok((left, right)) => {
                         ws.pending_binary_file = left.attachment;
-                        ws.primary_input
-                            .update(cx, |state, cx| state.set_value(left.text, window, cx));
+                        replace_editor_text(&ws.primary_input, left.text, window, cx);
                         if let Some(right) = right {
                             ws.right_file = right.attachment;
-                            ws.secondary_input
-                                .update(cx, |state, cx| state.set_value(right.text, window, cx));
+                            replace_editor_text(&ws.secondary_input, right.text, window, cx);
                         }
                         ws.inputs_changed(false, false, window, cx);
                     }
@@ -631,8 +646,8 @@ impl FerKitWorkspace {
         let revision = self.edit_revision;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
-            multiple: false,
+            directories: matches!(self.active_tool_id, "directory-diff" | "duplicate-files"),
+            multiple: self.active_layout().is_two_pane() || self.active_tool_id == "pdf-merge",
             prompt: Some(self.locale.open_file_dialog_title().into()),
         });
 
@@ -640,12 +655,12 @@ impl FerKitWorkspace {
             let Ok(Ok(Some(paths))) = rx.await else {
                 return;
             };
-            let Some(path) = paths.into_iter().next() else {
+            if paths.is_empty() {
                 return;
-            };
+            }
             let _ = this.update_in(cx, |workspace, window, cx| {
                 if workspace.edit_revision == revision {
-                    workspace.load_file_path(path, window, cx);
+                    workspace.load_paths(paths, window, cx);
                 }
             });
         }));
@@ -668,7 +683,14 @@ impl FerKitWorkspace {
 
     pub fn prompt_save_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let out_rope = self.output_editor.read(cx).text().clone();
-        if self.is_running || out_rope.len() == 0 {
+        let binary = if self.active_tool_id == crate::theme::PIPELINE_TARGET_ID
+            && self.pipeline_selected_step.is_some()
+        {
+            None
+        } else {
+            self.encoded_output.clone()
+        };
+        if self.is_running || (out_rope.len() == 0 && binary.is_none()) {
             return;
         }
         let default_dir = dirs::download_dir()
@@ -702,6 +724,12 @@ impl FerKitWorkspace {
             // on the background worker thread so multi-megabyte exports never stall UI.
             let res = bg
                 .spawn(async move {
+                    let text_file = path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+                    if let Some(bytes) = binary.filter(|_| !text_file || fallback_ext == "txt") {
+                        return std::fs::write(&path, bytes.as_slice());
+                    }
                     let text = out_rope.to_string();
                     let (bytes, _) = resolve_export_payload(&text, fallback_ext, Some(&path));
                     std::fs::write(&path, bytes)

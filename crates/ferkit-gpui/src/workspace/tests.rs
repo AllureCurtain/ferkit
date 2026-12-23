@@ -7,7 +7,7 @@ use crate::workspace::FerKitWorkspace;
 use gpui_kit::TestAppContext;
 
 #[gpui_kit::test]
-fn headless_workspace_isolated_verifies_112_tools_favorites_tabs_theme_and_pipeline(
+fn headless_workspace_isolated_verifies_tools_favorites_tabs_theme_and_pipeline(
     cx: &mut TestAppContext,
 ) {
     cx.update(gpui_kit::init);
@@ -17,10 +17,10 @@ fn headless_workspace_isolated_verifies_112_tools_favorites_tabs_theme_and_pipel
     });
     cx.run_until_parked();
 
-    // Verify initial state (112 tools, 4 default favorites, 3 default tabs, dark mode enabled)
+    // Verify initial state (4 default favorites, 3 default tabs, dark mode enabled)
     cx.update(|_, cx| {
         let ws = workspace.read(cx);
-        assert_eq!(ws.registry.list().len(), 112);
+        assert_eq!(ws.registry.list().len(), ferkit_core::FULL_TOOL_COUNT);
         assert_eq!(ws.favorite_tools.len(), 4);
         assert_eq!(ws.active_tool_id, "json-format");
         assert!(ws.dark_mode);
@@ -29,12 +29,22 @@ fn headless_workspace_isolated_verifies_112_tools_favorites_tabs_theme_and_pipel
         assert!(ws.output_editor.read(cx).text().len() > 0);
     });
 
-    // Toggle favorite, switch tools, toggle theme, open new tab, test arbitrary pipeline tool addition + intermediate step inspection
-    cx.update(|window, cx| {
+    // A cached sidebar must invalidate when a tool is pinned, even if the layout is unchanged.
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("sidebar-fav-tool-binary-codec").is_none());
+    cx.update(|_, cx| {
         workspace.update(cx, |ws, cx| {
             ws.toggle_favorite_tool("binary-codec", cx);
             assert_eq!(ws.favorite_tools.len(), 5);
+        });
+    });
+    cx.run_until_parked();
+    #[cfg(debug_assertions)]
+    assert!(cx.debug_bounds("sidebar-fav-tool-binary-codec").is_some());
 
+    // Switch tools, toggle theme, open new tab, test arbitrary pipeline tool addition + intermediate step inspection
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
             ws.select_tool("x509-decode", false, window, cx);
             assert_eq!(ws.active_tool_id, "x509-decode");
 
@@ -151,7 +161,7 @@ fn headless_workspace_isolates_per_tab_options_and_respects_auto_run_false(
 }
 
 #[gpui_kit::test]
-fn headless_workspace_all_112_tools_run_cleanly_on_default_samples(cx: &mut TestAppContext) {
+fn headless_workspace_all_tools_run_cleanly_on_default_samples(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
     let (workspace, cx) = cx.add_window_view(|window, cx| {
@@ -168,7 +178,7 @@ fn headless_workspace_all_112_tools_run_cleanly_on_default_samples(cx: &mut Test
             .map(|t| t.id())
             .collect()
     });
-    assert_eq!(all_ids.len(), 112);
+    assert_eq!(all_ids.len(), ferkit_core::FULL_TOOL_COUNT);
 
     for tool_id in all_ids {
         cx.update(|window, cx| {
@@ -420,10 +430,10 @@ fn headless_workspace_multilingual_i18n_search_and_dense_toolbars(cx: &mut TestA
     });
     cx.run_until_parked();
 
-    // 1. Every one of the 112 built-in tools must have localized titles, summaries, and option labels in all 5 locales
+    // 1. Every one of the built-in tools must have localized titles, summaries, and option labels in all 5 locales
     cx.update(|_, cx| {
         let ws = workspace.read(cx);
-        assert_eq!(ws.registry.list().len(), 112);
+        assert_eq!(ws.registry.list().len(), ferkit_core::FULL_TOOL_COUNT);
         let mut missing_opts = Vec::new();
         for tool in ws.registry.list() {
             for locale in Locale::ALL {

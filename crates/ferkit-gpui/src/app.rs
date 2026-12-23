@@ -254,15 +254,20 @@ fn resolve_initial_window_bounds(saved: Option<WindowBoundsState>, cx: &App) -> 
 
 /// Launches the native GPU-accelerated FerKit desktop window via `gpui-kit`.
 pub fn run() {
+    let arg = std::env::args_os().nth(1);
+    let smoke = arg.as_ref().is_some_and(|arg| arg == "--smoke-test");
+    let benchmark = arg.as_ref().is_some_and(|arg| arg == "--frame-bench");
+    if benchmark && !cfg!(feature = "frame-bench") {
+        eprintln!("Rebuild ferkit-gpui with --features frame-bench to measure rendering");
+        std::process::exit(2);
+    }
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
 
-            let smoke = std::env::args_os()
-                .nth(1)
-                .is_some_and(|arg| arg == "--smoke-test");
-            let (saved_cfg, workspace_options) = if smoke {
+            let (saved_cfg, workspace_options) = if smoke || benchmark {
                 (WorkspaceConfig::default(), WorkspaceOptions::isolated())
             } else {
                 (WorkspaceConfig::load(), WorkspaceOptions::desktop())
@@ -306,13 +311,22 @@ pub fn run() {
                 let workspace = cx.new(|cx| {
                     FerKitWorkspace::new_with_options(saved_cfg, workspace_options, window, cx)
                 });
-                if smoke {
-                    smoke_frame(window, workspace.clone(), 0, std::time::Instant::now());
-                }
+                // open_window is asynchronous. Activate once the native window exists.
+                let view = workspace.clone();
+                window.defer(cx, move |window, cx| {
+                    cx.activate(true);
+                    window.activate_window();
+                    if smoke {
+                        smoke_frame(window, view.clone(), 0, std::time::Instant::now());
+                    }
+                    #[cfg(feature = "frame-bench")]
+                    if benchmark {
+                        crate::frame_bench::start(view, window, cx);
+                    }
+                });
                 workspace
             })
             .detach_and_log_err(cx);
-            cx.activate(true);
         });
 }
 
@@ -333,8 +347,12 @@ fn smoke_frame(
             let ws = workspace.read(cx);
             assert!(ws.last_error.is_none() && ws.output_editor.read(cx).text().len() > 0);
             println!(
-                "FerKit GUI ready, 60 frame intervals in {:.2} ms",
-                start.elapsed().as_secs_f64() * 1000.0
+                "FerKit GUI ready, 60 frame intervals in {:.2} ms (callbacks, active={}, visible={}, power={:?}, thermal={:?})",
+                start.elapsed().as_secs_f64() * 1000.0,
+                window.is_window_active(),
+                window.is_visible(),
+                cx.power_mode(),
+                cx.thermal_state()
             );
             cx.quit();
             return;

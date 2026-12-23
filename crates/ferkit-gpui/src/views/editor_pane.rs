@@ -56,9 +56,16 @@ pub fn render_editor_area(
     is_running: bool,
     last_error: Option<&str>,
     regex_match_count: Option<usize>,
+    change_count: usize,
+    tree: Option<AnyElement>,
+    grid: Option<AnyElement>,
+    apply_edit: bool,
     attached_binary: Option<&AttachedBinaryFile>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let grid_toggle = (grid.is_some() || visual_preview.is_some())
+        .then(|| render_preview_mode_toggle(preview_mode_visual, locale, cx));
+    let grid = grid.filter(|_| preview_mode_visual);
     let font_px = px(f32::from(editor_font_size));
     let wrap_controls = render_editor_controls(soft_wrap, editor_font_size, locale, cx);
 
@@ -172,16 +179,23 @@ pub fn render_editor_area(
                                 out_title,
                                 locale,
                                 output_metrics,
+                                (change_count > 0).then_some(change_count),
                                 None,
-                                None,
-                                None,
-                                Editor::new(output_editor)
-                                    .h(relative(1.0))
-                                    .w_full()
-                                    .text_size(font_px)
-                                    .readonly(true)
-                                    .bordered(false)
-                                    .into_any_element(),
+                                grid_toggle,
+                                grid.or_else(|| {
+                                    visual_preview
+                                        .filter(|_| preview_mode_visual)
+                                        .map(|prev| render_visual_preview(prev, locale, cx))
+                                })
+                                .unwrap_or_else(|| {
+                                    Editor::new(output_editor)
+                                        .h(relative(1.0))
+                                        .w_full()
+                                        .text_size(font_px)
+                                        .readonly(true)
+                                        .bordered(false)
+                                        .into_any_element()
+                                }),
                                 cx,
                             )),
                         ),
@@ -189,10 +203,20 @@ pub fn render_editor_area(
                 .into_any_element()
         }
         ToolViewLayout::DualPaneTransform | ToolViewLayout::PipelineCanvas => {
-            let preview_toggle =
-                visual_preview.map(|_| render_preview_mode_toggle(preview_mode_visual, locale, cx));
-            let output_body = match (visual_preview, preview_mode_visual) {
-                (Some(prev), true) => render_visual_preview(prev, locale, cx),
+            let preview_toggle = if apply_edit {
+                Some(
+                    Button::new("apply-json")
+                        .small()
+                        .label(locale.ui("tree_apply"))
+                        .on_click(cx.listener(|ws, _, window, cx| ws.apply_json_edit(window, cx)))
+                        .into_any_element(),
+                )
+            } else {
+                grid_toggle
+            };
+            let output_body = match (tree.or(grid), visual_preview, preview_mode_visual) {
+                (Some(tree), _, _) => tree,
+                (None, Some(prev), true) => render_visual_preview(prev, locale, cx),
                 _ => Editor::new(output_editor)
                     .h(relative(1.0))
                     .w_full()
@@ -458,6 +482,26 @@ fn render_pane_card(
                                     .text_color(theme.info_foreground)
                                     .child(locale.highlighted_matches(count)),
                             )
+                            .when(count > 0, |row| {
+                                row.child(
+                                    Button::new("previous-match")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("↑")
+                                        .on_click(cx.listener(|ws, _, window, cx| {
+                                            ws.navigate_match(false, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    Button::new("next-match")
+                                        .xsmall()
+                                        .ghost()
+                                        .label("↓")
+                                        .on_click(cx.listener(|ws, _, window, cx| {
+                                            ws.navigate_match(true, window, cx)
+                                        })),
+                                )
+                            })
                         }),
                 )
                 .child(

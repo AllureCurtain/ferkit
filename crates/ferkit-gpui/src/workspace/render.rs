@@ -20,7 +20,6 @@ use crate::views::command_palette::render_command_palette;
 use crate::views::editor_pane::{render_editor_area, PaneMetrics};
 use crate::views::pipeline_canvas::render_pipeline_canvas;
 use crate::views::settings_modal::render_settings_modal;
-use crate::views::sidebar::render_sidebar;
 use crate::views::status_bar::render_status_bar;
 use crate::views::tab_strip::{render_tab_strip, WorkspaceTabItem};
 use crate::views::toolbar::render_toolbar;
@@ -36,9 +35,7 @@ impl Render for FerKitWorkspace {
         let layout = self.active_layout();
         let (in_lang, out_lang) = self.current_highlighter_pair();
         let total_tools = self.registry.list().len();
-        let favorites_snapshot = self.favorite_tools.clone();
-        let recents_snapshot = self.recent_tools.clone();
-        let favorites_count = favorites_snapshot.len();
+        let favorites_count = self.favorite_tools.len();
         let active_sidebar_width = if self.sidebar_collapsed {
             0.0
         } else {
@@ -147,6 +144,14 @@ impl Render for FerKitWorkspace {
                 self.is_running,
                 self.last_error.as_deref(),
                 self.regex_match_count,
+                self.change_ranges.len(),
+                self.render_json_tree(cx),
+                self.render_grid(cx),
+                self.active_tool_id == "json-tree"
+                    && self.option_values.get("json-tree").is_some_and(|o| {
+                        matches!(o.get_str("action", ""), "replace" | "add" | "remove")
+                    })
+                    && output_metrics.bytes > 0,
                 self.pending_binary_file.as_ref(),
                 cx,
             )
@@ -526,15 +531,10 @@ impl Render for FerKitWorkspace {
                                 .into_any_element()
                         } else {
                             let ws_weak = cx.weak_entity();
-                            let sidebar_el = render_sidebar(
-                                &self.registry,
-                                self.active_tool_id,
-                                &favorites_snapshot,
-                                &recents_snapshot,
-                                self.clipboard_match.as_ref(),
-                                locale,
-                                cx,
-                            );
+                            let sidebar_el = self
+                                .sidebar
+                                .clone()
+                                .cached(StyleRefinement::default().size_full());
                             div()
                                 .flex_1()
                                 .min_h_0()
