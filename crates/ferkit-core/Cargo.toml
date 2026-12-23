@@ -12,6 +12,32 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+lopdf = { workspace = true, optional = true }
+hayro = { workspace = true, optional = true }
+same-file = { workspace = true, optional = true }
+phonenumbers-rs = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
+file-format = { workspace = true, optional = true }
+office_oxide = { workspace = true, optional = true }
+webp-rust = { workspace = true, optional = true }
+ab_glyph = { workspace = true, optional = true }
+fontdb = { workspace = true, optional = true }
+ico = { workspace = true, optional = true }
+csscolorparser = { workspace = true, optional = true }
+svgtypes = { workspace = true, optional = true }
+datamatrix = { workspace = true, optional = true }
+calamine = { workspace = true, optional = true }
+rust_xlsxwriter = { workspace = true, optional = true }
+zip = { workspace = true, optional = true }
+unicode-width = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
+parquet = { workspace = true, optional = true }
+arrow-array = { workspace = true, optional = true }
+arrow-cast = { workspace = true, optional = true }
+encoding_rs = { workspace = true, optional = true }
+chardetng = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+unicode-segmentation = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng = { workspace = true, optional = true }
@@ -35,6 +61,18 @@ strsim = { workspace = true, optional = true }
 globset = { workspace = true, optional = true }
 markdown = { workspace = true, optional = true }
 html5ever = { workspace = true, optional = true }
+sqlglot-rust = { workspace = true, optional = true }
+syn = { workspace = true, optional = true }
+proc-macro2 = { workspace = true, optional = true }
+malva = { workspace = true, optional = true }
+oxc_codegen = { workspace = true, optional = true }
+oxc_parser = { workspace = true, optional = true }
+oxc_allocator = { workspace = true, optional = true }
+oxc_span = { workspace = true, optional = true }
+oxc_ast = { workspace = true, optional = true }
+xmloom = { workspace = true, optional = true }
+minijinja = { workspace = true, optional = true }
+regex-syntax = { workspace = true, optional = true }
 jsonschema = { workspace = true, optional = true }
 serde_json_path = { workspace = true, optional = true }
 json-patch = { workspace = true, optional = true }
@@ -112,9 +150,54 @@ full = [
     "format-dev",
     "time-schedule",
     "generate-media",
+    "table-data",
+    "image-design",
+    "file-docs",
     "tiktoken",
 ]
+file-docs = [
+    "dep:urlencoding",
+    "dep:lopdf",
+    "dep:hayro",
+    "dep:image",
+    "dep:same-file",
+    "dep:tar",
+    "dep:file-format",
+    "dep:office_oxide",
+    "dep:zip",
+    "dep:flate2",
+    "dep:markdown",
+    "dep:blake3",
+    "dep:quick-xml",
+]
+image-design = [
+    "dep:kamadak-exif",
+    "dep:webp-rust",
+    "dep:ab_glyph",
+    "dep:fontdb",
+    "dep:ico",
+    "dep:csscolorparser",
+    "dep:svgtypes",
+    "dep:image",
+    "dep:zip",
+    "dep:quick-xml",
+]
+table-data = [
+    "dep:csv",
+    "dep:quick-xml",
+    "dep:unicode-segmentation",
+    "dep:calamine",
+    "dep:rust_xlsxwriter",
+    "dep:zip",
+    "dep:unicode-width",
+    "dep:bytes",
+    "dep:parquet",
+    "dep:arrow-array",
+    "dep:arrow-cast",
+]
 json-data = [
+    "dep:rand",
+    "dep:regex-syntax",
     "dep:chrono",
     "dep:ciborium",
     "dep:csv",
@@ -175,6 +258,8 @@ crypto-auth = [
     "dep:zeroize",
 ]
 codec = [
+    "dep:encoding_rs",
+    "dep:chardetng",
     "dep:bech32",
     "dep:brotli",
     "dep:bs58",
@@ -190,6 +275,8 @@ codec = [
     "dep:zstd",
 ]
 network-web = [
+    "dep:phonenumbers-rs",
+    "dep:serde_yaml_ng",
     "dep:chrono",
     "dep:ipnet",
     "dep:rand",
@@ -198,12 +285,31 @@ network-web = [
     "dep:urlencoding",
 ]
 text-diff = [
+    "dep:rand",
+    "dep:csv",
+    "dep:syn",
+    "dep:proc-macro2",
+    "dep:oxc_parser",
+    "dep:oxc_allocator",
+    "dep:oxc_span",
+    "dep:oxc_ast",
+    "dep:unicode-normalization",
+    "dep:unicode-segmentation",
     "dep:globset",
     "dep:imara-diff",
     "dep:regex",
     "dep:strsim",
 ]
 format-dev = [
+    "dep:malva",
+    "dep:oxc_codegen",
+    "dep:oxc_parser",
+    "dep:oxc_allocator",
+    "dep:oxc_span",
+    "dep:toml",
+    "dep:sqlglot-rust",
+    "dep:xmloom",
+    "dep:minijinja",
     "dep:chrono",
     "dep:html5ever",
     "dep:markdown",
@@ -222,6 +328,9 @@ time-schedule = [
     "dep:uuid",
 ]
 generate-media = [
+    "dep:datamatrix",
+    "dep:csscolorparser",
+    "image/avif",
     "dep:chrono",
     "dep:image",
     "dep:kamadak-exif",

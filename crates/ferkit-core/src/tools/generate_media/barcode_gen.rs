@@ -146,11 +146,11 @@ impl Tool for BarcodeGenTool {
     }
 
     fn name(&self) -> &'static str {
-        "Barcode Generator (Code 128 / EAN-13)"
+        "Barcode Generator"
     }
 
     fn summary(&self) -> &'static str {
-        "Generate Code 128B or EAN-13 barcodes as crisp SVG, SVG Data URI, or terminal Unicode bars"
+        "Generate Code 128B, Code 39, EAN, UPC-A or Data Matrix codes as crisp SVG, SVG Data URI, or terminal Unicode bars"
     }
 
     fn category(&self) -> ToolCategory {
@@ -178,8 +178,8 @@ impl Tool for BarcodeGenTool {
             OptionSpec::select_opt(
                 "symbology",
                 "Symbology",
-                "Barcode symbology (Code 128B for general ASCII or EAN-13 for 12/13-digit product codes)",
-                vec!["code128", "ean13"],
+                "Code 128B, Code 39, EAN, UPC-A or Data Matrix ECC 200",
+                vec!["code128", "ean13", "code39", "ean8", "upca", "datamatrix"],
                 "code128",
             ),
             OptionSpec::select_opt(
@@ -255,9 +255,13 @@ impl Tool for BarcodeGenTool {
         let height = options.get_i64("height", 80).clamp(32, 240) as usize;
         let show_label = options.get_bool("show_label", true);
 
+        if symbology == "datamatrix" {
+            return data_matrix(payload, format);
+        }
         let (bits, label, checksum) = match symbology {
             "code128" => encode_code128b(payload)?,
-            "ean13" => encode_ean13(payload)?,
+            "ean13" | "ean8" | "upca" => encode_retail(payload, symbology)?,
+            "code39" => encode_code39(payload)?,
             other => {
                 return Err(ToolError::InvalidOption {
                     key: "symbology".to_owned(),
@@ -287,7 +291,7 @@ impl Tool for BarcodeGenTool {
             json!({
                 "symbology": symbology,
                 "label": label,
-                "checksum": checksum,
+                "checksum": (symbology!="code39").then_some(checksum),
                 "modules": bits.len(),
                 "format": format,
             }),
@@ -325,59 +329,128 @@ fn encode_code128b(payload: &str) -> ToolResult<(String, String, usize)> {
     Ok((bits, payload.to_owned(), check))
 }
 
-fn encode_ean13(raw: &str) -> ToolResult<(String, String, usize)> {
-    let digits: Vec<u8> = raw
+fn encode_code39(payload: &str) -> ToolResult<(String, String, usize)> {
+    // ISO 16388. Each mask describes nine alternating bars and spaces, wide first bit 8.
+    const CHARS: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-. $/+%*";
+    const MASKS: [u16; 44] = [
+        0x034, 0x121, 0x061, 0x160, 0x031, 0x130, 0x070, 0x025, 0x124, 0x064, 0x109, 0x049, 0x148,
+        0x019, 0x118, 0x058, 0x00d, 0x10c, 0x04c, 0x01c, 0x103, 0x043, 0x142, 0x013, 0x112, 0x052,
+        0x007, 0x106, 0x046, 0x016, 0x181, 0x0c1, 0x1c0, 0x091, 0x190, 0x0d0, 0x085, 0x184, 0x0c4,
+        0x0a8, 0x0a2, 0x08a, 0x02a, 0x094,
+    ];
+    if payload.contains('*') {
+        return Err(ToolError::InvalidInput(
+            "Code 39 reserves * for the start and stop marks".into(),
+        ));
+    }
+    let mut bits = String::new();
+    for ch in format!("*{payload}*").chars() {
+        let index = CHARS
+            .find(ch)
+            .ok_or_else(|| ToolError::InvalidInput(format!("Invalid Code 39 character {ch}")))?;
+        if !bits.is_empty() {
+            bits.push('0');
+        }
+        for i in 0..9 {
+            let width = if MASKS[index] & (1 << (8 - i)) == 0 {
+                1
+            } else {
+                3
+            };
+            bits.extend(std::iter::repeat_n(
+                if i % 2 == 0 { '1' } else { '0' },
+                width,
+            ));
+        }
+    }
+    Ok((bits, payload.into(), 0))
+}
+
+fn data_matrix(text: &str, format: &str) -> ToolResult<ToolOutput> {
+    let code = datamatrix::DataMatrix::encode_str(text, datamatrix::SymbolList::default())
+        .map_err(|e| ToolError::InvalidInput(format!("Data Matrix: {e:?}")))?;
+    let bitmap = code.bitmap();
+    let (w, h) = (bitmap.width(), bitmap.height());
+    let rendered = if format == "unicode" {
+        bitmap.unicode()
+    } else {
+        let mut path = String::new();
+        for (x, y) in bitmap.pixels() {
+            path.push_str(&format!("M{} {}h1v1h-1z", x + 2, y + 2));
+        }
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {} {}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="white"/><path d="{path}"/></svg>"#,
+            (w + 4) * 6,
+            (h + 4) * 6,
+            w + 4,
+            h + 4
+        );
+        if format == "svg-data-uri" {
+            format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg))
+        } else {
+            svg
+        }
+    };
+    Ok(ToolOutput::with_structured(
+        rendered,
+        json!({"symbology":"datamatrix","width":w,"height":h,"modules":w*h,"format":format,"label":text}),
+    ))
+}
+
+fn encode_retail(raw: &str, symbology: &str) -> ToolResult<(String, String, usize)> {
+    let (name, len) = match symbology {
+        "ean8" => ("EAN-8", 8),
+        "upca" => ("UPC-A", 12),
+        _ => ("EAN-13", 13),
+    };
+    let mut digits: Vec<u8> = raw
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| {
-            c.to_digit(10).map(|d| d as u8).ok_or_else(|| {
-                ToolError::InvalidInput(format!("EAN-13 must contain only digits (found `{c}`)"))
-            })
+            c.to_digit(10)
+                .map(|v| v as u8)
+                .ok_or_else(|| ToolError::InvalidInput(format!("{name} expects digits")))
         })
-        .collect::<ToolResult<Vec<u8>>>()?;
-
-    if digits.len() != 12 && digits.len() != 13 {
+        .collect::<ToolResult<_>>()?;
+    if !(len - 1..=len).contains(&digits.len()) {
         return Err(ToolError::InvalidInput(format!(
-            "EAN-13 requires 12 digits (auto check digit) or 13 digits (got {})",
-            digits.len()
+            "{name} requires {} or {len} digits",
+            len - 1
         )));
     }
-
-    let sum: usize = digits[..12]
+    let sum: usize = digits[..len - 1]
         .iter()
+        .rev()
         .enumerate()
-        .map(|(i, &d)| usize::from(d) * if i % 2 == 0 { 1 } else { 3 })
+        .map(|(i, &d)| usize::from(d) * if i % 2 == 0 { 3 } else { 1 })
         .sum();
-    let check = (10 - (sum % 10)) % 10;
-
-    if digits.len() == 13 && usize::from(digits[12]) != check {
+    let check = (10 - sum % 10) % 10;
+    if digits.len() == len && digits.pop() != Some(check as u8) {
         return Err(ToolError::InvalidInput(format!(
-            "EAN-13 check digit mismatch: expected `{check}`, got `{}`",
-            digits[12]
+            "{name} check digit mismatch: expected {check}"
         )));
     }
-
-    let mut full = digits[..12].to_vec();
-    full.push(check as u8);
-    let label: String = full.iter().map(|d| (b'0' + d) as char).collect();
-
-    let parity = EAN_PARITY[full[0] as usize].as_bytes();
-    let mut bits = String::with_capacity(95);
-    bits.push_str("101"); // Start guard
-    for i in 0..6 {
-        let d = full[i + 1] as usize;
-        if parity[i] == b'L' {
-            bits.push_str(EAN_L[d]);
+    digits.push(check as u8);
+    let label = digits.iter().map(|d| (b'0' + d) as char).collect();
+    let parity = if len == 13 {
+        EAN_PARITY[digits.remove(0) as usize].as_bytes()
+    } else {
+        b"LLLLLL"
+    };
+    let (left, right) = digits.split_at(digits.len() / 2);
+    let mut bits = String::from("101");
+    for (&d, &p) in left.iter().zip(parity) {
+        bits.push_str(if p == b'L' {
+            EAN_L[d as usize]
         } else {
-            bits.push_str(EAN_G[d]);
-        }
+            EAN_G[d as usize]
+        });
     }
-    bits.push_str("01010"); // Center guard
-    for &d in &full[7..13] {
+    bits.push_str("01010");
+    for &d in right {
         bits.push_str(EAN_R[d as usize]);
     }
-    bits.push_str("101"); // End guard
-
+    bits.push_str("101");
     Ok((bits, label, check))
 }
 

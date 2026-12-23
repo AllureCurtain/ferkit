@@ -81,6 +81,13 @@ impl Tool for TimestampTool {
 
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![
+            OptionSpec::select_opt(
+                "mode",
+                "Mode",
+                "Convert one timestamp, a batch or two timestamps to compare",
+                vec!["single", "batch", "difference"],
+                "single",
+            ),
             OptionSpec::int_opt(
                 "tz_offset_hours",
                 "Timezone Offset (Hours)",
@@ -120,22 +127,60 @@ impl Tool for TimestampTool {
         cancel.check()?;
         let raw = input.try_borrow_text()?;
         let trimmed = raw.trim();
-        let offset_hours = options.get_i64("tz_offset_hours", 0).clamp(-12, 14) as i32;
-        let offset_mins = options.get_i64("tz_offset_minutes", 0).clamp(0, 59) as i32;
-        let total_offset_secs = if offset_hours < 0 {
-            offset_hours * 3600 - offset_mins * 60
+        let mode = options.get_str("mode", "single");
+        let structured = if mode == "single" {
+            timestamp_value(trimmed, options)?
         } else {
-            offset_hours * 3600 + offset_mins * 60
+            let mut values = Vec::new();
+            for (i, line) in raw.lines().enumerate() {
+                cancel.check()?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                values.push(
+                    timestamp_value(line.trim(), options)
+                        .map_err(|e| ToolError::InvalidInput(format!("Line {}: {e}", i + 1)))?,
+                );
+            }
+            if mode == "difference" {
+                let [start, end] = values.as_slice() else {
+                    return Err(ToolError::InvalidInput(
+                        "Expected two timestamps on separate lines".into(),
+                    ));
+                };
+                let delta = end["unix_micros"].as_i64().unwrap_or_default() as i128
+                    - start["unix_micros"].as_i64().unwrap_or_default() as i128;
+                let nanos = match (start["unix_nanos"].as_i64(), end["unix_nanos"].as_i64()) {
+                    (Some(a), Some(b)) => Some((b as i128 - a as i128).to_string()),
+                    _ => None,
+                };
+                json!({"difference_seconds":delta as f64/1e6,"difference_micros":delta.to_string(),"difference_nanos":nanos,"start":start,"end":end})
+            } else {
+                json!(values)
+            }
         };
-        let offset =
-            FixedOffset::east_opt(total_offset_secs).ok_or_else(|| ToolError::InvalidOption {
-                key: "tz_offset_hours".to_owned(),
-                reason: format!("invalid UTC offset {offset_hours}h {offset_mins}m"),
-            })?;
+        let pretty = serde_json::to_string_pretty(&structured)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        Ok(ToolOutput::with_structured(pretty, structured))
+    }
+}
 
-        let (dt_utc, detected_unit): (DateTime<Utc>, &str) = if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("now")
-        {
+fn timestamp_value(trimmed: &str, options: &ToolOptions) -> ToolResult<serde_json::Value> {
+    let offset_hours = options.get_i64("tz_offset_hours", 0).clamp(-12, 14) as i32;
+    let offset_mins = options.get_i64("tz_offset_minutes", 0).clamp(0, 59) as i32;
+    let total_offset_secs = if offset_hours < 0 {
+        offset_hours * 3600 - offset_mins * 60
+    } else {
+        offset_hours * 3600 + offset_mins * 60
+    };
+    let offset =
+        FixedOffset::east_opt(total_offset_secs).ok_or_else(|| ToolError::InvalidOption {
+            key: "tz_offset_hours".to_owned(),
+            reason: format!("invalid UTC offset {offset_hours}h {offset_mins}m"),
+        })?;
+
+    let (dt_utc, detected_unit): (DateTime<Utc>, &str) =
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("now") {
             (Utc::now(), "now")
         } else if let Some(ft_raw) = trimmed
             .strip_prefix("filetime:")
@@ -184,34 +229,31 @@ impl Tool for TimestampTool {
                 .map(|dt| dt.with_timezone(&Utc))
                 .map_err(|e| {
                     ToolError::InvalidInput(format!(
-                        "expected Unix epoch integer, `filetime:<ticks>`, RFC3339 date, or `now` ({e})"
-                    ))
+                    "expected Unix epoch integer, `filetime:<ticks>`, RFC3339 date, or `now` ({e})"
+                ))
                 })?;
             (dt, "rfc3339")
         };
 
-        let dt_offset = dt_utc.with_timezone(&offset);
-        // Windows FILETIME: 100-nanosecond intervals since 1601-01-01T00:00:00Z
-        let windows_filetime = (dt_utc.timestamp() + 11_644_473_600)
-            .checked_mul(10_000_000)
-            .and_then(|s| s.checked_add((dt_utc.timestamp_subsec_nanos() / 100) as i64));
+    let dt_offset = dt_utc.with_timezone(&offset);
+    // Windows FILETIME: 100-nanosecond intervals since 1601-01-01T00:00:00Z
+    let windows_filetime = (dt_utc.timestamp() + 11_644_473_600)
+        .checked_mul(10_000_000)
+        .and_then(|s| s.checked_add((dt_utc.timestamp_subsec_nanos() / 100) as i64));
 
-        let structured = json!({
-            "detected_unit": detected_unit,
-            "unix_seconds": dt_utc.timestamp(),
-            "unix_millis": dt_utc.timestamp_millis(),
-            "unix_micros": dt_utc.timestamp_micros(),
-            "unix_nanos": dt_utc.timestamp_nanos_opt(),
-            "windows_filetime": windows_filetime,
-            "iso8601_utc": dt_utc.to_rfc3339(),
-            "iso8601_offset": dt_offset.to_rfc3339(),
-            "tz_offset_hours": offset_hours,
-            "tz_offset_minutes": offset_mins,
-        });
-        let pretty = serde_json::to_string_pretty(&structured)
-            .map_err(|e| ToolError::Execution(e.to_string()))?;
-        Ok(ToolOutput::with_structured(pretty, structured))
-    }
+    let structured = json!({
+        "detected_unit": detected_unit,
+        "unix_seconds": dt_utc.timestamp(),
+        "unix_millis": dt_utc.timestamp_millis(),
+        "unix_micros": dt_utc.timestamp_micros(),
+        "unix_nanos": dt_utc.timestamp_nanos_opt(),
+        "windows_filetime": windows_filetime,
+        "iso8601_utc": dt_utc.to_rfc3339(),
+        "iso8601_offset": dt_offset.to_rfc3339(),
+        "tz_offset_hours": offset_hours,
+        "tz_offset_minutes": offset_mins,
+    });
+    Ok(structured)
 }
 
 /// Parses 5-field standard Unix crontab (`0/7=Sun, 1=Mon..6=Sat`) and 6/7-field Quartz Cron
@@ -270,14 +312,22 @@ impl Tool for CronExplainTool {
     }
 
     fn options_schema(&self) -> Vec<OptionSpec> {
-        vec![OptionSpec::int_opt(
-            "count",
-            "Upcoming Runs",
-            "Number of upcoming trigger timestamps to compute",
-            10,
-            Some(1),
-            Some(50),
-        )]
+        vec![
+            OptionSpec::text_opt(
+                "base_time",
+                "Base Time",
+                "RFC 3339 time for upcoming runs, blank uses the current time",
+                "",
+            ),
+            OptionSpec::int_opt(
+                "count",
+                "Upcoming Runs",
+                "Number of upcoming trigger timestamps to compute",
+                10,
+                Some(1),
+                Some(50),
+            ),
+        ]
     }
 
     fn syntax_languages(
@@ -311,8 +361,14 @@ impl Tool for CronExplainTool {
         })?;
 
         let count = options.get_i64("count", 10).clamp(1, 50) as usize;
+        let base = match options.get_str("base_time", "").trim() {
+            "" => Utc::now(),
+            text => DateTime::parse_from_rfc3339(text)
+                .map_err(|e| ToolError::InvalidInput(e.to_string()))?
+                .with_timezone(&Utc),
+        };
         let upcoming: Vec<String> = schedule
-            .upcoming(Utc)
+            .after(&base)
             .take(count)
             .map(|dt| dt.to_rfc3339())
             .collect();

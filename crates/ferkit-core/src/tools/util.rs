@@ -68,3 +68,54 @@ pub(crate) fn extract_pair(input: &ToolInput) -> ToolResult<(String, String)> {
             )
         })
 }
+
+/// Shared Unicode-aware slug rules for URL slugs and Git branch components.
+pub(crate) fn slug(raw: &str, sep: &str, cancel: &crate::CancellationToken) -> ToolResult<String> {
+    let mut slug = String::with_capacity(raw.len());
+    let mut prev_sep = true;
+
+    for (idx, ch) in raw.chars().enumerate() {
+        if idx.is_multiple_of(16_384) {
+            cancel.check()?;
+        }
+        let mapped = fold_latin_accent(ch);
+        if mapped.is_ascii_alphanumeric() {
+            slug.push(mapped.to_ascii_lowercase());
+            prev_sep = false;
+        } else if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                slug.push(lc);
+            }
+            prev_sep = false;
+        } else if !prev_sep {
+            slug.push_str(sep);
+            prev_sep = true;
+        }
+    }
+    while !sep.is_empty() && slug.ends_with(sep) {
+        let new_len = slug.len() - sep.len();
+        slug.truncate(new_len);
+    }
+    Ok(slug)
+}
+
+fn fold_latin_accent(ch: char) -> char {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
+        'ñ' | 'Ñ' => 'n',
+        'ç' | 'Ç' => 'c',
+        'ý' | 'ÿ' | 'Ý' => 'y',
+        other => other,
+    }
+}
+
+/// Welford's recurrence for a running mean and sum of squared deviations.
+pub(crate) fn update_moments(mean: &mut f64, m2: &mut f64, count: usize, x: f64) {
+    let delta = x - *mean;
+    *mean += delta / count as f64;
+    *m2 += delta * (x - *mean);
+}

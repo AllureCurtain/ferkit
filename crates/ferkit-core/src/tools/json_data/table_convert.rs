@@ -4,7 +4,8 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{json, Map, Value};
+use crate::tools::table::{render_delimited, render_json, TableData};
+use serde_json::{json, Value};
 
 use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
@@ -58,7 +59,7 @@ impl Tool for TableConvertTool {
                 "from",
                 "Input Format",
                 "Source table format (`auto` detects JSON, Markdown table, TSV, or CSV)",
-                vec!["auto", "json", "csv", "tsv", "markdown"],
+                vec!["auto", "json", "csv", "tsv", "excel-clipboard", "markdown"],
                 "auto",
             ),
             OptionSpec::select_opt(
@@ -73,6 +74,8 @@ impl Tool for TableConvertTool {
                     "sql-insert",
                     "csv",
                     "tsv",
+                    "excel-clipboard",
+                    "latex",
                     "json",
                 ],
                 "markdown",
@@ -123,7 +126,8 @@ impl Tool for TableConvertTool {
             "markdown" => "md",
             "html" => "html",
             "csv" => "csv",
-            "tsv" => "tsv",
+            "tsv" | "excel-clipboard" => "tsv",
+            "latex" => "tex",
             "json" => "json",
             "sql-insert" => "sql",
             _ => "txt",
@@ -163,6 +167,7 @@ impl Tool for TableConvertTool {
             "json" => parse_json_table(&raw)?,
             "csv" => parse_delimited_table(&raw, b',')?,
             "tsv" => parse_delimited_table(&raw, b'\t')?,
+            "excel-clipboard" => parse_cells(raw.trim_start_matches('\u{feff}'), b'\t', false)?,
             "markdown" => parse_markdown_table(&raw)?,
             other => {
                 return Err(ToolError::InvalidOption {
@@ -185,6 +190,8 @@ impl Tool for TableConvertTool {
             "sql-insert" => render_sql_insert(&table, table_name),
             "csv" => render_delimited(&table, b',')?,
             "tsv" => render_delimited(&table, b'\t')?,
+            "excel-clipboard" => crate::tools::table::render_excel_clipboard(&table)?,
+            "latex" => render_latex(&table, align),
             "json" => render_json(&table)?,
             other => {
                 return Err(ToolError::InvalidOption {
@@ -205,11 +212,6 @@ impl Tool for TableConvertTool {
             }),
         ))
     }
-}
-
-struct TableData {
-    headers: Vec<String>,
-    rows: Vec<Vec<String>>,
 }
 
 fn detect_table_format(raw: &str) -> &'static str {
@@ -293,6 +295,16 @@ fn value_to_cell(v: &Value) -> String {
 }
 
 fn parse_delimited_table(raw: &str, delim: u8) -> ToolResult<TableData> {
+    parse_cells(raw, delim, true)
+}
+fn parse_cells(raw: &str, delim: u8, trim: bool) -> ToolResult<TableData> {
+    let cell = |s: &str| {
+        if trim {
+            s.trim().to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delim)
         .flexible(true)
@@ -301,7 +313,7 @@ fn parse_delimited_table(raw: &str, delim: u8) -> ToolResult<TableData> {
         .headers()
         .map_err(|e| ToolError::InvalidInput(format!("table header parse error: {e}")))?
         .iter()
-        .map(|s| s.trim().to_owned())
+        .map(cell)
         .collect();
     if headers.is_empty() {
         return Err(ToolError::InvalidInput("empty delimited table".to_owned()));
@@ -310,13 +322,53 @@ fn parse_delimited_table(raw: &str, delim: u8) -> ToolResult<TableData> {
     for rec in rdr.records() {
         let rec =
             rec.map_err(|e| ToolError::InvalidInput(format!("table row parse error: {e}")))?;
-        let mut row: Vec<String> = rec.iter().map(|s| s.trim().to_owned()).collect();
+        let mut row: Vec<String> = rec.iter().map(cell).collect();
         row.resize(headers.len(), String::new());
         rows.push(row);
     }
     Ok(TableData { headers, rows })
 }
 
+fn render_latex(table: &TableData, align: &str) -> String {
+    let col = match align {
+        "right" => "r",
+        "center" => "c",
+        _ => "l",
+    };
+    let mut out = format!(
+        "\\begin{{tabular}}{{{}}}\n",
+        col.repeat(table.headers.len())
+    );
+    for (i, row) in std::iter::once(&table.headers)
+        .chain(&table.rows)
+        .enumerate()
+    {
+        for (j, cell) in row.iter().enumerate() {
+            if j > 0 {
+                out.push_str(" & ");
+            }
+            for ch in cell.chars() {
+                match ch {
+                    '\\' => out.push_str(r"\textbackslash{}"),
+                    '^' => out.push_str(r"\textasciicircum{}"),
+                    '~' => out.push_str(r"\textasciitilde{}"),
+                    '&' | '%' | '$' | '#' | '_' | '{' | '}' => {
+                        out.push('\\');
+                        out.push(ch);
+                    }
+                    '\n' | '\r' => out.push(' '),
+                    _ => out.push(ch),
+                }
+            }
+        }
+        out.push_str(" \\\\\n");
+        if i == 0 {
+            out.push_str("\\hline\n");
+        }
+    }
+    out.push_str(r"\end{tabular}");
+    out
+}
 fn parse_markdown_table(raw: &str) -> ToolResult<TableData> {
     let lines: Vec<&str> = raw
         .lines()
@@ -506,37 +558,6 @@ fn render_html(table: &TableData) -> String {
     }
     out.push_str("  </tbody>\n</table>");
     out
-}
-
-fn render_delimited(table: &TableData, delim: u8) -> ToolResult<String> {
-    let mut wtr = csv::WriterBuilder::new()
-        .delimiter(delim)
-        .from_writer(Vec::new());
-    wtr.write_record(&table.headers)
-        .map_err(|e| ToolError::Execution(e.to_string()))?;
-    for row in &table.rows {
-        wtr.write_record(row)
-            .map_err(|e| ToolError::Execution(e.to_string()))?;
-    }
-    let bytes = wtr
-        .into_inner()
-        .map_err(|e| ToolError::Execution(e.to_string()))?;
-    String::from_utf8(bytes)
-        .map(|s| s.trim_end().to_owned())
-        .map_err(|e| ToolError::Execution(e.to_string()))
-}
-
-fn render_json(table: &TableData) -> ToolResult<String> {
-    let mut arr = Vec::with_capacity(table.rows.len());
-    for row in &table.rows {
-        let mut obj = Map::new();
-        for (i, h) in table.headers.iter().enumerate() {
-            let cell = row.get(i).cloned().unwrap_or_default();
-            obj.insert(h.clone(), Value::String(cell));
-        }
-        arr.push(Value::Object(obj));
-    }
-    serde_json::to_string_pretty(&arr).map_err(|e| ToolError::Execution(e.to_string()))
 }
 
 fn transpose_table(table: TableData) -> TableData {

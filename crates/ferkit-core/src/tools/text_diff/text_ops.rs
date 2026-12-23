@@ -245,46 +245,20 @@ impl Tool for SlugifyTool {
         cancel.check()?;
         let sep = options.get_str("separator", "-");
         let raw = input.try_borrow_text()?;
-        let mut slug = String::with_capacity(raw.len());
-        let mut prev_sep = true;
-
-        for (idx, ch) in raw.chars().enumerate() {
-            if idx.is_multiple_of(16_384) {
-                cancel.check()?;
-            }
-            let mapped = fold_latin_accent(ch);
-            if mapped.is_ascii_alphanumeric() {
-                slug.push(mapped.to_ascii_lowercase());
-                prev_sep = false;
-            } else if ch.is_alphanumeric() {
-                for lc in ch.to_lowercase() {
-                    slug.push(lc);
-                }
-                prev_sep = false;
-            } else if !prev_sep {
-                slug.push_str(sep);
-                prev_sep = true;
-            }
-        }
-        while slug.ends_with(sep) {
-            let new_len = slug.len() - sep.len();
-            slug.truncate(new_len);
-        }
-        Ok(ToolOutput::text(slug))
+        Ok(ToolOutput::text(crate::tools::util::slug(
+            &raw, sep, cancel,
+        )?))
     }
 }
 
-fn fold_latin_accent(ch: char) -> char {
-    match ch {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => 'a',
-        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
-        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => 'o',
-        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
-        'ñ' | 'Ñ' => 'n',
-        'ç' | 'Ç' => 'c',
-        'ý' | 'ÿ' | 'Ý' => 'y',
-        other => other,
+fn column_value<'a>(line: &'a str, column: usize, sep: &str) -> &'a str {
+    if column == 0 {
+        return line;
+    }
+    if sep.is_empty() {
+        line.split_whitespace().nth(column - 1).unwrap_or_default()
+    } else {
+        line.split(sep).nth(column - 1).unwrap_or_default()
     }
 }
 
@@ -337,7 +311,7 @@ impl Tool for LineToolsTool {
                 "sort",
                 "Sort Order",
                 "Line ordering mode",
-                vec!["none", "asc", "desc", "numeric", "length"],
+                vec!["none", "asc", "desc", "numeric", "length", "shuffle"],
                 "asc",
             ),
             OptionSpec::bool_opt(
@@ -346,6 +320,23 @@ impl Tool for LineToolsTool {
                 "Reverse the resulting line order",
                 false,
             ),
+            OptionSpec::int_opt(
+                "sort_column",
+                "Sort Column",
+                "One-based column number, zero sorts complete lines",
+                0,
+                Some(0),
+                Some(10000),
+            ),
+            OptionSpec::text_opt(
+                "separator",
+                "Separator",
+                "Column delimiter, empty splits on whitespace",
+                "",
+            ),
+            OptionSpec::int_opt("seed", "Seed", "Repeatable shuffle seed", 42, Some(0), None),
+            OptionSpec::text_opt("prefix", "Prefix", "Prepend to each output line", ""),
+            OptionSpec::text_opt("suffix", "Suffix", "Append to each output line", ""),
             OptionSpec::bool_opt(
                 "number_lines",
                 "Number Lines",
@@ -394,22 +385,44 @@ impl Tool for LineToolsTool {
         }
 
         cancel.check()?;
+        let column = options.get_i64("sort_column", 0) as usize;
+        let sep = options.get_str("separator", "");
         match sort_mode {
-            "asc" => lines.sort(),
-            "desc" => lines.sort_by(|a, b| b.cmp(a)),
-            "numeric" => lines.sort_by(|a, b| {
-                let na = a.trim().parse::<f64>().unwrap_or(f64::MAX);
-                let nb = b.trim().parse::<f64>().unwrap_or(f64::MAX);
-                na.total_cmp(&nb).then_with(|| a.cmp(b))
+            "shuffle" => {
+                use rand::{seq::SliceRandom, SeedableRng};
+                lines.shuffle(&mut rand::rngs::StdRng::seed_from_u64(
+                    options.get_i64("seed", 42) as u64,
+                ));
+            }
+            "none" => {}
+            _ => lines.sort_by(|left, right| {
+                let a = column_value(left, column, sep);
+                let b = column_value(right, column, sep);
+                match sort_mode {
+                    "desc" => b.cmp(a),
+                    "numeric" => {
+                        let na = a.trim().parse::<f64>().unwrap_or(f64::MAX);
+                        let nb = b.trim().parse::<f64>().unwrap_or(f64::MAX);
+                        na.total_cmp(&nb).then_with(|| a.cmp(b))
+                    }
+                    "length" => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
+                    _ => a.cmp(b),
+                }
             }),
-            "length" => lines.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b))),
-            _ => {}
         }
 
         if reverse {
             lines.reverse();
         }
 
+        let prefix = options.get_str("prefix", "");
+        let suffix = options.get_str("suffix", "");
+        if !prefix.is_empty() || !suffix.is_empty() {
+            for line in &mut lines {
+                cancel.check()?;
+                *line = format!("{prefix}{line}{suffix}");
+            }
+        }
         if number_lines {
             lines = lines
                 .into_iter()

@@ -59,6 +59,28 @@ impl Tool for JsonFormatTool {
 
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![
+            OptionSpec::select_opt(
+                "key_order",
+                "Key Order",
+                "Override sort_keys with natural or descending order",
+                vec!["default", "natural", "descending", "natural-desc"],
+                "default",
+            ),
+            OptionSpec::select_opt(
+                "output_format",
+                "Output Format",
+                "JSON or JSON5 with identifier keys",
+                vec!["json", "json5"],
+                "json",
+            ),
+            OptionSpec::int_opt(
+                "collapse_depth",
+                "Collapse Depth",
+                "Render nested values inline at this depth, zero disables folding",
+                0,
+                Some(0),
+                Some(128),
+            ),
             OptionSpec::int_opt(
                 "indent",
                 "Indent Spaces",
@@ -89,6 +111,13 @@ impl Tool for JsonFormatTool {
         (Some("json"), Some("json"))
     }
 
+    fn output_extension(&self, o: &ToolOptions) -> &'static str {
+        if o.get_str("output_format", "") == "json5" {
+            "json5"
+        } else {
+            "json"
+        }
+    }
     fn sample_input(&self) -> Option<ToolSample> {
         Some(ToolSample::single(
             r#"{"name":"FerKit","engine":"GPUI","fast":true,"tools":["json","diff","jwt","mcp"]}"#,
@@ -120,15 +149,30 @@ impl Tool for JsonFormatTool {
 
         cancel.check()?;
         let sort_keys = options.get_bool("sort_keys", false);
-        if sort_keys {
-            value = sort_value_keys(value, cancel)?;
+        let order = options.get_str("key_order", "default");
+        if sort_keys || order != "default" {
+            value = sort_value_keys(value, order, cancel)?;
         }
 
         let minify = options.get_bool("minify", false);
         let indent = options.get_i64("indent", 2).clamp(0, 8) as usize;
 
         cancel.check()?;
-        let formatted = if minify || indent == 0 {
+        let depth = options.get_i64("collapse_depth", 0).max(0) as usize;
+        let json5 = options.get_str("output_format", "json") == "json5";
+        let formatted = if json5 || depth > 0 {
+            let mut out = String::new();
+            render_nested(
+                &value,
+                &mut out,
+                0,
+                if minify { 0 } else { indent },
+                depth,
+                json5,
+                cancel,
+            )?;
+            out
+        } else if minify || indent == 0 {
             serde_json::to_string(&value)
                 .map_err(|e| ToolError::Execution(format!("JSON serialize error: {e}")))?
         } else if indent == 2 {
@@ -175,22 +219,31 @@ fn looks_like_truncated_json_prefix(s: &str) -> bool {
     }
 }
 
-fn sort_value_keys(value: Value, cancel: &CancellationToken) -> ToolResult<Value> {
+fn sort_value_keys(value: Value, order: &str, cancel: &CancellationToken) -> ToolResult<Value> {
     cancel.check()?;
     match value {
         Value::Object(map) => {
             let mut entries: Vec<(String, Value)> = map.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            entries.sort_by(|a, b| {
+                if order.starts_with("natural") {
+                    natural_cmp(&a.0, &b.0)
+                } else {
+                    a.0.cmp(&b.0)
+                }
+            });
+            if matches!(order, "descending" | "natural-desc") {
+                entries.reverse();
+            }
             let mut sorted = Map::with_capacity(entries.len());
             for (k, v) in entries {
-                sorted.insert(k, sort_value_keys(v, cancel)?);
+                sorted.insert(k, sort_value_keys(v, order, cancel)?);
             }
             Ok(Value::Object(sorted))
         }
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(sort_value_keys(item, cancel)?);
+                out.push(sort_value_keys(item, order, cancel)?);
             }
             Ok(Value::Array(out))
         }
@@ -357,4 +410,106 @@ fn jaq_val_to_serde(val: &Val) -> Value {
             Value::Object(obj)
         }
     }
+}
+
+fn natural_cmp(mut a: &str, mut b: &str) -> std::cmp::Ordering {
+    while !a.is_empty() && !b.is_empty() {
+        let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+        let (n, m) = (digits(a), digits(b));
+        if n > 0 && m > 0 {
+            let x = a[..n].trim_start_matches('0');
+            let y = b[..m].trim_start_matches('0');
+            let order = x
+                .len()
+                .cmp(&y.len())
+                .then_with(|| x.cmp(y))
+                .then_with(|| n.cmp(&m));
+            if !order.is_eq() {
+                return order;
+            }
+            a = &a[n..];
+            b = &b[m..];
+        } else {
+            let mut x = a.chars();
+            let mut y = b.chars();
+            let order = x.next().cmp(&y.next());
+            if !order.is_eq() {
+                return order;
+            }
+            a = x.as_str();
+            b = y.as_str();
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+fn render_nested(
+    value: &Value,
+    out: &mut String,
+    depth: usize,
+    indent: usize,
+    fold: usize,
+    json5: bool,
+    cancel: &CancellationToken,
+) -> ToolResult<()> {
+    cancel.check()?;
+    let indent = if fold > 0 && depth >= fold { 0 } else { indent };
+    let newline = |out: &mut String, level: usize| {
+        if indent > 0 {
+            out.push('\n');
+            out.push_str(&" ".repeat(indent * level));
+        }
+    };
+    let (open, close) = if value.is_object() {
+        ('{', '}')
+    } else if value.is_array() {
+        ('[', ']')
+    } else {
+        out.push_str(&value.to_string());
+        return Ok(());
+    };
+    out.push(open);
+    let mut first = true;
+    let mut item = |key: Option<&str>, v: &Value| -> ToolResult<()> {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        newline(out, depth + 1);
+        if let Some(key) = key {
+            if json5
+                && key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            {
+                out.push_str(key);
+            } else {
+                out.push_str(&Value::String(key.into()).to_string());
+            }
+            out.push(':');
+            if indent > 0 {
+                out.push(' ');
+            }
+        }
+        render_nested(v, out, depth + 1, indent, fold, json5, cancel)
+    };
+    match value {
+        Value::Object(m) => {
+            for (k, v) in m {
+                item(Some(k), v)?;
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                item(None, v)?;
+            }
+        }
+        _ => {}
+    }
+    if !first {
+        newline(out, depth);
+    }
+    out.push(close);
+    Ok(())
 }

@@ -2,6 +2,7 @@
 
 pub mod base_codec;
 pub mod byte_codec;
+pub mod charset_convert;
 pub mod classic_cipher;
 pub mod codec_extra;
 pub mod cookie_parse;
@@ -12,6 +13,7 @@ pub mod text_binary;
 
 pub use base_codec::BaseCodecTool;
 pub use byte_codec::ByteCodecTool;
+pub use charset_convert::CharsetConvertTool;
 pub use classic_cipher::ClassicCipherTool;
 pub use codec_extra::GzipCompressTool;
 pub use codec_extra::GzipDecompressTool;
@@ -55,4 +57,5 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(byte_codec::ByteCodecTool);
     registry.register(email_inspect::EmailInspectTool);
     registry.register(cookie_parse::CookieParseTool);
+    registry.register(charset_convert::CharsetConvertTool);
 }

@@ -10,9 +10,9 @@ use ferkit_core::{
 use serde_json::json;
 
 #[test]
-fn registry_contains_112_unique_tools_across_all_8_categories() {
+fn registry_contains_unique_tools_across_all_categories() {
     let reg = ToolRegistry::with_builtin_tools();
-    assert_eq!(reg.list().len(), 112);
+    assert_eq!(reg.list().len(), ferkit_core::FULL_TOOL_COUNT);
 
     let mut ids = HashSet::new();
     let mut alias_set = HashSet::new();
@@ -64,12 +64,23 @@ fn registry_contains_112_unique_tools_across_all_8_categories() {
             "list-compare",
             "json-schema-validate",
             "text-similarity",
+            "text-template",
+            "yaml-diff",
+            "code-diff",
+            "openapi-diff",
+            "csv-diff",
+            "image-diff",
+            "image-watermark",
+            "directory-diff",
+            "package-diff",
+            "csv-join",
+            "file-compare",
             "sql-bind",
             "env-diff",
         ])
     );
 
-    // All 8 categories in ToolCategory::ALL must be populated and round-trip via from_slug.
+    // All categories in ToolCategory::ALL must be populated and round-trip via from_slug.
     let grouped = reg.by_category();
     assert_eq!(grouped.len(), ToolCategory::ALL.len());
     for cat in ToolCategory::ALL {

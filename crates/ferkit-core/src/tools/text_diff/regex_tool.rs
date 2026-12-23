@@ -69,6 +69,7 @@ impl Tool for RegexTestTool {
                 "Replacement template (`$1`, `$name`); setting a non-empty value also enables replacement output",
                 "",
             ),
+            OptionSpec::select_opt("output","Output","Export captured matches as a table or JSON lines",vec!["json","csv","jsonl"],"json"),
             OptionSpec::int_opt(
                 "max_matches",
                 "Max Matches",
@@ -87,6 +88,16 @@ impl Tool for RegexTestTool {
         (None, Some("json"))
     }
 
+    fn output_extension(&self, o: &ToolOptions) -> &'static str {
+        if o.get_bool("replace_mode", false) || !o.get_str("replace_with", "").is_empty() {
+            return "txt";
+        }
+        match o.get_str("output", "json") {
+            "csv" => "csv",
+            "jsonl" => "jsonl",
+            _ => "json",
+        }
+    }
     fn sample_input(&self) -> Option<ToolSample> {
         Some(ToolSample::single(
             "ferkit-0.1.0\nferkit-cli-0.1.0\ngpui-kit-1.0.0\n",
@@ -158,7 +169,7 @@ impl Tool for RegexTestTool {
             .then(|| re.replace_all(&haystack, replace_with).into_owned());
 
         let count = matches_json.len();
-        let structured = json!({
+        let mut structured = json!({
             "pattern": pattern,
             "match_count": count,
             "truncated": truncated,
@@ -166,9 +177,47 @@ impl Tool for RegexTestTool {
             "replaced": replaced,
         });
 
-        let text = match &replaced {
-            Some(rep) => rep.clone(),
-            None => serde_json::to_string_pretty(&structured)
+        let text = match (&replaced, options.get_str("output", "json")) {
+            (Some(rep), _) => rep.clone(),
+            (None, "jsonl") => matches_json
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            (None, "csv") => {
+                structured["format"] = json!("csv");
+                let mut writer = csv::Writer::from_writer(Vec::new());
+                let mut headers = vec!["start".to_owned(), "end".into(), "match".into()];
+                for (i, name) in group_names.iter().enumerate().skip(1) {
+                    headers.push(name.map_or_else(|| format!("group_{i}"), str::to_owned));
+                }
+                let err = |e: csv::Error| ToolError::Execution(e.to_string());
+                writer.write_record(headers).map_err(err)?;
+                for m in &matches_json {
+                    cancel.check()?;
+                    let mut record = vec![
+                        m["start"].to_string(),
+                        m["end"].to_string(),
+                        m["match"].as_str().unwrap_or_default().to_owned(),
+                    ];
+                    record.resize(2 + group_names.len(), String::new());
+                    for group in m["groups"].as_array().into_iter().flatten() {
+                        if let (Some(index), Some(text)) =
+                            (group["index"].as_u64(), group["text"].as_str())
+                        {
+                            record[2 + index as usize] = text.to_owned();
+                        }
+                    }
+                    writer.write_record(record).map_err(err)?;
+                }
+                String::from_utf8(
+                    writer
+                        .into_inner()
+                        .map_err(|e| ToolError::Execution(e.to_string()))?,
+                )
+                .map_err(|e| ToolError::Execution(e.to_string()))?
+            }
+            _ => serde_json::to_string_pretty(&structured)
                 .map_err(|e| ToolError::Execution(e.to_string()))?,
         };
 

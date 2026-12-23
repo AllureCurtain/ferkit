@@ -11,6 +11,7 @@ use crate::tool::{Confidence, Tool, ToolCategory, ToolInput, ToolOutput, ToolSam
 
 /// Parses shell `curl` commands into structured JSON or JavaScript/TypeScript `fetch()` snippets.
 pub struct CurlParseTool;
+mod generators;
 
 impl Tool for CurlParseTool {
     fn id(&self) -> &'static str {
@@ -58,7 +59,19 @@ impl Tool for CurlParseTool {
             "target",
             "Output Format",
             "Emit JSON, TypeScript `fetch()`, Rust `reqwest`, Python `requests`, or Go `net/http`",
-            vec!["json", "fetch", "reqwest", "python-requests", "go-http"],
+            vec![
+                "json",
+                "fetch",
+                "reqwest",
+                "python-requests",
+                "go-http",
+                "java-okhttp",
+                "kotlin",
+                "swift",
+                "axios",
+                "php",
+                "csharp",
+            ],
             "json",
         )]
     }
@@ -68,7 +81,12 @@ impl Tool for CurlParseTool {
         options: &ToolOptions,
     ) -> (Option<&'static str>, Option<&'static str>) {
         let out_lang = match options.get_str("target", "json") {
-            "fetch" => Some("javascript"),
+            "fetch" | "axios" => Some("javascript"),
+            "java-okhttp" => Some("java"),
+            "kotlin" => Some("kotlin"),
+            "csharp" => Some("csharp"),
+            "php" => Some("php"),
+            "swift" => Some("swift"),
             "reqwest" => Some("rust"),
             "python-requests" => Some("python"),
             "go-http" => Some("go"),
@@ -387,13 +405,21 @@ impl Tool for CurlParseTool {
             "headers": headers,
             "body": body,
             "body_json": parsed_body_json,
-            "form": (!form_parts.is_empty()).then_some(form_parts),
+            "form": (!form_parts.is_empty()).then_some(&form_parts),
             "follow_redirects": follow_redirects,
             "insecure_tls": insecure,
         });
 
         let target = options.get_str("target", "json");
         let text = match target {
+            "java-okhttp" | "kotlin" | "swift" | "axios" | "php" | "csharp" => generators::render(
+                target,
+                &resolved_method,
+                &target_url,
+                &headers,
+                body.as_deref(),
+                &form_parts,
+            )?,
             "fetch" => {
                 render_fetch_snippet(&resolved_method, &target_url, &headers, body.as_deref())?
             }

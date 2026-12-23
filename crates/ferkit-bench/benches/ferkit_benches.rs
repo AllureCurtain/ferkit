@@ -43,6 +43,13 @@ fn bench_json_data(c: &mut Criterion) {
     let reg = ToolRegistry::with_builtin_tools();
     let cancel = CancellationToken::new();
     let mut group = c.benchmark_group("json_data");
+    let payload = "{\"n\":1}\n".repeat(100_000);
+    group.throughput(Throughput::Bytes(payload.len() as u64));
+    let input = ToolInput::from_text(payload);
+    let (tool, opts) = tool_with_options(&reg, "jsonl-convert", &[]);
+    group.bench_function("jsonl-convert-100k", |b| {
+        b.iter(|| black_box(tool.execute(&input, &opts, &cancel).expect("jsonl-convert")))
+    });
 
     let payload = synthesize_large_json(10 * MIB);
     let payload_bytes = payload.len() as u64;
@@ -299,6 +306,18 @@ fn bench_text_diff(c: &mut Criterion) {
     let reg = ToolRegistry::with_builtin_tools();
     let cancel = CancellationToken::new();
     let mut group = c.benchmark_group("text_diff");
+    let payload = "e\u{301}👩‍💻".repeat(100_000);
+    group.throughput(Throughput::Bytes(payload.len() as u64));
+    let input = ToolInput::from_text(payload);
+    let (tool, opts) = tool_with_options(&reg, "unicode-inspect", &[]);
+    group.bench_function("unicode-inspect-100k", |b| {
+        b.iter(|| {
+            black_box(
+                tool.execute(&input, &opts, &cancel)
+                    .expect("unicode-inspect"),
+            )
+        })
+    });
 
     let (left, right) = synthesize_large_diff_pair(100_000, 250);
     let diff_bytes = (left.len() + right.len()) as u64;

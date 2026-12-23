@@ -201,7 +201,7 @@ impl Pipeline {
             });
         }
 
-        let mut owned_input: Option<ToolInput> = None;
+        let mut previous: Option<ToolOutput> = None;
         let mut last_output: Option<ToolOutput> = None;
         let mut traces = Vec::with_capacity(self.steps.len());
         let last_idx = self.steps.len() - 1;
@@ -227,7 +227,25 @@ impl Pipeline {
                     source: Box::new(err),
                 })?;
 
-            let step_input = owned_input.as_ref().unwrap_or(initial_input);
+            let owned_input;
+            let step_input = if opts.get_str("input_encoding", "") == "previous-binary" {
+                let attachment = previous.take().and_then(|out| out.binary).ok_or_else(|| {
+                    ToolError::PipelineStep {
+                        step: step_num,
+                        tool: tool.id().to_owned(),
+                        source: Box::new(ToolError::InvalidInput(
+                            "previous step has no binary attachment".into(),
+                        )),
+                    }
+                })?;
+                owned_input = ToolInput::Bytes(attachment.bytes);
+                &owned_input
+            } else if let Some(out) = previous.take() {
+                owned_input = ToolInput::Text(out.text);
+                &owned_input
+            } else {
+                initial_input
+            };
             let step_start = Instant::now();
             let out = tool
                 .execute(step_input, &opts, cancel)
@@ -243,7 +261,15 @@ impl Pipeline {
 
             let output_bytes = out.text.len();
             let captured = if capture_step_outputs {
-                out.text.clone()
+                if idx < last_idx && out.text.len() > 64 * 1024 {
+                    let mut end = 64 * 1024;
+                    while !out.text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    format!("{}…", &out.text[..end])
+                } else {
+                    out.text.clone()
+                }
             } else {
                 String::new()
             };
@@ -256,7 +282,7 @@ impl Pipeline {
             });
 
             if idx < last_idx {
-                owned_input = Some(ToolInput::from_text(out.text));
+                previous = Some(out);
             } else {
                 last_output = Some(out);
             }

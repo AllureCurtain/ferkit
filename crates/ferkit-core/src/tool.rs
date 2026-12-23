@@ -25,11 +25,14 @@ pub enum ToolCategory {
     FormatDev,
     TimeSchedule,
     Generator,
+    TableData,
+    ImageDesign,
+    FileDocs,
 }
 
 impl ToolCategory {
     /// All built-in categories in canonical display order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::JsonData,
         Self::Codec,
         Self::CryptoAuth,
@@ -38,6 +41,9 @@ impl ToolCategory {
         Self::FormatDev,
         Self::TimeSchedule,
         Self::Generator,
+        Self::TableData,
+        Self::ImageDesign,
+        Self::FileDocs,
     ];
 
     pub fn slug(&self) -> &'static str {
@@ -50,6 +56,9 @@ impl ToolCategory {
             Self::FormatDev => "format-dev",
             Self::TimeSchedule => "time-schedule",
             Self::Generator => "generator",
+            Self::TableData => "table-data",
+            Self::ImageDesign => "image-design",
+            Self::FileDocs => "file-docs",
         }
     }
 
@@ -68,6 +77,9 @@ impl ToolCategory {
             Self::FormatDev => "SQL, XML, Markdown & Base",
             Self::TimeSchedule => "Time & Cron",
             Self::Generator => "IDs, QR & Generators",
+            Self::TableData => "Tables & Data Analysis",
+            Self::ImageDesign => "Images & Design",
+            Self::FileDocs => "Files & Documents",
         }
     }
 }
@@ -99,6 +111,24 @@ impl Confidence {
     }
 }
 
+/// One side of a binary comparison. Files remain lazy until the worker opens them.
+#[derive(Debug, Clone)]
+pub enum BinarySource {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+impl BinarySource {
+    pub fn from_inline(text: &str) -> ToolResult<Self> {
+        if let Some((_, payload)) = crate::tools::util::strip_data_uri(text.trim()) {
+            return crate::tools::util::decode_base64_auto(payload)
+                .map(Self::Bytes)
+                .map_err(|e| ToolError::InvalidInput(e.to_string()));
+        }
+        Ok(Self::Bytes(text.as_bytes().to_vec()))
+    }
+}
+
 /// Input payload accepted by a tool.
 ///
 /// Supports O(1)-cloned `Rope` buffers from GPUI large-text editors, streaming `File` handles
@@ -116,6 +146,10 @@ pub enum ToolInput {
     Pair {
         left: String,
         right: String,
+    },
+    BinaryPair {
+        left: BinarySource,
+        right: BinarySource,
     },
     RopePair {
         left: Rope,
@@ -176,6 +210,9 @@ impl ToolInput {
                 })?;
                 Ok(Cow::Owned(text))
             }
+            Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
+                "Expected a single input, received a binary pair".into(),
+            )),
             Self::Pair { left, right } => {
                 Ok(Cow::Owned(format!("{left}\n---FERKIT_SPLIT---\n{right}")))
             }
@@ -214,6 +251,9 @@ impl ToolInput {
             Self::File(path) => std::fs::read(path).map_err(|e| {
                 ToolError::InvalidInput(format!("failed to read file `{}`: {e}", path.display()))
             }),
+            Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
+                "Expected a single input, received a binary pair".into(),
+            )),
             Self::Pair { left, right } => {
                 let mut out = Vec::with_capacity(left.len() + right.len() + 20);
                 out.extend_from_slice(left.as_bytes());
@@ -253,7 +293,11 @@ impl ToolInput {
             Self::Text(s) => Some(s.as_str()),
             Self::Rope(r) => r.as_str(),
             Self::Bytes(b) => std::str::from_utf8(b).ok(),
-            Self::Stdin | Self::File(_) | Self::Pair { .. } | Self::RopePair { .. } => None,
+            Self::BinaryPair { .. }
+            | Self::Stdin
+            | Self::File(_)
+            | Self::Pair { .. }
+            | Self::RopePair { .. } => None,
         }
     }
 
@@ -274,6 +318,9 @@ impl ToolInput {
             Self::Bytes(b) => f(b.as_slice()),
             Self::Stdin => stream_chunks(std::io::stdin().lock(), "stdin", &mut f),
             Self::File(path) => stream_file_chunks(path, &mut f),
+            Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
+                "Expected a single input, received a binary pair".into(),
+            )),
             Self::Pair { left, right } => {
                 f(left.as_bytes())?;
                 f(b"\n---FERKIT_SPLIT---\n")?;
@@ -314,6 +361,9 @@ impl ToolInput {
                 })?;
                 Ok(Rope::from_str(&text))
             }
+            Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
+                "Cannot convert a binary pair to text".into(),
+            )),
             Self::Pair { left, .. } => Ok(Rope::from_str(left)),
             Self::RopePair { left, .. } => Ok(left.clone()),
         }
@@ -478,6 +528,9 @@ pub struct ToolOutput {
     /// Optional raw binary payload (PNG, JPEG, WebP, SVG, etc.) for direct export / MCP ImageContent.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub binary: Option<BinaryOutput>,
+    /// Desktop-only rendering of textual output such as CSS. Never exported as an attachment.
+    #[serde(skip)]
+    pub preview_png: Option<Vec<u8>>,
 }
 
 impl ToolOutput {
@@ -486,6 +539,7 @@ impl ToolOutput {
             text: text.into(),
             structured: None,
             binary: None,
+            preview_png: None,
         }
     }
 
@@ -494,6 +548,7 @@ impl ToolOutput {
             text: text.into(),
             structured: Some(structured),
             binary: None,
+            preview_png: None,
         }
     }
 
@@ -581,6 +636,11 @@ pub trait Tool: Send + Sync {
     /// Returns `true` when the tool takes two paired inputs (`left` and `right`),
     /// such as `text-diff`, `json-diff`, `list-compare`, or `json-schema-validate`.
     fn is_two_pane(&self) -> bool {
+        false
+    }
+
+    /// Keep file sources and arbitrary bytes intact for binary comparisons.
+    fn accepts_binary_pair(&self) -> bool {
         false
     }
 

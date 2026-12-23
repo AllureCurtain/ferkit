@@ -123,12 +123,12 @@ impl Tool for MarkdownHtmlTool {
     }
 }
 
-fn parse_mdast(raw: &str) -> ToolResult<mdast::Node> {
+pub(super) fn parse_mdast(raw: &str) -> ToolResult<mdast::Node> {
     to_mdast(raw, &ParseOptions::gfm())
         .map_err(|err| ToolError::InvalidInput(format!("markdown parse error: {err}")))
 }
 
-fn render_markdown_to_html(raw: &str) -> ToolResult<String> {
+pub(super) fn render_markdown_to_html(raw: &str) -> ToolResult<String> {
     // GFM options keep `allow_dangerous_html = false` and `allow_dangerous_protocol = false`,
     // so raw HTML is escaped and `javascript:` / `data:` URLs are dropped.
     let options = Options {
@@ -229,7 +229,7 @@ fn strip_html_tags(fragment: &str) -> String {
     text
 }
 
-fn collect_headings(
+pub(super) fn collect_headings(
     node: &mdast::Node,
     out: &mut Vec<(u8, String)>,
     cancel: &CancellationToken,
@@ -358,7 +358,7 @@ fn tidy_plain_text(raw: &str) -> String {
     lines.join("\n")
 }
 
-fn slugify_anchor(title: &str) -> String {
+pub(super) fn slugify_anchor(title: &str) -> String {
     let mut slug = String::new();
     for ch in title.chars() {
         if ch.is_alphanumeric() {

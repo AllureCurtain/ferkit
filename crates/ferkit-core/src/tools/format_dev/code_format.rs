@@ -63,7 +63,17 @@ impl Tool for CodeFormatTool {
                 "language",
                 "Language",
                 "Source language (`auto` infers HTML, CSS, or JavaScript)",
-                vec!["auto", "css", "html", "js"],
+                vec![
+                    "auto",
+                    "css",
+                    "html",
+                    "js",
+                    "typescript",
+                    "ts",
+                    "jsx",
+                    "tsx",
+                    "scss",
+                ],
                 "auto",
             ),
             OptionSpec::select_opt(
@@ -91,7 +101,9 @@ impl Tool for CodeFormatTool {
         let lang = match options.get_str("language", "auto") {
             "css" => Some("css"),
             "html" => Some("html"),
-            "js" => Some("javascript"),
+            "js" | "jsx" => Some("javascript"),
+            "typescript" | "ts" | "tsx" => Some("typescript"),
+            "scss" => Some("css"),
             _ => None,
         };
         (lang, lang)
@@ -120,6 +132,51 @@ impl Tool for CodeFormatTool {
         };
 
         let result = match (lang, mode) {
+            ("typescript" | "ts" | "tsx" | "jsx", "pretty" | "minify") => {
+                use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
+                use oxc_span::SourceType;
+                let source = match lang {
+                    "tsx" => SourceType::tsx(),
+                    "jsx" => SourceType::jsx(),
+                    _ => SourceType::ts(),
+                };
+                let alloc = oxc_allocator::Allocator::default();
+                let parsed = oxc_parser::Parser::new(&alloc, &raw, source).parse();
+                if let Some(err) = parsed.errors.first() {
+                    return Err(ToolError::InvalidInput(err.to_string()));
+                }
+                cancel.check()?;
+                let opts = if mode == "minify" {
+                    CodegenOptions::minify()
+                } else {
+                    CodegenOptions {
+                        indent_char: IndentChar::Space,
+                        indent_width: indent,
+                        ..Default::default()
+                    }
+                };
+                Codegen::new()
+                    .with_options(opts)
+                    .build(&parsed.program)
+                    .code
+            }
+            ("scss", "pretty" | "minify") => {
+                let mut opts = malva::config::FormatOptions::default();
+                opts.layout.indent_width = indent;
+                let pretty = malva::format_text(&raw, malva::Syntax::Scss, &opts)
+                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+                if mode == "minify" {
+                    // Keep newlines terminating SCSS line comments and spaces around operators.
+                    pretty
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    pretty
+                }
+            }
             ("css", "pretty") => format_css(&raw, indent, cancel)?,
             ("css", "minify") => minify_css(&raw, cancel)?,
             ("html", "pretty") => format_html(&raw, indent, cancel)?,

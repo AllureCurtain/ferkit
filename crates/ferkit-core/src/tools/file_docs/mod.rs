@@ -1,0 +1,338 @@
+//! Document conversion and local file inspection. Inline manifests never resolve paths on disk.
+mod archive;
+mod directory;
+mod document;
+mod path;
+mod pdf;
+
+use crate::{
+    BinarySource, CancellationToken, OptionSpec, PreviewKind, Tool, ToolCategory, ToolError,
+    ToolInput, ToolOptions, ToolOutput, ToolRegistry, ToolResult, ToolSample,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::io::{Cursor, Read, Write};
+
+const LIMIT: usize = 128 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+
+#[derive(Clone, Copy)]
+enum Files {
+    Merge,
+    Split,
+    Inspect,
+    Render,
+    Docx,
+    Preview,
+    Archive,
+    Type,
+    Diff,
+    Duplicates,
+}
+
+pub fn register(registry: &mut ToolRegistry) {
+    use Files::*;
+    registry.register(path::PathConvert);
+    for tool in [
+        Merge, Split, Inspect, Render, Docx, Preview, Archive, Type, Diff, Duplicates,
+    ] {
+        registry.register(tool);
+    }
+}
+
+impl Tool for Files {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Merge => "pdf-merge",
+            Self::Split => "pdf-split",
+            Self::Inspect => "pdf-inspect",
+            Self::Render => "pdf-to-image",
+            Self::Docx => "docx-markdown",
+            Self::Preview => "markdown-preview",
+            Self::Archive => "archive-inspect",
+            Self::Type => "file-type",
+            Self::Diff => "directory-diff",
+            Self::Duplicates => "duplicate-files",
+        }
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Merge => "Merge PDFs",
+            Self::Split => "Split PDF",
+            Self::Inspect => "PDF Inspector",
+            Self::Render => "PDF to Images",
+            Self::Docx => "DOCX ↔ Markdown",
+            Self::Preview => "Markdown Preview",
+            Self::Archive => "Archive Inspector",
+            Self::Type => "File Type",
+            Self::Diff => "Directory Diff",
+            Self::Duplicates => "Duplicate Files",
+        }
+    }
+    fn summary(&self) -> &'static str {
+        match self {
+            Self::Merge => "Combine PDF files in a chosen page order",
+            Self::Split => "Extract page ranges or group them into a ZIP",
+            Self::Inspect => "Read page geometry, rotation, fonts and metadata",
+            Self::Render => "Render selected PDF pages to PNG or JPEG at a specified DPI",
+            Self::Docx => "Convert Word documents to Markdown and back",
+            Self::Preview => "Preview Markdown and export HTML with a table of contents",
+            Self::Archive => "Inspect ZIP, TAR and TAR.GZ and extract selected files",
+            Self::Type => "Identify file signatures and check filename extensions",
+            Self::Diff => "Compare directories or file manifests by path, type and content",
+            Self::Duplicates => "Find identical files and estimate reclaimable space",
+        }
+    }
+    fn category(&self) -> ToolCategory {
+        ToolCategory::FileDocs
+    }
+    fn is_two_pane(&self) -> bool {
+        matches!(self, Self::Diff)
+    }
+    fn accepts_binary_pair(&self) -> bool {
+        self.is_two_pane()
+    }
+    fn keywords(&self) -> &'static [&'static str] {
+        match self {
+            Self::Archive => &["zip", "tar", "gzip", "extract"],
+            Self::Docx | Self::Preview => &["word", "markdown", "html", "gfm"],
+            Self::Diff | Self::Duplicates => &["folder", "directory", "files", "compare"],
+            Self::Type => &["mime", "magic", "signature"],
+            _ => &["pdf", "pages", "document"],
+        }
+    }
+    fn options_schema(&self) -> Vec<OptionSpec> {
+        use OptionSpec as O;
+        let mut specs = match self {
+            Self::Merge => vec![O::text_opt(
+                "order",
+                "Page Order",
+                "JSON array of file numbers and page ranges",
+                "",
+            )
+            .as_wide()],
+            Self::Split => vec![O::text_opt(
+                "pages",
+                "Pages",
+                "One-based ranges, separate groups with semicolons or use all for individual pages",
+                "all",
+            )
+            .as_wide()],
+            Self::Render => vec![
+                O::text_opt(
+                    "pages",
+                    "Pages",
+                    "One-based page ranges, e.g. 1,3-5 or all",
+                    "1",
+                ),
+                O::int_opt(
+                    "dpi",
+                    "DPI",
+                    "Resolution in dots per inch",
+                    144,
+                    Some(12),
+                    Some(600),
+                ),
+                O::select_opt(
+                    "format",
+                    "Format",
+                    "Image encoding",
+                    vec!["png", "jpeg"],
+                    "png",
+                ),
+            ],
+            Self::Docx => vec![O::select_opt(
+                "direction",
+                "Direction",
+                "Document conversion direction",
+                vec!["markdown-to-docx", "docx-to-markdown"],
+                "markdown-to-docx",
+            )],
+            Self::Archive => vec![O::text_opt(
+                "extract",
+                "Extract",
+                "JSON array of entry paths to export as ZIP",
+                "[]",
+            )
+            .as_wide()],
+            Self::Type => vec![O::text_opt(
+                "filename",
+                "Filename",
+                "Filename for extension comparison",
+                "",
+            )],
+            Self::Preview => vec![O::bool_opt(
+                "toc",
+                "Table of Contents",
+                "Include links to headings in HTML",
+                true,
+            )],
+            _ => vec![],
+        };
+        if matches!(
+            self,
+            Self::Inspect | Self::Split | Self::Render | Self::Docx | Self::Archive | Self::Type
+        ) {
+            specs.push(O::select_opt(
+                "input_encoding",
+                "Input Encoding",
+                "File, data URI or preceding binary attachment",
+                vec!["auto", "data-uri", "previous-binary"],
+                "auto",
+            ));
+        }
+        specs
+    }
+    fn syntax_languages(&self, o: &ToolOptions) -> (Option<&'static str>, Option<&'static str>) {
+        match self {
+            Self::Preview => (Some("markdown"), Some("html")),
+            Self::Docx if to_word(o) => (Some("markdown"), Some("json")),
+            Self::Docx => (None, Some("markdown")),
+            Self::Merge | Self::Diff | Self::Duplicates => (Some("json"), Some("json")),
+            _ => (None, Some("json")),
+        }
+    }
+    fn output_extension(&self, o: &ToolOptions) -> &'static str {
+        match self {
+            Self::Merge => "pdf",
+            Self::Split
+                if o.get_str("pages", "all") != "all" && !o.get_str("pages", "").contains(';') =>
+            {
+                "pdf"
+            }
+            Self::Split => "zip",
+            Self::Render if o.get_str("pages", "1").trim().parse::<usize>().is_err() => "zip",
+            Self::Render if o.get_str("format", "png") == "jpeg" => "jpg",
+            Self::Render => "png",
+            Self::Docx if to_word(o) => "docx",
+            Self::Docx => "md",
+            Self::Preview => "html",
+            Self::Archive if o.get_str("extract", "[]") != "[]" => "zip",
+            _ => "json",
+        }
+    }
+    fn preview_kind(&self, o: &ToolOptions) -> PreviewKind {
+        match self {
+            Self::Preview => PreviewKind::Html,
+            Self::Docx if !to_word(o) => PreviewKind::Markdown,
+            Self::Render => PreviewKind::Image,
+            _ => PreviewKind::None,
+        }
+    }
+
+    fn sample_input(&self) -> Option<ToolSample> {
+        let sample = r#"{"entries":[{"path":"a","data":"data:;base64,YWJj"},{"path":"b","data":"data:;base64,YWJj"}]}"#;
+        Some(match self {
+            Self::Diff=>ToolSample::pair(sample,r#"{"entries":[{"path":"a","data":"data:;base64,ZGVm"}]}"#),
+            Self::Duplicates=>ToolSample::single(sample),
+            Self::Type=>ToolSample::single(super::samples::SAMPLE_QR_PNG_DATA_URI),
+            Self::Docx|Self::Preview=>ToolSample::single("# FerKit\n\n## Offline\n\n- [x] **Markdown**\n- [ ] PDF\n\n|Format|Type|\n|---|---|\n|DOCX|Word|"),
+            Self::Archive=>{
+                let mut zip=Bundle::new();
+                zip.add("hello.txt","text/plain",b"FerKit").ok()?;
+                ToolSample::single(format!("data:application/zip;base64,{}", STANDARD.encode(zip.bytes().ok()?)))
+            },
+            _=>{
+                let uri=format!("data:application/pdf;base64,{}",STANDARD.encode(pdf::sample().ok()?));
+                if matches!(self,Self::Merge){
+                    ToolSample::single(json!({"files":[{"name":"a.pdf","data":uri},{"name":"b.pdf","data":uri}]}).to_string())
+                }else{ToolSample::single(uri)}
+            }
+        })
+    }
+    fn execute(
+        &self,
+        input: &ToolInput,
+        o: &ToolOptions,
+        c: &CancellationToken,
+    ) -> ToolResult<ToolOutput> {
+        c.check()?;
+        let result = match self {
+            Self::Merge => pdf::merge(&input.try_borrow_text()?, o, c),
+            Self::Split => pdf::split(&bytes(input, c)?, o, c),
+            Self::Inspect => pdf::inspect(&bytes(input, c)?, c),
+            Self::Render => pdf::render(bytes(input, c)?, o, c),
+            Self::Docx if to_word(o) => document::to_docx(&input.try_borrow_text()?, c),
+            Self::Docx => document::from_docx(bytes(input, c)?),
+            Self::Preview => document::preview(&input.try_borrow_text()?, o, c),
+            Self::Archive => archive::inspect(&bytes(input, c)?, o, c),
+            Self::Type => archive::identify(&bytes(input, c)?, input, o),
+            Self::Diff => directory::diff(input, c),
+            Self::Duplicates => directory::duplicates(input, c),
+        }?;
+        c.check()?;
+        Ok(result)
+    }
+}
+fn to_word(o: &ToolOptions) -> bool {
+    o.get_str("direction", "markdown-to-docx") == "markdown-to-docx"
+}
+fn invalid(e: impl std::fmt::Display) -> ToolError {
+    ToolError::InvalidInput(e.to_string())
+}
+fn report(data: Value) -> ToolResult<ToolOutput> {
+    Ok(ToolOutput::with_structured(
+        serde_json::to_string_pretty(&data).map_err(invalid)?,
+        data,
+    ))
+}
+fn inline(s: &str) -> ToolResult<Vec<u8>> {
+    let (_, payload) = super::util::strip_data_uri(s.trim())
+        .ok_or_else(|| invalid("Expected a base64 data URI"))?;
+    if payload.len() > LIMIT * 2 {
+        return Err(invalid("Input exceeds size limit"));
+    }
+    super::util::decode_base64_auto(payload).map_err(invalid)
+}
+fn bytes(input: &ToolInput, c: &CancellationToken) -> ToolResult<Vec<u8>> {
+    let mut data = Vec::new();
+    input.for_each_chunk(|chunk| {
+        c.check()?;
+        if data.len() + chunk.len() > LIMIT {
+            return Err(invalid("Input exceeds 128 MiB"));
+        }
+        data.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    if matches!(input, ToolInput::Text(_) | ToolInput::Rope(_))
+        && data.trim_ascii_start().starts_with(b"data:")
+    {
+        return inline(std::str::from_utf8(&data).map_err(invalid)?);
+    }
+    Ok(data)
+}
+struct Bundle {
+    zip: zip::ZipWriter<Cursor<Vec<u8>>>,
+    files: Vec<Value>,
+    total: usize,
+}
+impl Bundle {
+    fn new() -> Self {
+        Self {
+            zip: zip::ZipWriter::new(Cursor::new(Vec::new())),
+            files: Vec::new(),
+            total: 0,
+        }
+    }
+    fn add(&mut self, name: &str, mime: &str, data: &[u8]) -> ToolResult<()> {
+        self.total += data.len();
+        if self.total > LIMIT || self.files.len() >= MAX_ENTRIES {
+            return Err(invalid("Archive output limit exceeded"));
+        }
+        let opts =
+            zip::write::SimpleFileOptions::default().last_modified_time(zip::DateTime::default());
+        self.zip.start_file(name, opts).map_err(invalid)?;
+        self.zip.write_all(data).map_err(invalid)?;
+        self.files
+            .push(json!({"name":name,"mime":mime,"byte_length":data.len()}));
+        Ok(())
+    }
+    fn bytes(self) -> ToolResult<Vec<u8>> {
+        Ok(self.zip.finish().map_err(invalid)?.into_inner())
+    }
+    fn finish(self, mut data: Value) -> ToolResult<ToolOutput> {
+        data["file_count"] = json!(self.files.len());
+        data["files"] = json!(self.files);
+        Ok(report(data)?.with_binary(self.bytes()?, "application/zip"))
+    }
+}

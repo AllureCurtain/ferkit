@@ -13,7 +13,7 @@ use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
 use crate::schema::{OptionSpec, ToolOptions};
 use crate::tool::{PreviewKind, Tool, ToolCategory, ToolInput, ToolOutput, ToolSample};
-use crate::tools::generate_media::qr_decode::{decode_image_bounded, load_image_input_bytes};
+use crate::tools::raster::{decode_image_bounded, load_image_input_bytes};
 
 /// Inspects raster image metadata (format, dimensions, color type, aspect ratio, EXIF tags),
 /// or strips metadata / converts format / resizes into a clean Data URI.
@@ -29,7 +29,7 @@ impl Tool for ImageInspectTool {
     }
 
     fn summary(&self) -> &'static str {
-        "Inspect PNG/JPEG/WebP/GIF/BMP image metadata, strip EXIF/ancillary metadata, resize, or convert to Data URI"
+        "Inspect PNG/JPEG/WebP/GIF/BMP image metadata, strip EXIF/ancillary metadata, resize, inspect ICC profiles, or convert to AVIF and other formats"
     }
 
     fn category(&self) -> ToolCategory {
@@ -60,6 +60,7 @@ impl Tool for ImageInspectTool {
                     "strip-to-webp",
                     "strip-to-gif",
                     "strip-to-bmp",
+                    "strip-to-avif",
                 ],
                 "inspect",
             ),
@@ -99,6 +100,7 @@ impl Tool for ImageInspectTool {
             "strip-to-webp" => "webp",
             "strip-to-gif" => "gif",
             "strip-to-bmp" => "bmp",
+            "strip-to-avif" => "avif",
             _ => "json",
         }
     }
@@ -152,7 +154,10 @@ impl Tool for ImageInspectTool {
                 .map(summarize_exif)
                 .unwrap_or(Value::Null);
             cancel.check()?;
+            let icc = icc_summary(&raw_bytes, detected_fmt);
             let structured = json!({
+                "has_icc":icc.is_some(),
+                "icc":icc,
                 "mode": "inspect",
                 "format": format!("{detected_fmt:?}"),
                 "mime_type": detected_fmt.to_mime_type(),
@@ -163,7 +168,7 @@ impl Tool for ImageInspectTool {
                 "color_type": color_type,
                 "has_alpha": has_alpha,
                 "bytes": raw_bytes.len(),
-                "metadata_detected": has_exif || has_ancillary,
+                "metadata_detected": has_exif || has_ancillary || icc.is_some(),
                 "has_exif": has_exif,
                 "exif": exif_json,
             });
@@ -178,6 +183,7 @@ impl Tool for ImageInspectTool {
             "strip-to-webp" => ImageFormat::WebP,
             "strip-to-gif" => ImageFormat::Gif,
             "strip-to-bmp" => ImageFormat::Bmp,
+            "strip-to-avif" => ImageFormat::Avif,
             other => {
                 return Err(ToolError::InvalidOption {
                     key: "mode".to_owned(),
@@ -676,4 +682,23 @@ fn webp_has_ancillary_metadata(bytes: &[u8]) -> bool {
         pos = next;
     }
     false
+}
+
+fn icc_summary(bytes: &[u8], format: ImageFormat) -> Option<Value> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let profile = reader.into_decoder().ok()?.icc_profile().ok()??;
+    let field = |offset: usize| {
+        profile
+            .get(offset..offset + 4)
+            .map(|v| String::from_utf8_lossy(v).trim().to_owned())
+    };
+    Some(
+        json!({"bytes":profile.len(),"valid_header":profile.len()>=128 && &profile[36..40]==b"acsp",
+        "version":profile.get(8..10).map(|v|format!("{}.{}.{}",v[0],v[1]>>4,v[1]&15)),
+        "class":field(12),"color_space":field(16),"connection_space":field(20),"creator":field(80)}),
+    )
 }

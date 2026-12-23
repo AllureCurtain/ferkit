@@ -39,10 +39,10 @@ fn opt_b(v: bool) -> OptionValue {
 }
 
 #[test]
-fn registry_112_unique_ids_aliases_and_category_counts() {
+fn registry_unique_ids_aliases_and_category_counts() {
     let reg = ToolRegistry::with_builtin_tools();
     let list = reg.list();
-    assert_eq!(list.len(), 112);
+    assert_eq!(list.len(), ferkit_core::FULL_TOOL_COUNT);
 
     let mut seen_names = HashSet::new();
     for tool in list {
@@ -63,22 +63,25 @@ fn registry_112_unique_ids_aliases_and_category_counts() {
     }
 
     let count_cat = |cat: ToolCategory| list.iter().filter(|t| t.category() == cat).count();
-    assert_eq!(count_cat(ToolCategory::JsonData), 15);
+    assert_eq!(count_cat(ToolCategory::JsonData), 19);
     assert_eq!(count_cat(ToolCategory::CryptoAuth), 17);
-    assert_eq!(count_cat(ToolCategory::Codec), 20);
-    assert_eq!(count_cat(ToolCategory::NetworkWeb), 13);
-    assert_eq!(count_cat(ToolCategory::TextDiff), 15);
-    assert_eq!(count_cat(ToolCategory::FormatDev), 15);
+    assert_eq!(count_cat(ToolCategory::Codec), 21);
+    assert_eq!(count_cat(ToolCategory::NetworkWeb), 15);
+    assert_eq!(count_cat(ToolCategory::TextDiff), 18);
+    assert_eq!(count_cat(ToolCategory::FormatDev), 24);
     assert_eq!(count_cat(ToolCategory::TimeSchedule), 5);
     assert_eq!(count_cat(ToolCategory::Generator), 12);
+    assert_eq!(count_cat(ToolCategory::TableData), 10);
+    assert_eq!(count_cat(ToolCategory::ImageDesign), 10);
+    assert_eq!(count_cat(ToolCategory::FileDocs), 11);
 
-    // Exactly 8 two-pane tools
+    // Expected two-pane tools
     let two_pane_ids: Vec<&str> = list
         .iter()
         .filter(|t| t.is_two_pane())
         .map(|t| t.id())
         .collect();
-    assert_eq!(two_pane_ids.len(), 8);
+    assert_eq!(two_pane_ids.len(), 19);
     for expected in [
         "text-diff",
         "json-diff",
@@ -86,6 +89,17 @@ fn registry_112_unique_ids_aliases_and_category_counts() {
         "json-schema-validate",
         "list-compare",
         "text-similarity",
+        "text-template",
+        "yaml-diff",
+        "code-diff",
+        "openapi-diff",
+        "csv-diff",
+        "image-diff",
+        "image-watermark",
+        "directory-diff",
+        "package-diff",
+        "csv-join",
+        "file-compare",
         "sql-bind",
         "env-diff",
     ] {
@@ -1030,7 +1044,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
 }
 
 #[test]
-fn smart_detector_and_utf8_safety_across_all_112_tools() {
+fn smart_detector_and_utf8_safety_across_all_tools() {
     let reg = ToolRegistry::with_builtin_tools();
 
     // SmartDetector should recognize several newly added structured inputs
@@ -1047,7 +1061,7 @@ fn smart_detector_and_utf8_safety_across_all_112_tools() {
     );
     assert!(ics_matches.iter().any(|m| m.tool_id == "ical-tool"));
 
-    // Multibyte CJK + emoji must NEVER panic in SmartDetector or any of the 112 tools
+    // Multibyte CJK + emoji must NEVER panic in SmartDetector or any of the tools
     let nasty = "你好世界🚀🎉\n中文测试—🔥—한국어—日本語\nfoo=bar\n{\"key\":\"值🚀\"}";
     let _ = SmartDetector::detect(&reg, nasty);
     for tool in reg.list() {

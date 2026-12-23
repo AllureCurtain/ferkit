@@ -22,6 +22,9 @@ pub use registry::{fuzzy_match_indices, SearchHit, ToolRegistry};
 pub use ropey::Rope;
 pub use schema::{OptionKind, OptionSpec, OptionValue, OptionWidthHint, ToolOptions};
 pub use tool::{
-    BinaryOutput, Confidence, PreviewKind, Tool, ToolCategory, ToolDescriptor, ToolInput,
-    ToolOutput, ToolSample,
+    BinaryOutput, BinarySource, Confidence, PreviewKind, Tool, ToolCategory, ToolDescriptor,
+    ToolInput, ToolOutput, ToolSample,
 };
+
+/// Number of atomic tools in a full build, excluding MCP-only endpoints.
+pub const FULL_TOOL_COUNT: usize = 162;

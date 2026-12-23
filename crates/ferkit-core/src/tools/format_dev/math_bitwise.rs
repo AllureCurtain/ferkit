@@ -585,7 +585,7 @@ fn inspect_ieee754(raw: &str) -> ToolResult<ToolOutput> {
 
 // --- Storage / Bandwidth unit converter ---
 
-fn convert_storage(raw: &str) -> ToolResult<ToolOutput> {
+pub(super) fn storage_bytes(raw: &str) -> ToolResult<f64> {
     let clean = raw.trim();
     let split_idx = clean
         .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '_' || c == '-'))
@@ -621,6 +621,11 @@ fn convert_storage(raw: &str) -> ToolResult<ToolOutput> {
         }
     };
 
+    Ok(bytes)
+}
+
+fn convert_storage(raw: &str) -> ToolResult<ToolOutput> {
+    let bytes = storage_bytes(raw)?;
     let structured = json!({
         "bits": bytes * 8.0,
         "bytes": bytes,

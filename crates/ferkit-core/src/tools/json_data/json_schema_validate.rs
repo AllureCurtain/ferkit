@@ -95,17 +95,7 @@ impl Tool for JsonSchemaValidateTool {
         let output = options.get_str("output", "report");
         cancel.check()?;
 
-        // `offline()` refuses to retrieve any external reference (`http(s)://`, `file://`, ...),
-        // while in-schema resources (`$id`, `$defs`, `$anchor`, `$dynamicRef`) still resolve.
-        // Draft is auto-detected from `$schema` (defaulting to Draft 2020-12).
-        let validator = jsonschema::options()
-            .offline()
-            .should_validate_formats(check_format)
-            // Non-standard alias historically accepted by this tool alongside `uri`.
-            .with_format("url", |value: &str| url::Url::parse(value).is_ok())
-            .build(&schema)
-            .map_err(|e| ToolError::InvalidInput(format!("JSON Schema error: {e}")))?;
-
+        let validator = offline_validator(&schema, check_format)?;
         let mut errors = Vec::new();
         for error in validator.iter_errors(&instance) {
             cancel.check()?;
@@ -185,4 +175,20 @@ fn format_instance_path(location: &jsonschema::paths::Location) -> String {
         }
     }
     path
+}
+
+pub(super) fn offline_validator(
+    schema: &Value,
+    check_format: bool,
+) -> ToolResult<jsonschema::Validator> {
+    // `offline()` refuses to retrieve any external reference (`http(s)://`, `file://`, ...),
+    // while in-schema resources (`$id`, `$defs`, `$anchor`, `$dynamicRef`) still resolve.
+    // Draft is auto-detected from `$schema` (defaulting to Draft 2020-12).
+    jsonschema::options()
+            .offline()
+            .should_validate_formats(check_format)
+            // Non-standard alias historically accepted by this tool alongside `uri`.
+            .with_format("url", |value: &str| url::Url::parse(value).is_ok())
+            .build(schema)
+            .map_err(|e| ToolError::InvalidInput(format!("JSON Schema error: {e}")))
 }
