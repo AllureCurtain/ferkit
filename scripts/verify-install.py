@@ -23,7 +23,7 @@ def main():
     cli = args.bin_dir.resolve() / ("ferkit" + suffix)
     version = tomllib.loads((Path(__file__).resolve().parents[1] / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     assert run(cli, "--version").strip() == f"ferkit {version}"
-    assert len(json.loads(run(cli, "--describe"))) == 112
+    assert len(json.loads(run(cli, "--describe"))) == 162
     config = tomllib.loads(run(cli, "mcp", "print-config", "--client", "codex"))
     assert config["mcp_servers"]["ferkit"]["args"] == ["mcp"]
     assert run(cli, "-n", "pipe", "base64-encode | base64-decode", "FerKit") == "FerKit"

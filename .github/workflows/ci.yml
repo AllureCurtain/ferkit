@@ -27,7 +27,7 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Zero-warning Clippy on core, CLI, bench & library tests
         run: cargo clippy --locked -p ferkit-core -p ferkit-cli -p ferkit-bench --all-targets -- -D warnings
-      - name: Run core & CLI tests (112 tools + CLI + MCP stdio JSON-RPC 2.0)
+      - name: Run core & CLI tests (tools + CLI + MCP stdio JSON-RPC 2.0)
         run: cargo test --locked -p ferkit-core -p ferkit-cli
       - name: Track release CLI latency
         if: runner.os == 'Linux'
@@ -38,11 +38,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo check --locked -p ferkit-core --no-default-features
-          for feat in json-data crypto-auth codec network-web text-diff format-dev time-schedule generate-media; do
+          for feat in json-data crypto-auth codec network-web text-diff format-dev time-schedule generate-media table-data image-design file-docs; do
             echo "==> Checking ferkit-core feature: $feat"
             cargo check --locked -p ferkit-core --no-default-features --features "$feat"
           done
-      - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, 8 categories)
+      - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, all categories)
         run: cargo bench --locked -p ferkit-bench -- --test
 
   desktop-gpui:

@@ -29,6 +29,7 @@
       <Directory Id="LocalAppDataFolder">
         <Directory Id="INSTALLDIR" Name="FerKit">
           <Component Id="CliBinary" Guid="04C2616A-E228-48B0-8AFC-56F29AC85BD3" Win64="yes">
+            <File Id="FerKitNotices" Name="THIRD_PARTY_NOTICES.md" Source="THIRD_PARTY_NOTICES.md" KeyPath="no" />
             <File Id="FerKitExe" Name="ferkit.exe" Source="target\release\ferkit.exe" KeyPath="no" />
             <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
             <RegistryValue Root="HKCU" Key="Software\FerKit" Name="CliInstalled" Type="integer" Value="1" KeyPath="yes" />

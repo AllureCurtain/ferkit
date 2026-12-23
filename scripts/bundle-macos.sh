@@ -83,6 +83,12 @@ else
     echo "warning: icon not found at $ICON_SRC; run python3 scripts/gen-icons.py" >&2
 fi
 
+for doc in THIRD_PARTY_NOTICES.md LICENSE-MIT LICENSE-APACHE; do
+    if [[ -f "$ROOT_DIR/$doc" ]]; then
+        cp "$ROOT_DIR/$doc" "$RESOURCES_DIR/$doc"
+    fi
+done
+
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -44,7 +44,8 @@ jobs:
           cp dist/FerKit.app/Contents/MacOS/ferkit dist/pkg/ferkit
           chmod +x dist/pkg/ferkit
           codesign --verify --strict dist/pkg/ferkit
-          tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg ferkit
+          cp THIRD_PARTY_NOTICES.md LICENSE-MIT LICENSE-APACHE dist/pkg/
+          tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg .
           rm -rf dist/pkg
       - uses: actions/upload-artifact@v4
         with:
@@ -68,7 +69,7 @@ jobs:
         run: |
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target/release/ferkit.exe, target/release/ferkit-gui.exe, README.md, LICENSE-MIT, LICENSE-APACHE `
+          Compress-Archive -Path target/release/ferkit.exe, target/release/ferkit-gui.exe, README.md, LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_NOTICES.md `
             -DestinationPath "dist/ferkit-$version-windows-x64.zip" -Force
       - name: Build MSI installer with WiX
         shell: pwsh
@@ -132,7 +133,7 @@ jobs:
           VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
           mkdir -p dist/pkg
           cp target/release/ferkit target/release/ferkit-gui dist/pkg/
-          cp README.md LICENSE-MIT LICENSE-APACHE dist/pkg/
+          cp README.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md dist/pkg/
           tar -czf "dist/ferkit-${VERSION}-linux-x64.tar.gz" -C dist/pkg .
           rm -rf dist/pkg
       - name: Build AppImage
@@ -140,8 +141,9 @@ jobs:
           VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
           APPDIR="dist/FerKit.AppDir"
           rm -rf "$APPDIR"
-          mkdir -p "$APPDIR/usr/bin"
+          mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/doc/ferkit"
           cp target/release/ferkit target/release/ferkit-gui "$APPDIR/usr/bin/"
+          cp THIRD_PARTY_NOTICES.md LICENSE-MIT LICENSE-APACHE "$APPDIR/usr/share/doc/ferkit/"
           cp assets/icons/icon.png "$APPDIR/ferkit.png"
           cp assets/icons/icon.png "$APPDIR/.DirIcon"
           cat > "$APPDIR/ferkit.desktop" <<'DESKTOP'
