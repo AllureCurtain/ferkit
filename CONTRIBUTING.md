@@ -161,7 +161,7 @@ cargo audit --deny warnings
 ## Architecture Guidelines
 
 - **Pure-Rust Core (`ferkit-core`)**: Never add UI or windowing dependencies to `ferkit-core`. Keep `#![forbid(unsafe_code)]` enforced across all crates.
-- **100% Offline & Zero Telemetry**: No network calls, remote schema fetching (`jsonschema` must stay `.offline()`), or telemetry. All tool execution must work without internet access.
+- **100% Offline & Zero Telemetry**: Keep network calls out of tool execution. The optional desktop version check contacts GitHub only on request or after opt-in. Avoid remote schema fetching (`jsonschema` must stay `.offline()`), or telemetry. All tool execution must work without internet access.
 - **No Production `.unwrap()`**: Crates deny `clippy::unwrap_used` outside tests (`#![cfg_attr(not(test), deny(clippy::unwrap_used))]`). Return `ToolError::InvalidInput` / `InvalidOption` / `Execution` instead.
 - **Large-Payload Discipline**: Prefer `input.try_borrow_text()?` or `input.for_each_chunk(...)` over `input.to_text()`, omit multi-megabyte AST duplicates from `ToolOutput.structured`, and call `cancel.check()?` inside loops over large buffers so GPUI's background executor can abort superseded tasks cleanly.
 - **Secret Hygiene**: Never persist `OptionSpec::secret == true` values (the GPUI config layer filters them explicitly). Use `zeroize::Zeroizing` for sensitive key/passphrase buffers and avoid printing secrets in error messages or structured output.

@@ -103,7 +103,7 @@ impl Locale {
         Self::En
     }
 
-    fn ui(self, key: &str) -> &'static str {
+    pub(crate) fn ui(self, key: &str) -> &'static str {
         let full = format!("ui.{key}");
         lookup_locale_static(self, &full)
             .or_else(|| lookup_static_exact(Self::En.code(), &full))

@@ -1,7 +1,6 @@
 //! High-frequency encoders and decoders: Base64 (Standard / URL-Safe / Data URI / binary files), URL, and Hex.
 
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use base64::Engine;
 use serde_json::json;
 
 use crate::cancel::CancellationToken;
@@ -82,22 +81,40 @@ impl Tool for Base64EncodeTool {
         cancel: &CancellationToken,
     ) -> ToolResult<ToolOutput> {
         cancel.check()?;
-        let bytes = input.try_to_bytes()?;
+        use std::io::Write;
         let url_safe = options.get_bool("url_safe", false);
         let no_pad = options.get_bool("no_pad", false);
         let data_uri = options.get_bool("data_uri", false);
         let mime_opt = options.get_str("mime_type", "auto").trim();
 
-        let encoded = match (url_safe, no_pad) {
-            (false, false) => STANDARD.encode(&bytes),
-            (false, true) => STANDARD_NO_PAD.encode(&bytes),
-            (true, false) => URL_SAFE.encode(&bytes),
-            (true, true) => URL_SAFE_NO_PAD.encode(&bytes),
+        let engine = match (url_safe, no_pad) {
+            (false, false) => &STANDARD,
+            (false, true) => &STANDARD_NO_PAD,
+            (true, false) => &URL_SAFE,
+            (true, true) => &URL_SAFE_NO_PAD,
         };
-
+        let mut writer = base64::write::EncoderWriter::new(Vec::new(), engine);
+        // MIME auto-detection validates complete JSON and UTF-8, including bytes after the header.
+        let sniff = data_uri && (mime_opt.is_empty() || mime_opt.eq_ignore_ascii_case("auto"));
+        let mut sample = Vec::new();
+        let mut length = 0;
+        input.for_each_chunk(|chunk| {
+            cancel.check()?;
+            if sniff {
+                sample.extend_from_slice(chunk);
+            }
+            length += chunk.len();
+            writer
+                .write_all(chunk)
+                .map_err(|e| ToolError::Execution(e.to_string()))
+        })?;
+        let bytes = writer
+            .finish()
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        let encoded = String::from_utf8(bytes).map_err(|e| ToolError::Execution(e.to_string()))?;
         if data_uri {
             let mime = if mime_opt.is_empty() || mime_opt.eq_ignore_ascii_case("auto") {
-                sniff_mime_type(&bytes, input)
+                sniff_mime_type(&sample, input)
             } else {
                 mime_opt.to_owned()
             };
@@ -106,7 +123,7 @@ impl Tool for Base64EncodeTool {
                 uri.clone(),
                 json!({
                     "mime_type": mime,
-                    "raw_bytes": bytes.len(),
+                    "raw_bytes": length,
                     "data_uri": uri,
                 }),
             ))

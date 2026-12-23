@@ -58,7 +58,7 @@ fn headless_workspace_isolated_verifies_112_tools_favorites_tabs_theme_and_pipel
             ws.pipeline_add_step("slugify", window, cx);
             ws.set_pipeline_step_arg(2, "indent=4 sort_keys=true".to_owned(), window, cx);
             assert_eq!(ws.pipeline_steps.len(), 4);
-            let cli = ws.pipeline_cli_command();
+            let cli = ws.pipeline_cli_command().unwrap();
             assert!(cli.contains("ferkit pipe"));
             assert!(cli.contains("indent=4"));
             assert!(cli.contains("slugify"));
@@ -1082,4 +1082,221 @@ fn decode_b64_for_test(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[gpui_kit::test]
+fn loading_files_cannot_overwrite_new_edits_or_another_tab(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ws, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "source A").unwrap();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.load_file_path(file.path().to_owned(), window, cx);
+            ws.open_new_tab(window, cx);
+            ws.primary_input
+                .update(cx, |ed, cx| ed.set_value("tab B", window, cx));
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.primary_input.read(cx).text().to_string(), "tab B");
+            ws.load_file_path(file.path().to_owned(), window, cx);
+            ws.primary_input
+                .update(cx, |ed, cx| ed.replace_all("new edit", window, cx));
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.primary_input.read(cx).text().to_string(), "new edit");
+            assert!(ws.dirty);
+            assert!(!ws.request_close(Some(ws.active_tab_id), window, cx));
+            assert!(ws.close_pending);
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn failed_or_cancelled_run_has_no_exportable_output(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (ws, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert!(ws.output_editor.read(cx).text().len() > 0);
+            ws.primary_input
+                .update(cx, |ed, cx| ed.set_value("{", window, cx));
+            ws.trigger_execute_immediate(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert!(ws.last_error.is_some());
+            assert_eq!(ws.output_editor.read(cx).text().len(), 0);
+            ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+            ws.pipeline_clear_steps(window, cx);
+            ws.pipeline_add_step("base64-encode", window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert_eq!(ws.pipeline_traces.len(), 1);
+            ws.pipeline_add_step("json-format", window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert!(ws.last_error.is_some());
+            assert!(ws.pipeline_traces.is_empty());
+            ws.pipeline_select_step(Some(0), window, cx);
+            assert_eq!(ws.output_editor.read(cx).text().len(), 0);
+            ws.pipeline_remove_step(1, window, cx);
+            ws.cancel_execution(cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(!ws.read(cx).is_running);
+        assert_eq!(ws.read(cx).output_editor.read(cx).text().len(), 0);
+    });
+}
+
+#[gpui_kit::test]
+fn pipelines_and_opt_in_drafts_restore_by_tab_index(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let config = cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+            ws.pipeline_clear_steps(window, cx);
+            ws.pipeline_add_step("base64-encode", window, cx);
+            let a = ws.active_tab_id;
+            let editor = ws.primary_input.clone();
+            ws.open_new_tab(window, cx);
+            let b = ws.active_tab_id;
+            ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+            ws.pipeline_clear_steps(window, cx);
+            ws.pipeline_add_step("json-format", window, cx);
+            ws.set_pipeline_step_arg(0, "indent=4 sort_keys".into(), window, cx);
+            assert!(ws.pipeline_cli_command().is_err());
+            ws.set_pipeline_step_arg(0, "indent=4".into(), window, cx);
+            ws.edit_step(0, window, cx);
+            ws.set_bool_option("sort_keys", true, window, cx);
+            let command = ws.pipeline_cli_command().unwrap();
+            assert!(command.contains("sort_keys=true"));
+            assert!(command.contains("indent=4"));
+            ws.primary_input.update(cx, |ed, cx| {
+                ed.set_value("draft B", window, cx);
+                ed.set_selected_range(3..3, cx);
+            });
+            ws.inputs_changed(true, false, window, cx);
+            ws.activate_tab(a, window, cx);
+            assert_eq!(ws.pipeline_steps, ["base64-encode"]);
+            assert_eq!(editor, ws.primary_input);
+            ws.activate_tab(b, window, cx);
+            assert_eq!(ws.pipeline_steps, ["json-format"]);
+            assert!(!serde_json::to_string(&ws.build_config_snapshot())
+                .unwrap()
+                .contains("draft B"));
+            ws.set_restore_inputs(true, cx);
+            let cfg = ws.build_config_snapshot();
+            let data = serde_json::to_vec(&cfg).unwrap();
+            serde_json::from_slice::<WorkspaceConfig>(&data).unwrap()
+        })
+    });
+    cx.update(|window, cx| {
+        use gpui_kit::AppContext;
+        let restored = cx.new(|cx| FerKitWorkspace::new_for_test(config, window, cx));
+        let ws = restored.read(cx);
+        assert_eq!(ws.primary_input.read(cx).text().to_string(), "draft B");
+        assert_eq!(ws.primary_input.read(cx).cursor(), 3);
+        assert_eq!(ws.pipeline_steps, ["json-format"]);
+        assert!(ws
+            .pipeline_cli_command()
+            .unwrap()
+            .contains("sort_keys=true"));
+    });
+}
+
+#[gpui_kit::test]
+fn large_diff_compares_files_instead_of_previews(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("a.txt");
+    let right = tmp.path().join("b.txt");
+    let common = "0123456789abcdef".repeat(1024) + "\n";
+    let common = common.repeat(1024);
+    std::fs::write(&left, format!("{common}before\n")).unwrap();
+    std::fs::write(&right, format!("{common}after\n")).unwrap();
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("text-diff", false, window, cx);
+            ws.handle_external_paths_drop(&[left, right], window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert!(ws.pending_binary_file.is_some() && ws.right_file.is_some());
+            assert!(ws.primary_input.read(cx).text().len() < 32768);
+            ws.trigger_execute_immediate(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let ws = workspace.read(cx);
+        assert!(ws.last_error.is_none(), "{:?}", ws.last_error);
+        let patch = ws.output_editor.read(cx).text().to_string();
+        assert!(patch.contains("-before") && patch.contains("+after"));
+    });
+}
+
+#[test]
+fn recipe_import_validates_and_redacts_sensitive_options() {
+    let registry = ferkit_core::ToolRegistry::with_builtin_tools();
+    let parse = |s: &str| super::pipeline::parse_recipe(s.as_bytes(), &registry);
+    assert!(parse(r#"{"name":"bad","steps":["unknown"]}"#).is_err());
+    assert!(parse(r#"{"name":"bad","steps":["json-format"],"step_args":["indent=no"]}"#).is_err());
+    let safe = parse(
+        r#"{"name":"test","steps":["webhook-verify"],"step_args":["provider=stripe secret=demo"]}"#,
+    )
+    .unwrap();
+    assert_eq!(safe.step_args, ["provider=stripe"]);
+    assert!(super::io::parse_hotkey_combo("Ctrl+Shift+P").is_some());
+    assert!(super::io::parse_hotkey_combo("Ctrl+K+F").is_none());
 }

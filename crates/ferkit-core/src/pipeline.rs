@@ -174,6 +174,24 @@ impl Pipeline {
         cancel: &CancellationToken,
         capture_step_outputs: bool,
     ) -> ToolResult<PipelineReport> {
+        self.execute_with_progress(
+            registry,
+            initial_input,
+            cancel,
+            capture_step_outputs,
+            |_| {},
+        )
+    }
+
+    /// Reports the one-based step number just before each tool starts.
+    pub fn execute_with_progress(
+        &self,
+        registry: &ToolRegistry,
+        initial_input: &ToolInput,
+        cancel: &CancellationToken,
+        capture_step_outputs: bool,
+        mut on_step: impl FnMut(usize),
+    ) -> ToolResult<PipelineReport> {
         let total_start = Instant::now();
         if self.steps.is_empty() {
             return Ok(PipelineReport {
@@ -191,6 +209,7 @@ impl Pipeline {
         for (idx, step) in self.steps.iter().enumerate() {
             cancel.check()?;
             let step_num = idx + 1;
+            on_step(step_num);
             let tool = registry
                 .get(&step.tool_id)
                 .ok_or_else(|| ToolError::UnknownTool(step.tool_id.clone()))?;

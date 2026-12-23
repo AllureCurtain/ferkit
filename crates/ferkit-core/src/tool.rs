@@ -111,8 +111,16 @@ pub enum ToolInput {
     Rope(Rope),
     Bytes(Vec<u8>),
     File(PathBuf),
-    Pair { left: String, right: String },
-    RopePair { left: Rope, right: Rope },
+    /// A one-shot input. Only the CLI opts in to reading the process stdin.
+    Stdin,
+    Pair {
+        left: String,
+        right: String,
+    },
+    RopePair {
+        left: Rope,
+        right: Rope,
+    },
 }
 
 impl ToolInput {
@@ -156,6 +164,9 @@ impl ToolInput {
             Self::Bytes(b) => std::str::from_utf8(b).map(Cow::Borrowed).map_err(|e| {
                 ToolError::InvalidInput(format!("input bytes are not valid UTF-8: {e}"))
             }),
+            Self::Stdin => String::from_utf8(self.try_to_bytes()?)
+                .map(Cow::Owned)
+                .map_err(|e| ToolError::InvalidInput(e.to_string())),
             Self::File(path) => {
                 let text = std::fs::read_to_string(path).map_err(|e| {
                     ToolError::InvalidInput(format!(
@@ -192,6 +203,14 @@ impl ToolInput {
                 Ok(out)
             }
             Self::Bytes(b) => Ok(b.clone()),
+            Self::Stdin => {
+                let mut data = Vec::new();
+                self.for_each_chunk(|chunk| {
+                    data.extend_from_slice(chunk);
+                    Ok(())
+                })?;
+                Ok(data)
+            }
             Self::File(path) => std::fs::read(path).map_err(|e| {
                 ToolError::InvalidInput(format!("failed to read file `{}`: {e}", path.display()))
             }),
@@ -234,7 +253,7 @@ impl ToolInput {
             Self::Text(s) => Some(s.as_str()),
             Self::Rope(r) => r.as_str(),
             Self::Bytes(b) => std::str::from_utf8(b).ok(),
-            Self::File(_) | Self::Pair { .. } | Self::RopePair { .. } => None,
+            Self::Stdin | Self::File(_) | Self::Pair { .. } | Self::RopePair { .. } => None,
         }
     }
 
@@ -253,6 +272,7 @@ impl ToolInput {
                 Ok(())
             }
             Self::Bytes(b) => f(b.as_slice()),
+            Self::Stdin => stream_chunks(std::io::stdin().lock(), "stdin", &mut f),
             Self::File(path) => stream_file_chunks(path, &mut f),
             Self::Pair { left, right } => {
                 f(left.as_bytes())?;
@@ -275,6 +295,7 @@ impl ToolInput {
     /// Builds a `Rope` view, propagating file I/O errors when reading `ToolInput::File`.
     pub fn try_to_rope(&self) -> ToolResult<Rope> {
         match self {
+            Self::Stdin => Ok(Rope::from_str(&self.try_borrow_text()?)),
             Self::Rope(r) => Ok(r.clone()),
             Self::Empty => Ok(Rope::new()),
             Self::Text(s) => Ok(Rope::from_str(s)),
@@ -368,12 +389,19 @@ fn stream_file_chunks(path: &Path, f: &mut impl FnMut(&[u8]) -> ToolResult<()>) 
     let file = File::open(path).map_err(|e| {
         ToolError::InvalidInput(format!("failed to open file `{}`: {e}", path.display()))
     })?;
-    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    stream_chunks(BufReader::with_capacity(64 * 1024, file), path.display(), f)
+}
+
+fn stream_chunks(
+    mut reader: impl Read,
+    name: impl std::fmt::Display,
+    f: &mut impl FnMut(&[u8]) -> ToolResult<()>,
+) -> ToolResult<()> {
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = reader.read(&mut buf).map_err(|e| {
-            ToolError::Execution(format!("failed reading `{}`: {e}", path.display()))
-        })?;
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| ToolError::Execution(format!("failed reading {name}: {e}")))?;
         if n == 0 {
             break;
         }

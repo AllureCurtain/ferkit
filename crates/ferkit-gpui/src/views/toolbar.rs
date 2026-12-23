@@ -9,7 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState, NumberInput};
 use gpui_kit::component::select::{SearchableVec, Select, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_kit::component::{
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -101,6 +103,10 @@ pub fn render_toolbar(
     clipboard_banner: Option<&DetectionMatch>,
     auto_run: bool,
     is_running: bool,
+    can_export: bool,
+    elapsed: f32,
+    active_step: usize,
+    step_count: usize,
     copied_feedback: bool,
     saved_feedback: bool,
     last_duration_ms: Option<f64>,
@@ -204,7 +210,12 @@ pub fn render_toolbar(
     }
 
     let status_chip = if is_running {
-        Some((locale.running_status().to_owned(), theme.info))
+        let label = if active_step > 0 {
+            format!("{active_step}/{step_count} · {elapsed:.1}s")
+        } else {
+            format!("{} · {elapsed:.1}s", locale.running_status())
+        };
+        Some((label, theme.info))
     } else if let Some(ms) = last_duration_ms {
         Some((locale.completed_in(ms), theme.muted_foreground))
     } else if last_error.is_none() {
@@ -409,6 +420,7 @@ pub fn render_toolbar(
                         })
                         .child(
                             Button::new("toolbar-save-file")
+                                .disabled(!can_export)
                                 .outline()
                                 .small()
                                 .icon(if saved_feedback {
@@ -428,6 +440,7 @@ pub fn render_toolbar(
                         )
                         .child(
                             Button::new("toolbar-copy")
+                                .disabled(!can_export)
                                 .outline()
                                 .small()
                                 .icon(if copied_feedback {
@@ -449,11 +462,27 @@ pub fn render_toolbar(
                             Button::new("toolbar-run")
                                 .primary()
                                 .small()
-                                .icon(IconName::Play)
-                                .label(locale.run_label())
-                                .tooltip(run_tip)
+                                .icon(if is_running {
+                                    IconName::Close
+                                } else {
+                                    IconName::Play
+                                })
+                                .label(if is_running {
+                                    locale.ui("cancel_action")
+                                } else {
+                                    locale.run_label()
+                                })
+                                .tooltip(if is_running {
+                                    locale.ui("cancel_action").to_owned()
+                                } else {
+                                    run_tip
+                                })
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.trigger_execute_immediate(window, cx);
+                                    if this.is_running {
+                                        this.cancel_execution(cx);
+                                    } else {
+                                        this.trigger_execute_immediate(window, cx);
+                                    }
                                 })),
                         ),
                 ),

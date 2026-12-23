@@ -773,3 +773,64 @@ fn mcp_deduplicates_image_structured_content_and_honors_cancellation() {
         "expected cancellation error for id=4, got: {err_text}"
     );
 }
+
+#[test]
+fn closed_pipe_and_chunked_stdin_are_handled_cleanly() {
+    let mut child = ferkit_bin()
+        .arg("--describe")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{:?}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let payload = vec![0xff; 131075];
+    use base64::Engine;
+    let result = run_with_stdin_bytes(&["-n", "run", "base64-encode"], &payload);
+    assert!(result.status.success());
+    assert_eq!(
+        result.stdout,
+        base64::engine::general_purpose::STANDARD
+            .encode(&payload)
+            .as_bytes()
+    );
+}
+
+#[test]
+fn codex_config_and_concurrent_mcp_keep_request_ids() {
+    let config = ferkit_bin()
+        .args([
+            "mcp",
+            "print-config",
+            "--client",
+            "codex",
+            "-c",
+            "json-data",
+        ])
+        .output()
+        .unwrap();
+    let config = String::from_utf8(config.stdout).unwrap();
+    assert!(config.starts_with("[mcp_servers.ferkit]"));
+    assert!(config.contains(r#"args = ["mcp","--categories","json-data"]"#));
+    let mut requests=vec![json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}).to_string()];
+    for id in 1..=12 {
+        requests.push(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"ferkit_json_format","arguments":{"input":id.to_string()}}}).to_string());
+    }
+    let result = run_with_stdin(&["mcp", "--jobs", "3"], &requests.join("\n"));
+    assert!(result.status.success());
+    let mut ids = std::collections::HashSet::new();
+    for line in String::from_utf8(result.stdout).unwrap().lines() {
+        let value: Value = serde_json::from_str(line).unwrap();
+        let id = value["id"].as_u64().unwrap();
+        assert!(ids.insert(id));
+        if id != 0 {
+            assert_eq!(value["result"]["content"][0]["text"], id.to_string());
+        }
+    }
+    assert_eq!(ids.len(), 13);
+}

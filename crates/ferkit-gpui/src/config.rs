@@ -36,7 +36,7 @@ fn default_true() -> bool {
 }
 
 /// Formats a single sanitized `key=value` option pair back into pipeline step argument syntax.
-fn format_step_arg_pair(k: &str, v: &str) -> String {
+pub(crate) fn format_step_arg_pair(k: &str, v: &str) -> String {
     if v.is_empty()
         || v.contains(char::is_whitespace)
         || v.contains('|')
@@ -58,7 +58,7 @@ pub fn sanitize_pipeline_step_arg(registry: &ToolRegistry, tool_id: &str, raw: &
         return String::new();
     }
     let Some(tool) = registry.get(tool_id) else {
-        return trimmed.to_owned();
+        return String::new();
     };
     let schema = tool.options_schema();
     let secret_keys: Vec<&str> = schema.iter().filter(|s| s.secret).map(|s| s.key).collect();
@@ -114,6 +114,7 @@ struct SaverState {
     generation: u64,
     /// Last generation written to disk by the worker thread.
     flushed_generation: u64,
+    last_save_failed: bool,
     /// Generations up to this watermark bypass the debounce delay and write immediately.
     flush_target: u64,
 }
@@ -175,13 +176,15 @@ impl DebouncedConfigSaver {
             };
 
             if let Some((path, cfg, generation)) = task {
-                if let Err(err) = cfg.save_to(&path) {
+                let result = cfg.save_to(&path);
+                if let Err(err) = &result {
                     tracing::warn!(?err, ?path, "failed to persist workspace config");
                 }
                 let mut guard = match this.state.lock() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
                 };
+                guard.last_save_failed = result.is_err();
                 guard.flushed_generation = guard.flushed_generation.max(generation);
                 this.cvar.notify_all();
             }
@@ -199,14 +202,14 @@ impl DebouncedConfigSaver {
         self.cvar.notify_all();
     }
 
-    fn flush(&self) {
+    fn flush(&self) -> bool {
         let mut guard = match self.state.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
         let target = guard.generation;
         if guard.flushed_generation >= target && guard.pending.is_none() {
-            return;
+            return !guard.last_save_failed;
         }
         guard.flush_target = guard.flush_target.max(target);
         self.cvar.notify_all();
@@ -222,6 +225,7 @@ impl DebouncedConfigSaver {
             };
             guard = g;
         }
+        guard.flushed_generation >= target && !guard.last_save_failed
     }
 }
 
@@ -272,6 +276,26 @@ pub struct SavedPipelineRecipe {
 }
 
 impl SavedPipelineRecipe {
+    pub fn known_steps(&self, registry: &ToolRegistry) -> Self {
+        let (steps, step_args) = self
+            .steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let tool = registry.get(id)?;
+                Some((
+                    tool.id().to_owned(),
+                    self.step_args.get(i).cloned().unwrap_or_default(),
+                ))
+            })
+            .unzip();
+        Self {
+            name: self.name.clone(),
+            steps,
+            step_args,
+        }
+    }
+
     /// Returns a copy with all secret option keys stripped from every step's argument string.
     pub fn sanitized(&self, registry: &ToolRegistry) -> Self {
         let step_args = self
@@ -338,7 +362,6 @@ impl WorkspaceOptions {
         }
     }
 
-    #[cfg(test)]
     pub const fn isolated() -> Self {
         Self {
             persist_config: false,
@@ -346,6 +369,43 @@ impl WorkspaceOptions {
             enable_global_hotkey: false,
         }
     }
+}
+
+/// Snapshots share Rope storage. Conversion to UTF-8 runs on the saver thread.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DraftText(pub gpui_kit::component::input::Rope);
+
+impl Serialize for DraftText {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftText {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Ok(Self(gpui_kit::component::input::Rope::from_str(&text)))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub left: DraftText,
+    pub right: DraftText,
+    pub left_cursor: usize,
+    pub right_cursor: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<SavedPipelineRecipe>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<ToolOptions>,
 }
 
 /// Persisted workspace preferences, favorites, pipeline recipe, layout, and open tabs saved across restarts.
@@ -360,6 +420,11 @@ pub struct WorkspaceConfig {
     pub active_target: String,
     /// Ordered list of open tab targets (tool IDs or `"__pipeline__"`).
     pub open_tabs: Vec<String>,
+    pub active_index: Option<usize>,
+    pub restore_inputs: bool,
+    pub tab_sessions: Vec<SavedTab>,
+    pub welcome_seen: bool,
+    pub check_updates: bool,
     /// Saved pipeline step tool IDs for the Visual Recipe Composer.
     pub pipeline_steps: Vec<String>,
     /// Optional `key=value` argument strings corresponding 1:1 with `pipeline_steps`.
@@ -417,6 +482,11 @@ impl Default for WorkspaceConfig {
             dark_mode: true,
             auto_run: true,
             active_target: "json-format".to_owned(),
+            active_index: None,
+            restore_inputs: false,
+            tab_sessions: Vec::new(),
+            welcome_seen: false,
+            check_updates: false,
             open_tabs: vec![
                 "json-format".to_owned(),
                 "text-diff".to_owned(),
@@ -515,6 +585,25 @@ impl WorkspaceConfig {
                 sanitize_pipeline_step_arg(registry, tool_id, raw)
             })
             .collect();
+        for (idx, tab) in self.tab_sessions.iter_mut().enumerate() {
+            if !self.restore_inputs {
+                tab.draft = None;
+            }
+            if let Some(recipe) = &mut tab.pipeline {
+                *recipe = recipe.sanitized(registry);
+            }
+            if let Some(opts) = tab.options.take() {
+                if let Some(tool) = self.open_tabs.get(idx).and_then(|id| registry.get(id)) {
+                    let mut filtered = ToolOptions::new();
+                    for spec in tool.options_schema().iter().filter(|spec| !spec.secret) {
+                        if let Some(value) = opts.get(spec.key) {
+                            filtered.insert(spec.key, value.clone());
+                        }
+                    }
+                    tab.options = Some(filtered);
+                }
+            }
+        }
         for recipe in &mut self.saved_recipes {
             *recipe = recipe.sanitized(registry);
         }
@@ -555,8 +644,8 @@ impl WorkspaceConfig {
 
     /// Blocks briefly (up to 3s) until any pending debounced config write finishes on disk.
     /// Called on workspace drop and explicit application quit so recent edits are never lost.
-    pub fn flush_pending_saves() {
-        DebouncedConfigSaver::global().flush();
+    pub fn flush_pending_saves() -> bool {
+        DebouncedConfigSaver::global().flush()
     }
 
     /// Atomically writes configuration to `path` via `tempfile::NamedTempFile::new_in` + `persist`

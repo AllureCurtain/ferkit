@@ -310,52 +310,53 @@ enum WorkerJob {
 
 /// Runs the line-delimited JSON-RPC 2.0 MCP server loop reading `stdin` and writing `stdout`.
 ///
-/// Incoming `tools/call` jobs execute on a dedicated worker thread in FIFO order so that:
-/// 1. The `stdin` reader thread never blocks during long-running tool calls and can process
-///    `notifications/cancelled` immediately, interrupting the active `CancellationToken`.
-/// 2. Pipelined request batches still receive responses in strict arrival order.
+/// One worker keeps the historical FIFO order. With --jobs, responses carry their request IDs
+/// and may arrive out of order. A saturated pool rejects new calls without blocking cancellation.
 pub fn run_stdio_server(
     registry: &ToolRegistry,
     allowed_categories: Option<Vec<ToolCategory>>,
+    jobs: u8,
 ) -> Result<()> {
     let mut session = McpSession::with_categories(allowed_categories);
-    let in_flight = Arc::clone(&session.in_flight);
-    let (tx, rx) = mpsc::channel::<WorkerJob>();
-
-    std::thread::scope(|scope| -> Result<()> {
-        let worker = scope.spawn(move || -> Result<()> {
-            let stdout = io::stdout();
-            let mut out = stdout.lock();
-            while let Ok(job) = rx.recv() {
-                let resp = match job {
-                    WorkerJob::Emit(v) => v,
-                    WorkerJob::ToolCall {
-                        req_id,
-                        req_key,
-                        params,
-                        ctx,
-                        cancel,
-                    } => {
-                        let started = Instant::now();
-                        let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
-                        if let Ok(mut map) = in_flight.lock() {
-                            map.remove(&req_key);
+    let (tx, rx) = mpsc::sync_channel::<WorkerJob>(32);
+    let receiver = Mutex::new(rx);
+    let rx = &receiver;
+    std::thread::scope(move |scope| -> Result<()> {
+        let mut workers = Vec::new();
+        for _ in 0..jobs {
+            let in_flight = Arc::clone(&session.in_flight);
+            workers.push(scope.spawn(move || -> Result<()> {
+                loop {
+                    let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(job) = job else { break };
+                    let resp = match job {
+                        WorkerJob::Emit(v) => v,
+                        WorkerJob::ToolCall {
+                            req_id,
+                            req_key,
+                            params,
+                            ctx,
+                            cancel,
+                        } => {
+                            let started = Instant::now();
+                            let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
+                            if let Ok(mut map) = in_flight.lock() {
+                                map.remove(&req_key);
+                            }
+                            tracing::debug!(
+                                request_id = %req_key,
+                                elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+                                cancelled = cancel.is_cancelled(),
+                                "completed MCP tools/call"
+                            );
+                            resp
                         }
-                        tracing::debug!(
-                            request_id = %req_key,
-                            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
-                            cancelled = cancel.is_cancelled(),
-                            "completed MCP tools/call"
-                        );
-                        resp
-                    }
-                };
-                writeln!(out, "{}", serde_json::to_string(&resp)?)?;
-                out.flush()?;
-            }
-            Ok(())
-        });
-
+                    };
+                    write_response(&resp)?;
+                }
+                Ok(())
+            }));
+        }
         let stdin = io::stdin();
         for line in stdin.lock().lines() {
             let line = line?;
@@ -376,7 +377,7 @@ pub fn run_stdio_server(
                             "message": format!("Parse error: {err}"),
                         }
                     });
-                    if tx.send(WorkerJob::Emit(resp)).is_err() {
+                    if !queue_job(&tx, WorkerJob::Emit(resp), &session)? {
                         break;
                     }
                     continue;
@@ -386,7 +387,7 @@ pub fn run_stdio_server(
             match session.classify_message(&req, registry) {
                 IncomingAction::None => {}
                 IncomingAction::Respond(resp) => {
-                    if tx.send(WorkerJob::Emit(resp)).is_err() {
+                    if !queue_job(&tx, WorkerJob::Emit(resp), &session)? {
                         break;
                     }
                 }
@@ -404,7 +405,7 @@ pub fn run_stdio_server(
                         ctx,
                         cancel,
                     };
-                    if tx.send(job).is_err() {
+                    if !queue_job(&tx, job, &session)? {
                         break;
                     }
                 }
@@ -413,11 +414,42 @@ pub fn run_stdio_server(
 
         // Drop sender so the worker drains remaining queued jobs and exits cleanly.
         drop(tx);
-        match worker.join() {
-            Ok(res) => res,
-            Err(_) => anyhow::bail!("MCP worker thread panicked"),
+        for worker in workers {
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("MCP worker panicked"))??;
         }
+        Ok(())
     })
+}
+
+fn queue_job(
+    tx: &mpsc::SyncSender<WorkerJob>,
+    job: WorkerJob,
+    session: &McpSession,
+) -> Result<bool> {
+    match tx.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
+        Err(mpsc::TrySendError::Full(WorkerJob::Emit(resp))) => write_response(&resp)?,
+        Err(mpsc::TrySendError::Full(WorkerJob::ToolCall {
+            req_id, req_key, ..
+        })) => {
+            if let Ok(mut map) = session.in_flight.lock() {
+                map.remove(&req_key);
+            }
+            write_response(&rpc_err(req_id, -32000, "Server busy, retry later"))?;
+        }
+    }
+    Ok(true)
+}
+
+fn write_response(response: &Value) -> Result<()> {
+    let line = serde_json::to_string(response)?;
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{line}")?;
+    stdout.flush()?;
+    Ok(())
 }
 
 /// Prints ready-to-paste MCP client configuration snippets for popular AI coding clients.
@@ -439,6 +471,7 @@ pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result
     }
 
     match client {
+        "codex" => Ok(format!("[mcp_servers.ferkit]\ncommand = {}\nargs = {}",serde_json::to_string(&exe)?,serde_json::to_string(&args)?)),
         "claude-code" => {
             let quoted_cmd = if exe.contains(' ') {
                 format!("\"{exe}\"")
@@ -462,7 +495,7 @@ pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result
             Ok(serde_json::to_string_pretty(&doc)?)
         }
         other => anyhow::bail!(
-            "unsupported MCP client `{other}` (valid: claude-code, claude-desktop, cursor, generic)"
+            "unsupported MCP client `{other}` (valid: claude-code, claude-desktop, cursor, codex, generic)"
         ),
     }
 }

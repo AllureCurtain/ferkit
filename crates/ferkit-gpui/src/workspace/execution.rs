@@ -17,6 +17,35 @@ use crate::workspace::options::default_options_for_tool;
 use crate::workspace::FerKitWorkspace;
 
 impl FerKitWorkspace {
+    pub fn cancel_execution(&mut self, cx: &mut Context<Self>) {
+        self.cancel_token.cancel();
+        self.exec_generation = self.exec_generation.wrapping_add(1);
+        self._exec_task = None;
+        self._progress_task = None;
+        self.is_running = false;
+        cx.notify();
+    }
+
+    pub(super) fn invalidate_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_execution(cx);
+        self.last_error = None;
+        self.last_duration_ms = None;
+        self.copied_feedback = false;
+        self.saved_feedback = false;
+        self.visual_preview = None;
+        self.pipeline_traces.clear();
+        self.pipeline_final_output.clear();
+        if self.last_diff_stats.take().is_some() {
+            self.diff_state
+                .update(cx, |ds, cx| ds.set_files(Vec::new(), cx));
+        }
+        self.clear_regex_highlights(cx);
+        if self.output_editor.read(cx).text().len() > 0 {
+            self.output_editor
+                .update(cx, |editor, cx| editor.set_value("", window, cx));
+        }
+    }
+
     pub fn schedule_debounced_execute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.spawn_execution(Duration::from_millis(AUTO_RUN_DEBOUNCE_MS), window, cx);
     }
@@ -26,18 +55,35 @@ impl FerKitWorkspace {
     }
 
     fn spawn_execution(&mut self, debounce: Duration, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel_token.cancel();
+        self.invalidate_output(window, cx);
         let token = CancellationToken::new();
         self.cancel_token = token.clone();
-        self.exec_generation = self.exec_generation.wrapping_add(1);
         let generation = self.exec_generation;
         self.is_running = true;
+        self.started_at = Instant::now();
+        self.step_progress = Default::default();
+        self._progress_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let running = this.update(cx, |ws, cx| {
+                if !ws.is_running || ws.exec_generation != generation {
+                    return false;
+                }
+                cx.notify();
+                true
+            });
+            if !matches!(running, Ok(true)) {
+                break;
+            }
+        }));
         self.copied_feedback = false;
         self.saved_feedback = false;
         cx.notify();
 
         if self.active_tool_id == PIPELINE_TARGET_ID {
             let registry = self.registry.clone();
+            let progress = self.step_progress.clone();
             let steps_res = self.build_pipeline_steps();
             let input = match &self.pending_binary_file {
                 Some(bin) => ToolInput::from_file(bin.path.clone()),
@@ -62,8 +108,13 @@ impl FerKitWorkspace {
                                 total_duration_us: 0,
                             });
                         }
-                        Pipeline::from_steps(steps)
-                            .execute_with_trace(&registry, &input, &token, true)
+                        Pipeline::from_steps(steps).execute_with_progress(
+                            &registry,
+                            &input,
+                            &token,
+                            true,
+                            |step| progress.store(step, std::sync::atomic::Ordering::Relaxed),
+                        )
                     })
                     .await;
 
@@ -110,6 +161,11 @@ impl FerKitWorkspace {
             .cloned()
             .unwrap_or_else(|| default_options_for_tool(tool.as_ref()));
 
+        let files = if self.active_layout().is_two_pane() {
+            (self.pending_binary_file.clone(), self.right_file.clone())
+        } else {
+            (None, None)
+        };
         let input = match self.active_layout() {
             ToolViewLayout::SideBySideDiff | ToolViewLayout::TwoPaneCompare => {
                 ToolInput::from_rope_pair(
@@ -140,7 +196,8 @@ impl FerKitWorkspace {
             let result = bg
                 .spawn(async move {
                     let started = Instant::now();
-                    let res = tool.execute(&input, &options, &token);
+                    let res = super::io::resolve_pair(input, files, &token)
+                        .and_then(|input| tool.execute(&input, &options, &token));
                     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                     // Parse diff files and visual previews on the background worker thread to avoid blocking UI frames.
                     let parsed_diff_files = if tool_id == "text-diff" {
@@ -207,7 +264,7 @@ impl FerKitWorkspace {
                     }
                     Err(err) if err.is_cancelled() => {}
                     Err(err) => {
-                        workspace.last_duration_ms = Some(elapsed_ms);
+                        workspace.last_duration_ms = None;
                         workspace.last_error = Some(err.to_string());
                         workspace.last_diff_stats = None;
                         workspace.visual_preview = None;

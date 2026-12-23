@@ -3,14 +3,15 @@
 use std::collections::HashMap;
 
 use ferkit_core::{ToolOptions, ToolRegistry};
-use global_hotkey::GlobalHotKeyEvent;
-use gpui_kit::component::diff::DiffMode;
-use gpui_kit::component::input::Rope;
+use gpui_kit::component::diff::{DiffMode, DiffState};
+use gpui_kit::component::input::{EditorState, InputEvent, RangeDecorationCollection, Rope};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;
 
 use crate::app::set_native_menus;
-use crate::config::{WindowBoundsState, WorkspaceConfig};
+use crate::config::{
+    Draft, DraftText, SavedPipelineRecipe, SavedTab, WindowBoundsState, WorkspaceConfig,
+};
 use crate::i18n::Locale;
 use crate::theme::{
     shortcut_label, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, PIPELINE_TARGET_ID, SIDEBAR_WIDTH,
@@ -26,9 +27,15 @@ use crate::workspace::FerKitWorkspace;
 pub(crate) struct TabSession {
     pub(crate) tab_id: u64,
     pub(crate) target_id: &'static str,
-    pub(crate) left_rope: Rope,
-    pub(crate) right_rope: Rope,
-    pub(crate) output_rope: Rope,
+    pub(super) editors: Option<TabEditors>,
+    pub(super) draft: Draft,
+    pub(super) dirty: bool,
+    pub(super) recipe: SavedPipelineRecipe,
+    traces: Vec<ferkit_core::StepTrace>,
+    final_output: String,
+    selected: Option<usize>,
+    right_file: Option<AttachedBinaryFile>,
+    matches: Option<usize>,
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
     pub(crate) visual_preview: Option<VisualPreview>,
@@ -37,7 +44,202 @@ pub(crate) struct TabSession {
     pub(crate) last_duration_ms: Option<f64>,
 }
 
+impl TabSession {
+    pub(super) fn new(
+        tab_id: u64,
+        target_id: &'static str,
+        mut option_values: HashMap<&'static str, ToolOptions>,
+        registry: &ToolRegistry,
+    ) -> Self {
+        let mut draft = Draft::default();
+        if let Some(sample) = sample_input_for_target(registry, target_id) {
+            draft.left = DraftText(Rope::from_str(&sample.left));
+            draft.right = DraftText(Rope::from_str(&sample.right));
+            if let (Some(tool), Some(opts)) =
+                (registry.get(target_id), option_values.get_mut(target_id))
+            {
+                let defaults = ToolOptions::from_defaults(&tool.options_schema());
+                for (k, v) in sample.options {
+                    if opts.get(k) == defaults.get(k) {
+                        opts.insert(k, v);
+                    }
+                }
+            }
+        }
+        let defaults = WorkspaceConfig::default();
+        Self {
+            tab_id,
+            target_id,
+            editors: None,
+            draft,
+            dirty: false,
+            recipe: SavedPipelineRecipe {
+                name: String::new(),
+                steps: defaults.pipeline_steps,
+                step_args: defaults.pipeline_step_args,
+            },
+            traces: Vec::new(),
+            final_output: String::new(),
+            selected: None,
+            right_file: None,
+            matches: None,
+            pending_binary_file: None,
+            option_values,
+            visual_preview: None,
+            last_error: None,
+            last_diff_stats: None,
+            last_duration_ms: None,
+        }
+    }
+}
+
+/// Park inactive editors intact, including undo, cursor, scrolling, decorations and the native diff.
+pub(super) struct TabEditors {
+    pub(super) primary_input: Entity<EditorState>,
+    pub(super) secondary_input: Entity<EditorState>,
+    pub(super) output_editor: Entity<EditorState>,
+    pub(super) diff_state: Entity<DiffState>,
+    pub(super) regex_decorations: RangeDecorationCollection,
+    pub(super) subscriptions: Vec<Subscription>,
+}
+
+impl TabEditors {
+    pub(super) fn new(
+        draft: &Draft,
+        input_lang: &'static str,
+        output_lang: &'static str,
+        wrap: bool,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<FerKitWorkspace>,
+    ) -> Self {
+        let mut editor = |lang, placeholder: String, text: &Rope, cursor: usize| {
+            cx.new(|cx| {
+                let mut state = EditorState::new(window, cx)
+                    .language(lang)
+                    .line_number(true)
+                    .soft_wrap(wrap)
+                    .placeholder(placeholder);
+                if text.len() > 0 {
+                    let value = text.to_string();
+                    let cursor = if value.is_char_boundary(cursor) {
+                        cursor
+                    } else {
+                        0
+                    };
+                    state.set_value(value, window, cx);
+                    state.set_selected_range(cursor..cursor, cx);
+                }
+                state
+            })
+        };
+        let primary_input = editor(
+            input_lang,
+            locale.input_placeholder(&shortcut_label("O")),
+            &draft.left.0,
+            draft.left_cursor,
+        );
+        let secondary_input = editor(
+            input_lang,
+            locale.right_placeholder().to_owned(),
+            &draft.right.0,
+            draft.right_cursor,
+        );
+        let output_editor = editor(
+            output_lang,
+            locale.output_placeholder().to_owned(),
+            &Rope::new(),
+            0,
+        );
+        let regex_decorations = primary_input.update(cx, |state, cx| {
+            state.create_range_decorations_collection(Vec::new(), cx)
+        });
+        let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(DiffMode::Split));
+        let mut subscriptions = Vec::new();
+        for input in [&primary_input, &secondary_input] {
+            subscriptions.push(
+                cx.subscribe_in(input, window, |ws, editor, ev, window, cx| {
+                    if ws.suppress_editor_autorun || !matches!(ev, InputEvent::Change) {
+                        return;
+                    }
+                    if *editor == ws.primary_input {
+                        ws.pending_binary_file = None;
+                    } else if *editor == ws.secondary_input {
+                        ws.right_file = None;
+                    } else {
+                        return;
+                    }
+                    ws.inputs_changed(true, true, window, cx);
+                }),
+            );
+        }
+        Self {
+            primary_input,
+            secondary_input,
+            output_editor,
+            regex_decorations,
+            diff_state,
+            subscriptions,
+        }
+    }
+}
+
 impl FerKitWorkspace {
+    pub(super) fn remember_input(&mut self, cx: &App) {
+        if let Some(tab) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.tab_id == self.active_tab_id)
+        {
+            let left = self.primary_input.read(cx);
+            let right = self.secondary_input.read(cx);
+            tab.draft = Draft {
+                left: DraftText(left.text().clone()),
+                right: DraftText(right.text().clone()),
+                left_cursor: left.cursor(),
+                right_cursor: right.cursor(),
+            };
+            tab.dirty = self.dirty;
+        }
+    }
+
+    pub fn set_restore_inputs(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.restore_inputs = enabled;
+        self.remember_input(cx);
+        self.persist_config();
+        cx.notify();
+    }
+
+    pub(super) fn inputs_changed(
+        &mut self,
+        edited: bool,
+        debounce: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.dirty = edited;
+        self.remember_input(cx);
+        if self.restore_inputs {
+            self.persist_config();
+        }
+        if !self.auto_run {
+            self.invalidate_output(window, cx);
+        } else if debounce {
+            self.schedule_debounced_execute(window, cx);
+        } else {
+            self.trigger_execute_immediate(window, cx);
+        }
+    }
+
+    pub(super) fn current_recipe(&self) -> SavedPipelineRecipe {
+        SavedPipelineRecipe {
+            name: String::new(),
+            steps: self.pipeline_steps.clone(),
+            step_args: self.pipeline_step_args.clone(),
+        }
+    }
+
     /// Builds a sanitized `WorkspaceConfig` snapshot from current workspace state (secrets stripped).
     pub(crate) fn build_config_snapshot(&self) -> WorkspaceConfig {
         let tool_options = WorkspaceConfig::capture_non_secret_tool_options(
@@ -45,6 +247,54 @@ impl FerKitWorkspace {
             &self.saved_tool_options,
         );
         let mut cfg = WorkspaceConfig {
+            active_index: self
+                .tabs
+                .iter()
+                .position(|t| t.tab_id == self.active_tab_id),
+            restore_inputs: self.restore_inputs,
+            welcome_seen: true,
+            check_updates: self.check_updates,
+            tab_sessions: self
+                .tabs
+                .iter()
+                .map(|tab| {
+                    let active = tab.tab_id == self.active_tab_id;
+                    let (left, right, opts) = if active {
+                        (
+                            &self.pending_binary_file,
+                            &self.right_file,
+                            &self.option_values,
+                        )
+                    } else {
+                        (
+                            &tab.pending_binary_file,
+                            &tab.right_file,
+                            &tab.option_values,
+                        )
+                    };
+                    let draft = if self.restore_inputs && tab.dirty {
+                        let mut draft = tab.draft.clone();
+                        if left.is_some() {
+                            draft.left = DraftText::default();
+                        }
+                        if right.is_some() {
+                            draft.right = DraftText::default();
+                        }
+                        Some(draft)
+                    } else {
+                        None
+                    };
+                    SavedTab {
+                        draft,
+                        pipeline: Some(if active {
+                            self.current_recipe()
+                        } else {
+                            tab.recipe.clone()
+                        }),
+                        options: opts.get(tab.target_id).cloned(),
+                    }
+                })
+                .collect(),
             dark_mode: self.dark_mode,
             auto_run: self.auto_run,
             active_target: self.active_tool_id.to_owned(),
@@ -97,6 +347,7 @@ impl FerKitWorkspace {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.locale_menu_open = false;
         self.palette_open = false;
+        self.help_open = false;
         self.settings_open = true;
         cx.notify();
     }
@@ -112,6 +363,7 @@ impl FerKitWorkspace {
     pub fn set_auto_detect_clipboard(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.auto_detect_clipboard = enabled;
         if !enabled {
+            self._clipboard_task = None;
             self.clipboard_banner_visible = false;
         }
         self.persist_config();
@@ -137,6 +389,9 @@ impl FerKitWorkspace {
         cx: &mut Context<Self>,
     ) {
         self.global_hotkey = preset;
+        let combo = self.active_hotkey_combo().to_owned();
+        self.hotkey_input
+            .update(cx, |state, cx| state.set_value(combo, window, cx));
         self.reconfigure_global_hotkey(window, cx);
         self.persist_config();
         cx.notify();
@@ -148,10 +403,7 @@ impl FerKitWorkspace {
         cx: &mut Context<Self>,
     ) {
         self._hotkey_task = None;
-        if self._hotkey_manager.is_some() {
-            GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
-            self._hotkey_manager = None;
-        }
+        self._hotkey_manager = None;
         if !self.options.enable_global_hotkey || !self.global_hotkey_enabled {
             self.hotkey_status = HotkeyStatus::Disabled;
             return;
@@ -322,102 +574,194 @@ impl FerKitWorkspace {
         cx.notify();
     }
 
-    pub(crate) fn snapshot_current_tab(&mut self, cx: &App) {
+    fn park_current_tab(&mut self, cx: &App) {
+        self.remember_input(cx);
+        let mut recipe = self.current_recipe();
+        recipe.name = self.pipeline_recipe_name_input.read(cx).value().to_string();
         if let Some(tab) = self
             .tabs
             .iter_mut()
             .find(|t| t.tab_id == self.active_tab_id)
         {
+            tab.editors = Some(TabEditors {
+                primary_input: self.primary_input.clone(),
+                secondary_input: self.secondary_input.clone(),
+                output_editor: self.output_editor.clone(),
+                diff_state: self.diff_state.clone(),
+                regex_decorations: self.regex_decorations.clone(),
+                subscriptions: std::mem::take(&mut self._editor_subs),
+            });
             tab.target_id = self.active_tool_id;
-            tab.left_rope = self.primary_input.read(cx).text().clone();
-            tab.right_rope = self.secondary_input.read(cx).text().clone();
-            tab.output_rope = self.output_editor.read(cx).text().clone();
-            tab.pending_binary_file = self.pending_binary_file.clone();
-            tab.option_values = self.option_values.clone();
-            tab.visual_preview = self.visual_preview.clone();
-            tab.last_error = self.last_error.clone();
+            tab.recipe = recipe;
+            tab.traces = std::mem::take(&mut self.pipeline_traces);
+            tab.final_output = std::mem::take(&mut self.pipeline_final_output);
+            tab.selected = self.pipeline_selected_step;
+            tab.matches = self.regex_match_count;
+            tab.pending_binary_file = self.pending_binary_file.take();
+            tab.right_file = self.right_file.take();
+            tab.option_values = std::mem::take(&mut self.option_values);
+            tab.visual_preview = self.visual_preview.take();
+            tab.last_error = self.last_error.take();
             tab.last_diff_stats = self.last_diff_stats;
             tab.last_duration_ms = self.last_duration_ms;
         }
     }
 
     pub fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.snapshot_current_tab(cx);
-        let tab_id = self.next_tab_id;
+        let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let sample = sample_input_for_target(&self.registry, "json-format");
-        let sl = sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
-        let sr = sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
-        self.tabs.push(TabSession {
-            tab_id,
-            target_id: "json-format",
-            left_rope: Rope::from_str(sl),
-            right_rope: Rope::from_str(sr),
-            output_rope: Rope::new(),
-            pending_binary_file: None,
-            option_values: default_options_map(&self.registry),
-            visual_preview: None,
-            last_error: None,
-            last_diff_stats: None,
-            last_duration_ms: None,
-        });
-        self.activate_tab(tab_id, window, cx);
+        self.tabs.push(TabSession::new(
+            id,
+            "json-format",
+            default_options_map(&self.registry),
+            &self.registry,
+        ));
+        self.activate_tab(id, window, cx);
     }
 
     pub fn activate_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab_id == tab_id {
             return;
         }
-        self.snapshot_current_tab(cx);
         let Some(idx) = self.tabs.iter().position(|t| t.tab_id == tab_id) else {
             return;
         };
-
-        // Cancel any in-flight work from the previous tab so its result cannot overwrite the new one.
-        self.cancel_token.cancel();
-        self.exec_generation = self.exec_generation.wrapping_add(1);
-        self.is_running = false;
-
+        self.cancel_execution(cx);
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.park_current_tab(cx);
+        let tab = &mut self.tabs[idx];
         self.active_tab_id = tab_id;
-        self.active_tool_id = self.tabs[idx].target_id;
-        self.pending_binary_file = self.tabs[idx].pending_binary_file.clone();
-        self.option_values = self.tabs[idx].option_values.clone();
-        self.visual_preview = self.tabs[idx].visual_preview.clone();
-        self.last_error = self.tabs[idx].last_error.clone();
-        self.last_diff_stats = self.tabs[idx].last_diff_stats;
-        self.last_duration_ms = self.tabs[idx].last_duration_ms;
+        self.active_tool_id = tab.target_id;
+        self.dirty = tab.dirty;
+        self.pipeline_recipe_name_input.update(cx, |state, cx| {
+            state.set_value(tab.recipe.name.clone(), window, cx)
+        });
+        self.pending_binary_file = tab.pending_binary_file.take();
+        self.right_file = tab.right_file.take();
+        self.option_values = std::mem::take(&mut tab.option_values);
+        self.visual_preview = tab.visual_preview.take();
+        self.last_error = tab.last_error.take();
+        self.last_diff_stats = tab.last_diff_stats;
+        self.last_duration_ms = tab.last_duration_ms;
+        self.regex_match_count = tab.matches;
+        self.pipeline_steps = tab.recipe.steps.clone();
+        self.pipeline_step_args = tab.recipe.step_args.clone();
+        self.pipeline_traces = std::mem::take(&mut tab.traces);
+        self.pipeline_final_output = std::mem::take(&mut tab.final_output);
+        self.pipeline_selected_step = tab.selected;
+        self.editing_step = None;
+        self.pipeline_cli_copied = false;
         self.copied_feedback = false;
         self.saved_feedback = false;
-
-        let left_str = self.tabs[idx].left_rope.to_string();
-        let right_str = self.tabs[idx].right_rope.to_string();
-        let output_str = self.tabs[idx].output_rope.to_string();
-
-        self.clear_regex_highlights(cx);
+        let editors = tab.editors.take().unwrap_or_else(|| {
+            let (input, output) = crate::theme::resolve_syntax_languages(
+                &self.registry,
+                tab.target_id,
+                self.option_values.get(tab.target_id),
+            );
+            TabEditors::new(
+                &tab.draft,
+                input,
+                output,
+                self.soft_wrap,
+                self.locale,
+                window,
+                cx,
+            )
+        });
+        self.primary_input = editors.primary_input;
+        self.secondary_input = editors.secondary_input;
+        self.output_editor = editors.output_editor;
+        self.diff_state = editors.diff_state;
+        self.regex_decorations = editors.regex_decorations;
+        self._editor_subs = editors.subscriptions;
+        self.diff_state
+            .update(cx, |state, cx| state.set_mode(self.diff_mode, cx));
+        for editor in [
+            &self.primary_input,
+            &self.secondary_input,
+            &self.output_editor,
+        ] {
+            editor.update(cx, |state, cx| {
+                state.set_soft_wrap(self.soft_wrap, window, cx)
+            });
+        }
         self.rebuild_option_inputs(window, cx);
+        self.rebuild_pipeline_arg_inputs(window, cx);
         self.sync_editor_highlighters(cx);
-
-        self.suppress_editor_autorun = true;
-        self.primary_input.update(cx, |state, cx| {
-            state.set_value(left_str, window, cx);
-        });
-        self.secondary_input.update(cx, |state, cx| {
-            state.set_value(right_str, window, cx);
-        });
-        self.output_editor.update(cx, |state, cx| {
-            state.set_value(output_str, window, cx);
-        });
-        self.suppress_editor_autorun = false;
-
+        self.focus_handle.focus(window, cx);
         self.persist_config();
-        if self.auto_run {
+        if self.auto_run && self.last_duration_ms.is_none() {
             self.trigger_execute_immediate(window, cx);
         } else {
             cx.notify();
         }
     }
 
+    pub(crate) fn request_close(
+        &mut self,
+        tab_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.remember_input(cx);
+        if tab_id.is_none() {
+            self.persist_config();
+        }
+        let persisted = tab_id.is_none()
+            && self.restore_inputs
+            && self.options.persist_config
+            && WorkspaceConfig::config_path().is_some()
+            && WorkspaceConfig::flush_pending_saves();
+        let needs_confirmation = self
+            .tabs
+            .iter()
+            .any(|tab| tab.dirty && tab_id.is_none_or(|id| tab.tab_id == id))
+            && !persisted;
+        if !needs_confirmation {
+            return true;
+        }
+        if self.close_pending {
+            return false;
+        }
+        self.close_pending = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            self.locale.ui("discard_prompt"),
+            None,
+            &[
+                self.locale.ui("cancel_action"),
+                self.locale.ui("discard_action"),
+            ],
+            cx,
+        );
+        let revision = self.edit_revision;
+        cx.spawn_in(window, async move |this, cx| {
+            let confirmed = matches!(answer.await, Ok(1));
+            let _ = this.update_in(cx, |ws, window, cx| {
+                ws.close_pending = false;
+                if !confirmed || ws.edit_revision != revision {
+                    return;
+                }
+                if let Some(id) = tab_id {
+                    ws.remove_tab(id, window, cx);
+                } else {
+                    WorkspaceConfig::flush_pending_saves();
+                    cx.quit();
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
     pub fn close_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.len() > 1 && self.request_close(Some(tab_id), window, cx) {
+            self.remove_tab(tab_id, window, cx);
+        }
+    }
+
+    fn remove_tab(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() <= 1 {
             return;
         }
@@ -577,9 +921,9 @@ impl FerKitWorkspace {
         }
 
         if changed {
-            self.cancel_token.cancel();
-            self.exec_generation = self.exec_generation.wrapping_add(1);
-            self.is_running = false;
+            self.edit_revision = self.edit_revision.wrapping_add(1);
+            self.editing_step = None;
+            self.invalidate_output(window, cx);
             self.last_error = None;
             self.last_diff_stats = None;
             self.last_duration_ms = None;
@@ -606,12 +950,13 @@ impl FerKitWorkspace {
                 let rope = self.primary_input.read(cx).text();
                 rope.len() == 0 || rope_equals_str(rope, prev_sample_left)
             };
-            let replace_right = target_is_two_pane && !sample_right.is_empty() && {
-                let rope = self.secondary_input.read(cx).text();
-                rope.len() == 0
-                    || rope_equals_str(rope, prev_sample_right)
-                    || is_builtin_right_sample(&self.registry, rope)
-            };
+            let replace_right =
+                self.right_file.is_none() && target_is_two_pane && !sample_right.is_empty() && {
+                    let rope = self.secondary_input.read(cx).text();
+                    rope.len() == 0
+                        || rope_equals_str(rope, prev_sample_right)
+                        || is_builtin_right_sample(&self.registry, rope)
+                };
 
             self.suppress_editor_autorun = true;
             if replace_left {
@@ -647,16 +992,8 @@ impl FerKitWorkspace {
                 });
             }
 
-            if !self.auto_run {
-                self.output_editor.update(cx, |state, cx| {
-                    state.set_value("", window, cx);
-                });
-                self.diff_state.update(cx, |ds, cx| {
-                    ds.set_files(Vec::new(), cx);
-                });
-            }
             self.suppress_editor_autorun = false;
-
+            self.remember_input(cx);
             self.persist_config();
             if self.auto_run {
                 self.trigger_execute_immediate(window, cx);

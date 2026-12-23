@@ -259,7 +259,14 @@ pub fn run() {
         .run(move |cx| {
             gpui_kit::init(cx);
 
-            let saved_cfg = WorkspaceConfig::load();
+            let smoke = std::env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == "--smoke-test");
+            let (saved_cfg, workspace_options) = if smoke {
+                (WorkspaceConfig::default(), WorkspaceOptions::isolated())
+            } else {
+                (WorkspaceConfig::load(), WorkspaceOptions::desktop())
+            };
             let initial_locale = saved_cfg
                 .locale
                 .as_deref()
@@ -296,16 +303,52 @@ pub fn run() {
 
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title(&format!("FerKit — {}", initial_locale.app_subtitle()));
-                cx.new(|cx| {
-                    FerKitWorkspace::new_with_options(
-                        saved_cfg,
-                        WorkspaceOptions::desktop(),
-                        window,
-                        cx,
-                    )
-                })
+                let workspace = cx.new(|cx| {
+                    FerKitWorkspace::new_with_options(saved_cfg, workspace_options, window, cx)
+                });
+                if smoke {
+                    smoke_frame(window, workspace.clone(), 0, std::time::Instant::now());
+                }
+                workspace
             })
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+/// Exercise an installed binary with real window draws and isolated configuration.
+fn smoke_frame(
+    window: &Window,
+    workspace: Entity<FerKitWorkspace>,
+    frame: usize,
+    start: std::time::Instant,
+) {
+    window.on_next_frame(move |window, cx| {
+        let start = if frame == 10 {
+            std::time::Instant::now()
+        } else {
+            start
+        };
+        if frame == 70 {
+            let ws = workspace.read(cx);
+            assert!(ws.last_error.is_none() && ws.output_editor.read(cx).text().len() > 0);
+            println!(
+                "FerKit GUI ready, 60 frame intervals in {:.2} ms",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            cx.quit();
+            return;
+        }
+        workspace.update(cx, |ws, cx| {
+            match frame {
+                1 => ws.open_settings(cx),
+                3 => ws.close_settings(window, cx),
+                4 => ws.help_open = true,
+                6 => ws.help_open = false,
+                _ => {}
+            }
+            cx.notify();
+        });
+        smoke_frame(window, workspace, frame + 1, start);
+    });
 }

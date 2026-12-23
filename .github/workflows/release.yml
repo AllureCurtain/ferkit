@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,13 +26,24 @@ jobs:
         env:
           FERKIT_UNIVERSAL: "1"
         run: bash scripts/bundle-macos.sh
+      - name: Verify universal binaries, disk image and desktop launch
+        run: |
+          mount_dir="$(mktemp -d)"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dist/FerKit-*.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          ditto "$mount_dir/FerKit.app" "$RUNNER_TEMP/FerKit.app"
+          codesign --verify --deep --strict "$RUNNER_TEMP/FerKit.app"
+          for app in ferkit ferkit-gui; do
+            lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/FerKit.app/Contents/MacOS/$app"
+          done
+          python3 scripts/verify-install.py "$RUNNER_TEMP/FerKit.app/Contents/MacOS"
       - name: Package macOS CLI tarball
         run: |
           VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
           mkdir -p dist/pkg
           cp dist/FerKit.app/Contents/MacOS/ferkit dist/pkg/ferkit
           chmod +x dist/pkg/ferkit
-          codesign --force --sign - dist/pkg/ferkit
+          codesign --verify --strict dist/pkg/ferkit
           tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg ferkit
           rm -rf dist/pkg
       - uses: actions/upload-artifact@v4
@@ -51,7 +62,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
-        run: cargo build --release -p ferkit-cli -p ferkit-gpui
+        run: cargo build --locked --release -p ferkit-cli -p ferkit-gpui
       - name: Package ZIP archive
         shell: pwsh
         run: |
@@ -69,6 +80,29 @@ jobs:
           }
           candle -arch x64 -dVersion=$version wix\ferkit.wxs -out target\release\ferkit.wixobj
           light -o "dist\FerKit-$version-windows-x64.msi" target\release\ferkit.wixobj
+          if ($LASTEXITCODE) { throw "WiX package build failed" }
+          candle -arch x64 -dVersion=0.0.0 wix\ferkit.wxs -out target\release\previous.wixobj
+          light -o target\release\previous.msi target\release\previous.wixobj
+      - name: Install, upgrade and uninstall per-user MSI
+        shell: pwsh
+        run: |
+          $installer = (Get-ChildItem dist\*.msi).FullName
+          $location = Join-Path $env:LOCALAPPDATA 'FerKit'
+          function Install-Step($mode, $package) {
+            $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList @($mode, ('"' + $package + '"'), '/qn', '/norestart')
+            if ($p.ExitCode -ne 0) { throw "MSI failed with $($p.ExitCode)" }
+          }
+          Install-Step '/i' (Resolve-Path target\release\previous.msi).Path
+          Install-Step '/i' $installer
+          try {
+            python scripts/verify-install.py $location
+            if ($LASTEXITCODE) { throw "Installed binaries failed" }
+          } finally {
+            Install-Step '/x' $installer
+          }
+          if (Test-Path "$location\ferkit.exe") { throw "Uninstall left the CLI installed" }
+          Expand-Archive -Path (Get-ChildItem dist\*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\portable"
+          python scripts/verify-install.py "$env:RUNNER_TEMP\portable" --cli-only
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -86,13 +120,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            pkg-config libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
+            xvfb xauth mesa-vulkan-drivers pkg-config libfontconfig1-dev libfreetype6-dev libgtk-3-dev \
             libx11-dev libxi-dev libxdo-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
-        run: cargo build --release -p ferkit-cli -p ferkit-gpui
+        run: cargo build --locked --release -p ferkit-cli -p ferkit-gpui
       - name: Package tar.gz archive
         run: |
           VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
@@ -135,6 +169,14 @@ jobs:
           echo "${APPIMAGETOOL_SHA256}  dist/appimagetool" | sha256sum -c -
           chmod +x dist/appimagetool
           ARCH=x86_64 dist/appimagetool --appimage-extract-and-run "$APPDIR" "dist/FerKit-${VERSION}-linux-x64.AppImage"
+      - name: Verify extracted AppImage, desktop launch and tarball
+        run: |
+          appimage=(dist/FerKit-*.AppImage)
+          "${appimage[0]}" --appimage-extract > /dev/null
+          xvfb-run -a python3 scripts/verify-install.py squashfs-root/usr/bin --launcher squashfs-root/AppRun
+          mkdir "$RUNNER_TEMP/portable"
+          tar -xzf dist/ferkit-*-linux-x64.tar.gz -C "$RUNNER_TEMP/portable"
+          python3 scripts/verify-install.py "$RUNNER_TEMP/portable" --cli-only
       - uses: actions/upload-artifact@v4
         with:
           name: linux
@@ -144,7 +186,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release with SHA256SUMS
+    name: Verify and publish release artifacts
+    permissions:
+      contents: write
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
@@ -155,18 +199,22 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd artifacts
-          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%P\n' | sort | while read -r file; do
-            sha256sum "$file"
-          done > SHA256SUMS.txt
+          files=(FerKit-*.dmg ferkit-*-macos-universal.tar.gz FerKit-*.msi ferkit-*-windows-x64.zip FerKit-*.AppImage ferkit-*-linux-x64.tar.gz)
+          test "${#files[@]}" -eq 6
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test -f "FerKit-${GITHUB_REF_NAME#v}.dmg"
+          fi
           cat SHA256SUMS.txt
       - name: Upload checksums artifact (dry-run / workflow_dispatch)
-        if: "!startsWith(github.ref, 'refs/tags/')"
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: release-checksums
           path: artifacts/SHA256SUMS.txt
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*

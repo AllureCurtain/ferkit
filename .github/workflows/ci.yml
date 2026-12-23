@@ -26,19 +26,24 @@ jobs:
       - name: Enforce rustfmt formatting
         run: cargo fmt --all -- --check
       - name: Zero-warning Clippy on core, CLI, bench & library tests
-        run: cargo clippy -p ferkit-core -p ferkit-cli -p ferkit-bench --all-targets -- -D warnings
+        run: cargo clippy --locked -p ferkit-core -p ferkit-cli -p ferkit-bench --all-targets -- -D warnings
       - name: Run core & CLI tests (112 tools + CLI + MCP stdio JSON-RPC 2.0)
-        run: cargo test -p ferkit-core -p ferkit-cli
+        run: cargo test --locked -p ferkit-core -p ferkit-cli
+      - name: Track release CLI latency
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p ferkit-cli
+          python3 scripts/verify-install.py target/release --cli-only
       - name: Verify ferkit-core isolated per-domain Cargo feature builds
         if: runner.os == 'Linux'
         run: |
-          cargo check -p ferkit-core --no-default-features
+          cargo check --locked -p ferkit-core --no-default-features
           for feat in json-data crypto-auth codec network-web text-diff format-dev time-schedule generate-media; do
             echo "==> Checking ferkit-core feature: $feat"
-            cargo check -p ferkit-core --no-default-features --features "$feat"
+            cargo check --locked -p ferkit-core --no-default-features --features "$feat"
           done
       - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, 8 categories)
-        run: cargo bench -p ferkit-bench -- --test
+        run: cargo bench --locked -p ferkit-bench -- --test
 
   desktop-gpui:
     name: GPUI Desktop, Headless UI Tests & Zero-Warning Clippy (${{ matrix.os }})
@@ -73,14 +78,14 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Zero-warning Clippy across all workspace targets
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Run isolated headless GPUI workspace tests
-        run: cargo test -p ferkit-gpui
+        run: cargo test --locked -p ferkit-gpui
       - name: Verify Windows atomic config overwrite persistence
         if: runner.os == 'Windows'
-        run: "cargo test -p ferkit-gpui config::tests:: -- --nocapture"
+        run: "cargo test --locked -p ferkit-gpui config::tests:: -- --nocapture"
       - name: Build release CLI (ferkit) and GPUI Desktop (ferkit-gui)
-        run: cargo build --release -p ferkit-cli -p ferkit-gpui
+        run: cargo build --locked --release -p ferkit-cli -p ferkit-gpui
 
   msrv:
     name: MSRV check (${{ matrix.crate }} @ ${{ matrix.msrv }})
@@ -92,6 +97,8 @@ jobs:
           - crate: ferkit-core
             msrv: "1.89"
           - crate: ferkit-cli
+            msrv: "1.89"
+          - crate: ferkit-bench
             msrv: "1.89"
           - crate: ferkit-gpui
             msrv: "1.100"
@@ -121,7 +128,7 @@ jobs:
           toolchain: ${{ matrix.msrv }}
       - uses: Swatinem/rust-cache@v2
       - name: Check ${{ matrix.crate }} compiles on declared MSRV ${{ matrix.msrv }}
-        run: cargo check -p ${{ matrix.crate }} --all-targets
+        run: cargo check --locked -p ${{ matrix.crate }} --all-targets
 
   supply-chain:
     name: cargo-deny & cargo-audit

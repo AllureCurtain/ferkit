@@ -4,9 +4,9 @@
 
 FerKit 将开发者日常、安全审计、云原生与 API 研发最高频的 **112 个离线原子工具**（涵盖 JSON 修复/扁平化与体积分析/JSONPath/语义 Diff/RFC 6902 & Merge Patch 应用/Draft 4~2020-12 Schema 校验/`jq` 查询、PHP 序列化与移动多语言资源转换、MessagePack/CBOR/Protobuf Wire 无 Schema 解码、JSON 一键推导 Rust/TS/Go/Python/Zod/SQL/Kotlin/Java/C#/GraphQL/Protobuf/JSON Schema、XML/YAML/TOML/CSV/INI/Properties/Query 与表格/SQL INSERT 互转、`.env` 脱敏互转与双栏对比、10 万行级 Histogram Diff 与文本相似度、JWT/SAML/OAuth2 PKCE/ASN.1 BER·DER/SSH 公钥 Randomart、密钥扫描与脱敏、HAR 抓包脱敏与分析、数据库连接串/SPF·DMARC·PTR/URL 构建/CIDR 子网划分、Glob 通配符与 Nginx·Logfmt·NDJSON 日志聚合、中文盘古混排/人民币大写/词组级简繁转换、LLM Token 精确 BPE 计数与分块、MyBatis/JDBC SQL 参数绑定、SemVer 范围匹配、HTML/SVG 转 React JSX、IANA 时区夏令时与 SLA 停机预算、iCalendar `.ics`/RRULE、目录树/ASCII 表格/离线 `.gitignore` 与 SEO Meta/Open Graph、15 主题离线速查表、二维码/条形码/真实 EXIF 与图像处理等）整合进单一纯 Rust 核心引擎（`ferkit-core`），同时提供：
 
-- **Unix 管道友好的 CLI（`ferkit`）**：支持 `stdin/stdout`（支持原始二进制字节管道输入，如 `qr-generate --raw-binary | qr-decode`）、`-n`/`--no-newline`、`--file` 零拷流式文件输入、`--right`/`--right-file` 双栏对比输入、`-O`/`--out <FILE>` 输出直写文件（自动解码 PNG/JPEG/SVG 等二进制结果）与 `--raw-binary` 原始字节直出 stdout、多步串联配方（`ferkit pipe`）、5ms 内剪贴板/输入智能识别（`ferkit detect`）、一键导出 MCP 客户端配置（`ferkit mcp print-config`）、Shell 自动补全（`ferkit completions zsh|bash|fish`）与 `--output json` 结构化输出；设置 `FERKIT_LOG=info|debug` 可开启 `tracing` 诊断日志
-- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 暴露全部 **112 个确定性工具 + `ferkit_pipeline` + `ferkit_detect`（共 114 个 MCP 工具）**，支持 **`--categories` 按分类按需裁剪工具集**（`ferkit_pipeline` 与 `ferkit_detect` 同样严格执行该白名单）、`initialize` 状态机校验与协议版本协商、**非阻塞 `notifications/cancelled` 取消协作**、按版本门控 `structuredContent`（图片结果通过标准 `ImageContent` 返回且自动去重避免 base64 双倍膨胀）、全量工具 `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）以及严格 Schema 参数校验，支持 `ferkit mcp print-config --client claude-code|cursor|claude-desktop` 一键生成配置
-- **120fps GPUI + GPUI Kit 1.0 桌面端（`ferkit-gui`）**：支持 **5 语言（中/繁/英/日/韩）YAML 资源文件（`rust-i18n` 编译期嵌入 + `sys-locale` Windows/macOS/Linux 原生语言检测 + 全量覆盖率单测）与跨语言模糊搜索**、**设置面板（`Cmd+,` / `Ctrl+,`：语言、主题、剪贴板自动识别开关、可配置全局唤醒热键、清理历史与重置选项）**、**常用工具星标收藏置顶（`★`）与最近使用**、**按标签页独立隔离的参数与缓冲区**、**8 个双栏对比视图（`text-diff` / `json-diff` / `json-patch-apply` / `json-schema-validate` / `list-compare` / `text-similarity` / `sql-bind` / `env-diff`）与原生虚拟滚动 Diff 视图**、**智能 `Swap & Flip` 一键输出回填并反转编解码工具或方向**、**拖拽与打开任意本地二进制/文本文件（PNG/JPEG/WebP/Gzip/Zstd 等直接以 `ToolInput::File` 零转换执行）**、**可输入数值步进器（`NumberInput`）与可搜索下拉框（`Select`）及密钥掩码切换**、**亮暗主题切换与后台防抖原子写盘配置持久化（窗口位置/尺寸、侧边栏宽度/折叠、分栏比例及过滤密钥后的非敏感工具选项与流水线配方，`FERKIT_LOG=info|debug` 诊断日志）**、**正则编辑器实时区间高亮**、**支持任意 112 工具搜索添加与配方保存/单步参数编辑及中间输出预览的可视化 Pipeline 编排器**、**底部实时状态栏**与**零轮询事件驱动全局热键剪贴板识别**
+- **Unix 管道友好的 CLI（`ferkit`）**：支持 `stdin/stdout`（支持原始二进制字节管道输入，如 `qr-generate --raw-binary | qr-decode`）、`-n`/`--no-newline`、`--file` 文件输入（哈希等工具支持流式读取）、`--right`/`--right-file` 双栏对比输入、`-O`/`--out <FILE>` 输出直写文件（自动解码 PNG/JPEG/SVG 等二进制结果）与 `--raw-binary` 原始字节直出 stdout、多步串联配方（`ferkit pipe`）、基于 64 KiB 前缀的剪贴板/输入智能识别（`ferkit detect`）、一键导出 MCP 客户端配置（`ferkit mcp print-config`）、Shell 自动补全（`ferkit completions zsh|bash|fish`）与 `--output json` 结构化输出；设置 `FERKIT_LOG=info|debug` 可开启 `tracing` 诊断日志
+- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 暴露全部 **112 个原子工具 + `ferkit_pipeline` + `ferkit_detect`（共 114 个 MCP 工具）**，支持 **`--categories` 按分类按需裁剪工具集**（`ferkit_pipeline` 与 `ferkit_detect` 同样严格执行该白名单）、`initialize` 状态机校验与协议版本协商、**非阻塞 `notifications/cancelled` 取消协作**、按版本门控 `structuredContent`（图片结果通过标准 `ImageContent` 返回且自动去重避免 base64 双倍膨胀）、全量工具 `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）以及严格 Schema 参数校验，支持 `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex` 一键生成配置
+- **GPUI + GPUI Kit 1.0 桌面端（`ferkit-gui`）**：支持 **5 语言（中/繁/英/日/韩）YAML 资源文件（`rust-i18n` 编译期嵌入 + `sys-locale` Windows/macOS/Linux 原生语言检测 + 全量覆盖率单测）与跨语言模糊搜索**、**设置面板（`Cmd+,` / `Ctrl+,`：语言、主题、剪贴板自动识别开关、可配置全局唤醒热键、清理历史与重置选项）**、**常用工具星标收藏置顶（`★`）与最近使用**、**按标签页独立隔离的参数与缓冲区**、**8 个双栏对比视图（`text-diff` / `json-diff` / `json-patch-apply` / `json-schema-validate` / `list-compare` / `text-similarity` / `sql-bind` / `env-diff`）与原生虚拟滚动 Diff 视图**、**智能 `Swap & Flip` 一键输出回填并反转编解码工具或方向**、**拖拽与打开任意本地二进制/文本文件（PNG/JPEG/WebP/Gzip/Zstd 等直接以 `ToolInput::File` 零转换执行）**、**可输入数值步进器（`NumberInput`）与可搜索下拉框（`Select`）及密钥掩码切换**、**亮暗主题切换与后台防抖原子写盘配置持久化（窗口位置/尺寸、侧边栏宽度/折叠、分栏比例及过滤密钥后的非敏感工具选项与流水线配方，`FERKIT_LOG=info|debug` 诊断日志）**、**正则编辑器实时区间高亮**、**支持任意 112 工具搜索添加与配方保存/单步参数编辑及中间输出预览的可视化 Pipeline 编排器**、**底部实时状态栏**与**零轮询事件驱动全局热键剪贴板识别**
 
 ## 环境要求（MSRV）
 
@@ -87,6 +87,15 @@ ferkit/
 | **Time & Cron (5)** | `timestamp` (秒/毫秒/微秒/纳秒/ISO-8601) · `timezone-convert` (基于 IANA 数据库的全球时区与夏令时转换) · `cron-explain` (5 段 Unix & 6/7 段 Quartz/AWS Cron) · `duration-sla` (ISO-8601/人类时长、SRE SLA 停机预算与传输带宽 ETA) · `ical-tool` (RFC 5545 `.ics` 日历解析、`RRULE` 展开与事件生成) |
 | **IDs, QR & Generators (12)** | `id-gen` (UUID v4/v7 / ULID / NanoID / KSUID / Snowflake / ObjectId) · `id-inspect` · `password-gen` (强密码/Token/BIP-39 中英文助记词/熵审计) · `qr-generate` (Unicode/SVG/PNG/Wi-Fi) · `qr-decode` · `barcode-gen` (Code 128 & EAN-13) · `svg-placeholder` · `image-inspect` (基于 `kamadak-exif` 的真实 EXIF/GPS/方向/曝光读取、元数据剥离/缩放转换与 EXIF 复检) · `ascii-tree` (路径/缩进目录树与 Unicode/ASCII 框线表格) · `gitignore-gen` (15+ 技术栈离线 `.gitignore`/`.dockerignore` 组合器) · `meta-tags` (SEO Meta/Open Graph/Twitter Card/JSON-LD/`robots.txt`) · `lorem-gen` (占位文本 & Mock 用户 JSON) |
 
+## 安装与升级
+
+在 [Releases](https://github.com/AllureCurtain/ferkit/releases) 选择版本，用同一发行页的 `SHA256SUMS.txt` 核对下载文件。首个版本发布前，可在源码根目录运行 `cargo build --locked --release -p ferkit-cli -p ferkit-gpui`，产物位于 `target/release/`。
+
+- macOS 用户打开 Universal DMG，将 FerKit.app 拖入「应用程序」。CLI 位于 `/Applications/FerKit.app/Contents/MacOS/ferkit`，独立 CLI 也提供通用版 tar.gz。
+- Windows x64 用户运行 MSI 安装到当前用户目录，重新打开终端后可使用 `ferkit`。也可解压 ZIP 直接启动。MSI 版本可从系统「已安装的应用」卸载。
+- Linux x64 用户给 AppImage 增加执行权限后启动，或解压 tar.gz 后运行 `./ferkit-gui` 和 `./ferkit`。桌面端需要图形会话和可用的 GPU 驱动。
+- 升级时退出旧版，运行新版 MSI 或替换原应用。设置中的「检查更新」访问 GitHub 发布页 API，发现新版本后可打开下载页。启动检查默认关闭。工具执行、剪贴板检测、配方与草稿处理均在本机进行。
+
 ## 快速上手
 
 ### 1. CLI、代码生成、Webhook 验签与管道工作流
@@ -130,6 +139,8 @@ cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 支持全量挂载（114 个 MCP 工具）或使用 `--categories` 按需裁剪分类以节省 Agent 上下文，也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
 
 ```bash
+# 将 Codex 输出的 TOML 合并到 ~/.codex/config.toml
+ferkit mcp print-config --client codex --categories json-data,codec
 # 一键生成 Claude Code / Cursor / Claude Desktop 配置片段
 ferkit mcp print-config --client claude-code --categories json-data,crypto-auth,codec
 ferkit mcp print-config --client cursor --categories json-data,crypto-auth,codec
@@ -145,6 +156,8 @@ ferkit mcp print-config --client cursor --categories json-data,crypto-auth,codec
   }
 }
 ```
+
+默认单工作线程。需要并行处理时使用 `ferkit mcp --jobs 4`（1–8），客户端按请求 ID 关联结果。队列容纳 32 个待处理请求，繁忙时返回 `-32000`，可稍后重试。
 
 ### 3. 启动 GPUI 桌面应用（`ferkit-gui`）或打包 macOS `FerKit.app`
 
@@ -172,13 +185,24 @@ FERKIT_NOTARY_PROFILE="ferkit-notary" ./scripts/bundle-macos.sh
 - `Cmd+Enter` / `Ctrl+Enter`：立即执行当前工具或流水线
 - `Option+Space`（macOS/Linux）/ `Ctrl+Alt+Space`（Windows，可在设置中调整）：零轮询事件驱动全局热键唤醒窗口并按设置刷新剪贴板 **Smart Detection** 推荐横幅
 
+### 桌面工作区
+
+- 首次启动的「使用指南」可从标题栏重新打开，显示当前工具的示例和参数说明。设置支持自定义全局唤醒键。
+- 标签各自保留编辑器、撤销历史、工作流步骤和执行结果。关闭含编辑内容的标签前会提示。可在设置中启用「恢复草稿和光标位置」，编辑过的文本会明文写入本机 `state.json`，可能含敏感内容。默认关闭，关闭后下次保存配置会移除草稿。附件和结果仅保留在当前会话中。
+- 双栏可拖入两份文件。超过 16 MiB 的文本以附件加载，界面仅显示前 16 KiB 预览，执行比较时后台按块读取完整 UTF-8 文本。编辑预览会解除附件关联。比较算法和输出仍需与输入或结果大小相关的内存。
+- 运行期间可查看耗时、流水线步骤进度并点击「取消」。工具在下一处取消检查停止，过期结果会被丢弃。
+- 在工作流步骤点击「参数」使用表单，也可直接输入 `key=value`。配方以 JSON 导入新标签，导出时过滤 Schema 标为敏感的参数。复制 CLI 命令会包含当前参数，仅在可信环境使用。
+
 ## 质量保障、基准与发布
 
 ```bash
-# 格式、零警告静态检查与全量测试（core 76 + CLI/MCP 10 + GPUI Headless 10）
+# 格式、零警告静态检查与全量测试（core 87 + CLI/MCP 14 + GPUI 18）
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# 发布构建启动验证，Python 3.11+，使用隔离工作区
+python3 scripts/verify-install.py target/release
 
 # MSRV 验证（CI 同时校验 ferkit-gpui @ 1.100）
 cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets
@@ -195,8 +219,9 @@ cargo audit --deny warnings
 
 - **测试与属性验证**：`roundtrip_proptests.rs` 覆盖全部 8 对 `inverse_tool_id` 与编解码 Round-trip；`edge_cases.rs` 覆盖空输入、1 MiB 取消联动、5000 层嵌套 JSON、非法 UTF-8 文件、Unicode 代理对/孤立代理、RTL/零宽字符、DST 边界、ReDoS 线性时间与畸形解码输入。
 - **CI 门禁**：`.github/workflows/ci.yml` 在 macOS / Windows / Linux 运行 fmt、clippy（`-D warnings`）、core/CLI/MCP 测试、GPUI Headless 测试、Windows 原子配置覆写回归、MSRV（1.89 / 1.100）以及 `cargo-deny` + `cargo-audit`。
+- **发版演练**：在 Actions 手动运行 Release，检查六份打包产物和校验和。演练包含 DMG 挂载、MSI 安装升级卸载、AppImage 解包、CLI 与真实窗口启动，桌面检查记录 60 次帧间隔。
 - **发布流水线**：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 macOS Universal DMG、Windows MSI（WiX）与 ZIP、Linux AppImage 与 tar.gz，并生成 `SHA256SUMS.txt` 发布到 GitHub Release。
-- **工程红线**：全工作区 `#![forbid(unsafe_code)]`；100% 离线、零遥测（JSON Schema 校验关闭远程 `$ref` 拉取）；生产代码启用 `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`；工具选项与输出保持向后兼容，敏感选项永不落入持久化配置。
+- **工程红线**：全工作区 `#![forbid(unsafe_code)]`；工具执行离线、零遥测（JSON Schema 校验关闭远程 `$ref` 拉取）；生产代码启用 `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`；工具选项与输出保持向后兼容，敏感选项永不落入持久化配置。
 
 ### 兼容性与行为说明
 

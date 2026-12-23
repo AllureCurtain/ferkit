@@ -20,6 +20,10 @@ pub fn render_settings_modal(
     locale: Locale,
     dark_mode: bool,
     auto_detect_clipboard: bool,
+    restore_inputs: bool,
+    hotkey_input: &Entity<gpui_kit::component::input::InputState>,
+    check_updates: bool,
+    update_label: String,
     global_hotkey_enabled: bool,
     active_hotkey_combo: &str,
     hotkey_status: &HotkeyStatus,
@@ -106,6 +110,65 @@ pub fn render_settings_modal(
         }
     };
 
+    let custom_shortcut = h_flex()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .child(gpui_kit::component::input::Input::new(hotkey_input).small()),
+        )
+        .child(
+            Button::new("custom-hotkey")
+                .outline()
+                .small()
+                .label(locale.ui("apply_hotkey"))
+                .on_click(cx.listener(|this, _, window, cx| this.apply_hotkey(window, cx))),
+        );
+    let restore_row = h_flex()
+        .gap_3()
+        .items_center()
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .gap_1()
+                .text_xs()
+                .child(locale.ui("restore_inputs"))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(locale.ui("restore_detail")),
+                ),
+        )
+        .child(
+            Switch::new("restore-inputs")
+                .small()
+                .checked(restore_inputs)
+                .on_change(cx.listener(|this, on: &bool, _, cx| this.set_restore_inputs(*on, cx))),
+        );
+    let update_row = h_flex()
+        .justify_between()
+        .gap_2()
+        .items_center()
+        .child(
+            Switch::new("auto-check-updates")
+                .small()
+                .checked(check_updates)
+                .label(locale.ui("startup_updates"))
+                .on_change(cx.listener(|this, on: &bool, _, cx| {
+                    this.check_updates = *on;
+                    this.persist_config();
+                    cx.notify();
+                })),
+        )
+        .child(
+            Button::new("check-update")
+                .outline()
+                .small()
+                .label(update_label)
+                .on_click(cx.listener(|this, _, _, cx| this.check_release(cx))),
+        );
+
     div()
         .id("settings-modal-backdrop")
         .absolute()
@@ -123,7 +186,7 @@ pub fn render_settings_modal(
         .child(
             v_flex()
                 .id("settings-modal-dialog")
-                .w(px(520.0))
+                .w(px(520.0)).max_h(relative(0.9))
                 .max_w(px(560.0))
                 .rounded(px(10.0))
                 .border_1()
@@ -178,7 +241,7 @@ pub fn render_settings_modal(
                 )
                 // Body
                 .child(
-                    v_flex()
+                    v_flex().id("settings-scroll").overflow_y_scroll().min_h_0()
                         .px_4()
                         .py_3()
                         .gap_4()
@@ -333,10 +396,13 @@ pub fn render_settings_modal(
                                                     .text_color(theme.muted_foreground)
                                                     .child(locale.settings_hotkey_preset()),
                                             )
-                                            .child(hotkey_presets_row),
+                                            .child(hotkey_presets_row)
+                                            .child(custom_shortcut),
                                     )
                                 }),
                         )
+                        .child(restore_row)
+                        .child(update_row)
                         // Workspace Data
                         .child(
                             v_flex()

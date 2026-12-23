@@ -1,7 +1,7 @@
 //! Visual CyberChef-style Recipe Pipeline state, arbitrary 112-tool picker, per-step options,
 //! intermediate output inspection, and `ferkit pipe` CLI command generation.
 
-use ferkit_core::{Pipeline, PipelineStep, ToolError, ToolRegistry};
+use ferkit_core::{OptionValue, Pipeline, PipelineStep, ToolError, ToolOptions, ToolRegistry};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{SearchableVec, SelectItem};
 use gpui_kit::*;
@@ -70,6 +70,19 @@ impl FerKitWorkspace {
                     tool: tool_id.clone(),
                     source: Box::new(err),
                 })?;
+            let tool = self
+                .registry
+                .get(tool_id)
+                .ok_or_else(|| ToolError::UnknownTool(tool_id.clone()))?;
+            ToolOptions::from_pairs(
+                &tool.options_schema(),
+                raw_options.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )
+            .map_err(|source| ToolError::PipelineStep {
+                step: idx + 1,
+                tool: tool_id.clone(),
+                source: Box::new(source),
+            })?;
             built.push(PipelineStep {
                 tool_id: tool_id.clone(),
                 raw_options,
@@ -78,30 +91,75 @@ impl FerKitWorkspace {
         Ok(built)
     }
 
-    pub fn pipeline_cli_command(&self) -> String {
-        let steps: Vec<PipelineStep> = self
-            .pipeline_steps
-            .iter()
-            .enumerate()
-            .map(|(idx, id)| {
-                let raw_arg = self
-                    .pipeline_step_args
-                    .get(idx)
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let raw_options = Pipeline::parse_step_options(raw_arg).unwrap_or_default();
-                PipelineStep {
-                    tool_id: id.clone(),
-                    raw_options,
-                }
-            })
-            .collect();
+    pub fn pipeline_cli_command(&self) -> Result<String, ToolError> {
+        let steps = self.build_pipeline_steps()?;
+        if steps.is_empty() {
+            return Err(ToolError::InvalidInput(
+                self.locale.ui("no_steps").to_owned(),
+            ));
+        }
         let recipe = Pipeline::from_steps(steps).to_recipe_string();
-        if recipe.is_empty() {
-            "ferkit pipe \"\"".to_owned()
+        #[cfg(windows)]
+        let single_quote_safe = recipe.replace('\'', "''");
+        #[cfg(not(windows))]
+        let single_quote_safe = recipe.replace('\'', "'\"'\"'");
+        Ok(format!("ferkit pipe '{single_quote_safe}'"))
+    }
+
+    pub fn edit_step(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_step = if self.editing_step == Some(idx) {
+            None
         } else {
-            let single_quote_safe = recipe.replace('\'', "'\"'\"'");
-            format!("ferkit pipe '{single_quote_safe}'")
+            Some(idx)
+        };
+        self.rebuild_option_inputs(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn set_step_option(
+        &mut self,
+        key: &str,
+        value: OptionValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self.editing_step else {
+            return;
+        };
+        let Some(raw) = self.pipeline_step_args.get(idx) else {
+            return;
+        };
+        let Ok(mut pairs) = Pipeline::parse_step_options(raw) else {
+            return;
+        };
+        let text = match &value {
+            OptionValue::Bool(b) => b.to_string(),
+            OptionValue::Int(i) => i.to_string(),
+            OptionValue::Text(t) => t.clone(),
+        };
+        pairs.retain(|(k, _)| k != key);
+        pairs.push((key.to_owned(), text));
+        let updated = pairs
+            .iter()
+            .map(|(k, v)| crate::config::format_step_arg_pair(k, v))
+            .collect::<Vec<_>>()
+            .join(" ");
+        self.step_options.insert(key, value);
+        self.pipeline_arg_inputs[idx]
+            .update(cx, |state, cx| state.set_value(updated.clone(), window, cx));
+        self.set_pipeline_step_arg(idx, updated, window, cx);
+    }
+
+    fn recipe_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_step = None;
+        self.pipeline_cli_copied = false;
+        self.rebuild_option_inputs(window, cx);
+        self.rebuild_pipeline_arg_inputs(window, cx);
+        self.persist_config();
+        if self.auto_run {
+            self.trigger_execute_immediate(window, cx);
+        } else {
+            self.invalidate_output(window, cx);
         }
     }
 
@@ -147,6 +205,9 @@ impl FerKitWorkspace {
                 if matches!(ev, InputEvent::Change) {
                     let val = ent.read(cx).value().to_string();
                     this.set_pipeline_step_arg(idx, val, window, cx);
+                    if this.editing_step == Some(idx) {
+                        this.rebuild_option_inputs(window, cx);
+                    }
                 }
             });
 
@@ -169,7 +230,7 @@ impl FerKitWorkspace {
             if self.auto_run {
                 self.schedule_debounced_execute(window, cx);
             } else {
-                cx.notify();
+                self.invalidate_output(window, cx);
             }
         }
     }
@@ -212,14 +273,7 @@ impl FerKitWorkspace {
         if let Some(tool) = self.registry.get(tool_id) {
             self.pipeline_steps.push(tool.id().to_owned());
             self.pipeline_step_args.push(String::new());
-            self.pipeline_cli_copied = false;
-            self.rebuild_pipeline_arg_inputs(window, cx);
-            self.persist_config();
-            if self.auto_run {
-                self.trigger_execute_immediate(window, cx);
-            } else {
-                cx.notify();
-            }
+            self.recipe_changed(window, cx);
         }
     }
 
@@ -241,14 +295,7 @@ impl FerKitWorkspace {
                     self.pipeline_selected_step = Some(sel - 1);
                 }
             }
-            self.pipeline_cli_copied = false;
-            self.rebuild_pipeline_arg_inputs(window, cx);
-            self.persist_config();
-            if self.auto_run {
-                self.trigger_execute_immediate(window, cx);
-            } else {
-                cx.notify();
-            }
+            self.recipe_changed(window, cx);
         }
     }
 
@@ -269,14 +316,7 @@ impl FerKitWorkspace {
             } else if self.pipeline_selected_step == Some(to) {
                 self.pipeline_selected_step = Some(from);
             }
-            self.pipeline_cli_copied = false;
-            self.rebuild_pipeline_arg_inputs(window, cx);
-            self.persist_config();
-            if self.auto_run {
-                self.trigger_execute_immediate(window, cx);
-            } else {
-                cx.notify();
-            }
+            self.recipe_changed(window, cx);
         }
     }
 
@@ -286,24 +326,16 @@ impl FerKitWorkspace {
         self.pipeline_traces.clear();
         self.pipeline_final_output.clear();
         self.pipeline_selected_step = None;
-        self.pipeline_cli_copied = false;
-        self.rebuild_pipeline_arg_inputs(window, cx);
-        self.persist_config();
-        if self.auto_run {
-            self.trigger_execute_immediate(window, cx);
-        } else {
-            self.output_editor.update(cx, |state, cx| {
-                state.set_value("", window, cx);
-            });
-            cx.notify();
-        }
+        self.recipe_changed(window, cx);
     }
 
     pub fn copy_pipeline_cli(&mut self, cx: &mut Context<Self>) {
         if !self.options.enable_clipboard {
             return;
         }
-        let cmd = self.pipeline_cli_command();
+        let Ok(cmd) = self.pipeline_cli_command() else {
+            return;
+        };
         if let Ok(mut cb) = arboard::Clipboard::new() {
             if cb.set_text(cmd).is_ok() {
                 self.pipeline_cli_copied = true;
@@ -314,6 +346,11 @@ impl FerKitWorkspace {
 
     pub fn pipeline_save_current_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pipeline_steps.is_empty() {
+            return;
+        }
+        if let Err(err) = self.build_pipeline_steps() {
+            self.last_error = Some(err.to_string());
+            cx.notify();
             return;
         }
         let raw_name = self
@@ -369,28 +406,86 @@ impl FerKitWorkspace {
         let Some(recipe) = self.saved_recipes.get(index).cloned() else {
             return;
         };
-        let mut steps = Vec::new();
-        let mut step_args = Vec::new();
-        for (idx, tool_id) in recipe.steps.into_iter().enumerate() {
-            if self.registry.get(&tool_id).is_some() {
-                steps.push(tool_id);
-                step_args.push(recipe.step_args.get(idx).cloned().unwrap_or_default());
-            }
-        }
-        if steps.is_empty() {
+        let recipe = recipe.known_steps(&self.registry);
+        if recipe.steps.is_empty() {
             return;
         }
-        self.pipeline_steps = steps;
-        self.pipeline_step_args = step_args;
+        self.pipeline_steps = recipe.steps;
+        self.pipeline_step_args = recipe.step_args;
         self.pipeline_selected_step = None;
-        self.pipeline_cli_copied = false;
-        self.rebuild_pipeline_arg_inputs(window, cx);
-        self.persist_config();
-        if self.auto_run {
-            self.trigger_execute_immediate(window, cx);
-        } else {
+        self.recipe_changed(window, cx);
+    }
+
+    pub fn export_recipe(&mut self, cx: &mut Context<Self>) {
+        if let Err(err) = self.pipeline_cli_command() {
+            self.last_error = Some(err.to_string());
             cx.notify();
+            return;
         }
+        let mut recipe = self.current_recipe().sanitized(&self.registry);
+        recipe.name = self.pipeline_recipe_name_input.read(cx).value().to_string();
+        let dir = dirs::download_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some("ferkit-recipe.json"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else {
+                return;
+            };
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let data = serde_json::to_vec_pretty(&recipe)?;
+                    std::fs::write(path, data)
+                })
+                .await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Err(e) = res {
+                    ws.last_error = Some(format!("{} · {e}", ws.locale.ui("save_error")));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn import_recipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(self.locale.ui("import_recipe").into()),
+        });
+        let registry = self.registry.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+                    parse_recipe(&data, &registry)
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, window, cx| match result {
+                Ok(recipe) => {
+                    ws.open_new_tab(window, cx);
+                    ws.select_tool(crate::theme::PIPELINE_TARGET_ID, false, window, cx);
+                    ws.pipeline_steps = recipe.steps;
+                    ws.pipeline_step_args = recipe.step_args;
+                    ws.pipeline_recipe_name_input
+                        .update(cx, |state, cx| state.set_value(recipe.name, window, cx));
+                    ws.recipe_changed(window, cx);
+                }
+                Err(e) => {
+                    ws.last_error = Some(format!("{} · {e}", ws.locale.ui("file_error")));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn pipeline_delete_recipe(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -400,4 +495,31 @@ impl FerKitWorkspace {
             cx.notify();
         }
     }
+}
+
+pub(super) fn parse_recipe(
+    data: &[u8],
+    registry: &ToolRegistry,
+) -> Result<SavedPipelineRecipe, String> {
+    let recipe: SavedPipelineRecipe = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+    if recipe.steps.is_empty() || recipe.step_args.len() > recipe.steps.len() {
+        return Err("Invalid pipeline steps".into());
+    }
+    for (idx, id) in recipe.steps.iter().enumerate() {
+        let tool = registry
+            .get(id)
+            .ok_or_else(|| ToolError::UnknownTool(id.clone()).to_string())?;
+        let args = recipe
+            .step_args
+            .get(idx)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let pairs = Pipeline::parse_step_options(args).map_err(|e| e.to_string())?;
+        ToolOptions::from_pairs(
+            &tool.options_schema(),
+            pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(recipe.known_steps(registry).sanitized(registry))
 }

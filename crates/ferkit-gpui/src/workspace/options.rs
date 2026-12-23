@@ -112,6 +112,10 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_step.is_some() {
+            self.set_step_option(key, OptionValue::Bool(value), window, cx);
+            return;
+        }
         let active_id = self.active_tool_id;
         let opts = self.option_values.entry(active_id).or_default();
         opts.insert(key, OptionValue::Bool(value));
@@ -121,7 +125,7 @@ impl FerKitWorkspace {
         if self.auto_run {
             self.trigger_execute_immediate(window, cx);
         } else {
-            cx.notify();
+            self.invalidate_output(window, cx);
         }
     }
 
@@ -145,8 +149,7 @@ impl FerKitWorkspace {
         cx: &mut Context<Self>,
     ) {
         let clamped = self
-            .registry
-            .get(self.active_tool_id)
+            .option_tool()
             .and_then(|t| {
                 t.options_schema()
                     .into_iter()
@@ -167,6 +170,10 @@ impl FerKitWorkspace {
             })
             .unwrap_or(value);
 
+        if self.editing_step.is_some() {
+            self.set_step_option(key, OptionValue::Int(clamped), window, cx);
+            return;
+        }
         let active_id = self.active_tool_id;
         let opts = self.option_values.entry(active_id).or_default();
         opts.insert(key, OptionValue::Int(clamped));
@@ -188,7 +195,7 @@ impl FerKitWorkspace {
         if self.auto_run {
             self.schedule_debounced_execute(window, cx);
         } else {
-            cx.notify();
+            self.invalidate_output(window, cx);
         }
     }
 
@@ -220,6 +227,10 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.editing_step.is_some() {
+            self.set_step_option(key, OptionValue::Text(value), window, cx);
+            return;
+        }
         let active_id = self.active_tool_id;
         let is_secret = self
             .registry
@@ -254,8 +265,15 @@ impl FerKitWorkspace {
                 self.schedule_debounced_execute(window, cx);
             }
         } else {
-            cx.notify();
+            self.invalidate_output(window, cx);
         }
+    }
+
+    pub(super) fn option_tool(&self) -> Option<std::sync::Arc<dyn Tool>> {
+        if let Some(idx) = self.editing_step {
+            return self.registry.get(self.pipeline_steps.get(idx)?);
+        }
+        self.registry.get(self.active_tool_id)
     }
 
     /// Rebuilds schema-driven `InputState` (text & numeric) and `SelectState` (large dropdown)
@@ -266,15 +284,34 @@ impl FerKitWorkspace {
         self.select_option_states.clear();
         self._option_subs.clear();
 
-        let Some(tool) = self.registry.get(self.active_tool_id) else {
+        let Some(tool) = self.option_tool() else {
             return;
         };
-        let current_opts = self
-            .option_values
-            .entry(self.active_tool_id)
-            .or_insert_with(|| default_options_for_tool(tool.as_ref()))
-            .clone();
-
+        let current_opts = if let Some(idx) = self.editing_step {
+            let parsed = ferkit_core::Pipeline::parse_step_options(&self.pipeline_step_args[idx])
+                .and_then(|pairs| {
+                    ToolOptions::from_pairs(
+                        &tool.options_schema(),
+                        pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                    )
+                });
+            match parsed {
+                Ok(opts) => {
+                    self.step_options = opts.clone();
+                    opts
+                }
+                Err(err) => {
+                    self.editing_step = None;
+                    self.last_error = Some(err.to_string());
+                    return;
+                }
+            }
+        } else {
+            self.option_values
+                .entry(self.active_tool_id)
+                .or_insert_with(|| default_options_for_tool(tool.as_ref()))
+                .clone()
+        };
         let locale = self.locale;
         for spec in tool.options_schema() {
             let key = spec.key;

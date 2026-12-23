@@ -8,10 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use ferkit_core::{SmartDetector, ToolOptions};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use ferkit_core::{
+    CancellationToken, SmartDetector, ToolError, ToolInput, ToolOptions, ToolResult,
+};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui_kit::*;
+use std::io::Read;
 
 use crate::config::default_global_hotkey;
 use crate::i18n::Locale;
@@ -39,34 +42,17 @@ pub enum HotkeyStatus {
 
 /// Parses a human-readable hotkey combo like `"Ctrl+Alt+Space"` or `"Alt+Space"` into a `HotKey`.
 pub(crate) fn parse_hotkey_combo(combo: &str) -> Option<HotKey> {
-    let mut modifiers = Modifiers::empty();
-    let mut key_code: Option<Code> = None;
-
-    for raw in combo.split('+') {
-        let token = raw.trim();
-        if token.is_empty() {
-            continue;
+    let mut parts: Vec<&str> = combo.split('+').map(str::trim).collect();
+    for key in &mut parts {
+        if key.eq_ignore_ascii_case("opt") {
+            *key = "Alt";
         }
-        match token.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
-            "alt" | "option" | "opt" => modifiers |= Modifiers::ALT,
-            "shift" => modifiers |= Modifiers::SHIFT,
-            "super" | "cmd" | "command" | "meta" | "win" => modifiers |= Modifiers::META,
-            "space" => key_code = Some(Code::Space),
-            "k" => key_code = Some(Code::KeyK),
-            "f" => key_code = Some(Code::KeyF),
-            "j" => key_code = Some(Code::KeyJ),
-            _ => return None,
+        if key.eq_ignore_ascii_case("win") {
+            *key = "Super";
         }
     }
-
-    let code = key_code?;
-    let mods = if modifiers.is_empty() {
-        None
-    } else {
-        Some(modifiers)
-    };
-    Some(HotKey::new(mods, code))
+    let parsed = parts.join("+").parse::<HotKey>().ok()?;
+    (!parsed.mods.is_empty()).then_some(parsed)
 }
 
 fn is_probably_binary_extension(path: &Path) -> bool {
@@ -105,32 +91,92 @@ fn is_probably_binary_extension(path: &Path) -> bool {
     )
 }
 
-enum LoadedFile {
-    Utf8(String),
-    Binary { path: PathBuf, bytes_len: usize },
+struct LoadedFile {
+    text: String,
+    attachment: Option<AttachedBinaryFile>,
 }
 
-fn read_local_file_auto(path: PathBuf) -> std::io::Result<LoadedFile> {
-    let meta = std::fs::metadata(&path)?;
-    let bytes_len = meta.len() as usize;
-    // Large files (>16 MiB) or known binary extensions stream directly via `ToolInput::File`.
-    if bytes_len > 16 * 1024 * 1024 || is_probably_binary_extension(&path) {
-        return Ok(LoadedFile::Binary { path, bytes_len });
+fn load_file(path: PathBuf, locale: Locale) -> std::io::Result<LoadedFile> {
+    let file = std::fs::File::open(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            locale.ui("file_error"),
+        ));
     }
-    let raw = std::fs::read(&path)?;
-    if raw.contains(&0) {
-        return Ok(LoadedFile::Binary {
-            path,
-            bytes_len: raw.len(),
-        });
+    let bytes_len = metadata.len() as usize;
+    let large = bytes_len > 16 * 1024 * 1024;
+    let mut raw = Vec::new();
+    if !is_probably_binary_extension(&path) {
+        let limit = if large {
+            16 * 1024
+        } else {
+            16 * 1024 * 1024 + 1
+        };
+        file.take(limit).read_to_end(&mut raw)?;
+        if !large && raw.len() <= 16 * 1024 * 1024 && !raw.contains(&0) {
+            if let Ok(text) = String::from_utf8(std::mem::take(&mut raw)) {
+                return Ok(LoadedFile {
+                    text,
+                    attachment: None,
+                });
+            }
+        }
     }
-    match String::from_utf8(raw) {
-        Ok(text) => Ok(LoadedFile::Utf8(text)),
-        Err(err) => Ok(LoadedFile::Binary {
-            path,
-            bytes_len: err.into_bytes().len(),
-        }),
+    let text = if !raw.is_empty() && !raw.contains(&0) {
+        format!(
+            "{} · {} · {}\n{}",
+            locale.ui("file_preview"),
+            path.display(),
+            format_bytes(bytes_len),
+            String::from_utf8_lossy(&raw)
+        )
+    } else {
+        format_binary_placeholder(locale, &path, bytes_len)
+    };
+    Ok(LoadedFile {
+        text,
+        attachment: Some(AttachedBinaryFile { path, bytes_len }),
+    })
+}
+
+/// File previews are never passed to two-pane tools. Load the complete text on the worker.
+pub(super) fn resolve_pair(
+    input: ToolInput,
+    files: (Option<AttachedBinaryFile>, Option<AttachedBinaryFile>),
+    token: &CancellationToken,
+) -> ToolResult<ToolInput> {
+    if files.0.is_none() && files.1.is_none() {
+        return Ok(input);
     }
+    let ToolInput::RopePair { left, right } = input else {
+        return Ok(input);
+    };
+    let read = |file: Option<AttachedBinaryFile>,
+                rope: gpui_kit::component::input::Rope|
+     -> ToolResult<String> {
+        token.check()?;
+        let Some(file) = file else {
+            return Ok(rope.to_string());
+        };
+        let mut data = Vec::new();
+        ToolInput::from_file(file.path).for_each_chunk(|chunk| {
+            token.check()?;
+            if chunk.contains(&0) {
+                return Err(ToolError::InvalidInput("Expected UTF-8 text".into()));
+            }
+            data.try_reserve(chunk.len())
+                .map_err(|e| ToolError::Execution(e.to_string()))?;
+            data.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        String::from_utf8(data).map_err(|e| ToolError::InvalidInput(e.to_string()))
+    };
+    Ok(ToolInput::from_pair(
+        read(files.0, left)?,
+        read(files.1, right)?,
+    ))
 }
 
 pub(crate) fn format_binary_placeholder(locale: Locale, path: &Path, bytes_len: usize) -> String {
@@ -196,11 +242,39 @@ impl Future for HotkeyWaitFuture {
     }
 }
 
+pub(crate) struct RegisteredHotkey(GlobalHotKeyManager, HotKey);
+
+impl Drop for RegisteredHotkey {
+    fn drop(&mut self) {
+        let _ = self.0.unregister(self.1);
+    }
+}
+
+// The platform crate accepts only one process-wide handler. Route it to the latest registration.
+fn route_hotkey(id: u32, signal: &Arc<HotkeySignal>) {
+    static ACTIVE: Mutex<Option<(u32, std::sync::Weak<HotkeySignal>)>> = Mutex::new(None);
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        GlobalHotKeyEvent::set_event_handler(Some(|ev: GlobalHotKeyEvent| {
+            if ev.state != HotKeyState::Pressed {
+                return;
+            }
+            let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if let Some((_, signal)) = active.filter(|(id, _)| *id == ev.id) {
+                if let Some(signal) = signal.upgrade() {
+                    signal.trigger();
+                }
+            }
+        }))
+    });
+    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Arc::downgrade(signal)));
+}
+
 /// Registers the requested global wakeup hotkey and wires a zero-polling event-driven signal.
 pub(crate) fn register_event_driven_hotkey(
     combo: &str,
 ) -> (
-    Option<GlobalHotKeyManager>,
+    Option<RegisteredHotkey>,
     Option<Arc<HotkeySignal>>,
     HotkeyStatus,
 ) {
@@ -228,20 +302,14 @@ pub(crate) fn register_event_driven_hotkey(
             shortcut = %normalized,
             "global hotkey registration failed (likely claimed by another application)"
         );
-        return (Some(manager), None, HotkeyStatus::Unavailable(normalized));
+        return (None, None, HotkeyStatus::Unavailable(normalized));
     }
     tracing::debug!(shortcut = %normalized, "registered global hotkey");
 
     let signal = HotkeySignal::new();
-    let signal_clone = Arc::clone(&signal);
-    GlobalHotKeyEvent::set_event_handler(Some(move |ev: GlobalHotKeyEvent| {
-        if ev.id == registered_id && ev.state == HotKeyState::Pressed {
-            signal_clone.trigger();
-        }
-    }));
-
+    route_hotkey(registered_id, &signal);
     (
-        Some(manager),
+        Some(RegisteredHotkey(manager, hotkey)),
         Some(signal),
         HotkeyStatus::Active(normalized),
     )
@@ -273,6 +341,11 @@ impl FerKitWorkspace {
         self.exec_generation = self.exec_generation.wrapping_add(1);
         self.is_running = false;
 
+        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.dirty = false;
+        if self.active_layout().is_two_pane() {
+            self.right_file = None;
+        }
         self.pending_binary_file = None;
         self.suppress_editor_autorun = true;
         self.primary_input.update(cx, |state, cx| {
@@ -301,6 +374,10 @@ impl FerKitWorkspace {
         self.last_error = None;
         self.last_diff_stats = None;
         self.last_duration_ms = None;
+        self.remember_input(cx);
+        if self.restore_inputs {
+            self.persist_config();
+        }
         cx.notify();
     }
 
@@ -309,7 +386,7 @@ impl FerKitWorkspace {
         if layout.is_two_pane() {
             let left_str = self.primary_input.read(cx).text().to_string();
             let right_str = self.secondary_input.read(cx).text().to_string();
-            self.pending_binary_file = None;
+            std::mem::swap(&mut self.pending_binary_file, &mut self.right_file);
             self.suppress_editor_autorun = true;
             self.primary_input.update(cx, |state, cx| {
                 state.set_value(right_str, window, cx);
@@ -318,11 +395,7 @@ impl FerKitWorkspace {
                 state.set_value(left_str, window, cx);
             });
             self.suppress_editor_autorun = false;
-            if self.auto_run {
-                self.trigger_execute_immediate(window, cx);
-            } else {
-                cx.notify();
-            }
+            self.inputs_changed(true, false, window, cx);
             return;
         }
 
@@ -330,7 +403,7 @@ impl FerKitWorkspace {
             return;
         }
         let out_rope = self.output_editor.read(cx).text().clone();
-        if out_rope.len() == 0 {
+        if self.is_running || out_rope.len() == 0 {
             return;
         }
 
@@ -373,11 +446,7 @@ impl FerKitWorkspace {
         });
         self.suppress_editor_autorun = false;
 
-        if self.auto_run {
-            self.trigger_execute_immediate(window, cx);
-        } else {
-            cx.notify();
-        }
+        self.inputs_changed(true, false, window, cx);
     }
 
     pub fn copy_output(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -413,60 +482,54 @@ impl FerKitWorkspace {
         if !self.options.enable_clipboard {
             return;
         }
-        let text = match arboard::Clipboard::new() {
-            Ok(mut cb) => match cb.get_text() {
-                Ok(t) => Some(t),
-                Err(err) => {
-                    tracing::debug!(?err, "clipboard did not contain plain text");
-                    None
-                }
-            },
-            Err(err) => {
-                tracing::warn!(?err, "failed to open system clipboard for refresh");
-                None
-            }
-        };
-        self.clipboard_match = text
-            .as_deref()
-            .and_then(|t| SmartDetector::detect_best(&self.registry, t));
-        self.clipboard_banner_visible = self.clipboard_match.is_some();
-
-        if apply_immediately && self.clipboard_match.is_some() {
-            self.apply_clipboard_match(window, cx);
-        } else {
-            cx.notify();
-        }
+        self.read_clipboard(apply_immediately, window, cx);
     }
 
     pub fn apply_clipboard_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.options.enable_clipboard {
-            return;
+        if self.options.enable_clipboard && self.clipboard_match.is_some() {
+            self.read_clipboard(true, window, cx);
         }
-        let Some(matched_id) = self.clipboard_match.as_ref().map(|m| m.tool_id) else {
-            return;
-        };
-        let Some(text) = (match arboard::Clipboard::new() {
-            Ok(mut cb) => match cb.get_text() {
-                Ok(t) => Some(t),
-                Err(err) => {
-                    tracing::warn!(
-                        ?err,
-                        "failed to read clipboard text when applying detection"
-                    );
-                    None
-                }
-            },
-            Err(err) => {
-                tracing::warn!(
-                    ?err,
-                    "failed to open system clipboard when applying detection"
-                );
-                None
-            }
-        }) else {
-            return;
-        };
+    }
 
+    fn read_clipboard(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let registry = self.registry.clone();
+        let revision = self.edit_revision;
+        self._clipboard_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = arboard::Clipboard::new().ok()?.get_text().ok()?;
+                    let detected = SmartDetector::detect_best(&registry, &text)?;
+                    Some((detected, apply.then_some(text)))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if apply && ws.edit_revision != revision {
+                    return;
+                }
+                ws.clipboard_match = None;
+                ws.clipboard_banner_visible = false;
+                if let Some((detected, text)) = result {
+                    let id = detected.tool_id;
+                    ws.clipboard_match = Some(detected);
+                    if let Some(text) = text {
+                        ws.use_clipboard(id, text, window, cx);
+                    } else {
+                        ws.clipboard_banner_visible = true;
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn use_clipboard(
+        &mut self,
+        matched_id: &'static str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.clipboard_banner_visible = false;
         if self.active_tool_id != matched_id {
             self.active_tool_id = matched_id;
@@ -493,119 +556,79 @@ impl FerKitWorkspace {
             state.set_value(text, window, cx);
         });
         self.suppress_editor_autorun = false;
-        self.trigger_execute_immediate(window, cx);
+        self.inputs_changed(true, false, window, cx);
+        if !self.auto_run {
+            self.trigger_execute_immediate(window, cx);
+        }
     }
 
     /// Loads a local file into the active tab, seamlessly detecting binary vs UTF-8 content.
     pub fn load_file_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let bg = cx.background_executor().clone();
-            let loaded = bg.spawn(async move { read_local_file_auto(path) }).await;
-
-            let _ = this.update_in(cx, |workspace, window, cx| match loaded {
-                Ok(LoadedFile::Utf8(text)) => {
-                    workspace.pending_binary_file = None;
-                    workspace.last_error = None;
-                    workspace.suppress_editor_autorun = true;
-                    workspace.primary_input.update(cx, |state, cx| {
-                        state.set_value(text, window, cx);
-                    });
-                    workspace.suppress_editor_autorun = false;
-                    if workspace.auto_run {
-                        workspace.trigger_execute_immediate(window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-                Ok(LoadedFile::Binary { path, bytes_len }) => {
-                    let placeholder = format_binary_placeholder(workspace.locale, &path, bytes_len);
-                    workspace.pending_binary_file = Some(AttachedBinaryFile { path, bytes_len });
-                    workspace.last_error = None;
-                    workspace.suppress_editor_autorun = true;
-                    workspace.primary_input.update(cx, |state, cx| {
-                        state.set_value(placeholder, window, cx);
-                    });
-                    workspace.suppress_editor_autorun = false;
-                    if workspace.auto_run {
-                        workspace.trigger_execute_immediate(window, cx);
-                    } else {
-                        cx.notify();
-                    }
-                }
-                Err(err) => {
-                    tracing::warn!(?err, "failed to load input file");
-                    workspace.last_error = Some(format!("Failed to read file: {err}"));
-                    cx.notify();
-                }
-            });
-        }));
+        self.load_paths(path, None, window, cx);
     }
 
-    /// Handles external file drag-and-drop (`ExternalPaths`). Dropping two UTF-8 files onto
-    /// a two-pane compare/diff tool populates both Left and Right panes simultaneously.
     pub fn handle_external_paths_drop(
         &mut self,
         paths: &[PathBuf],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files: Vec<PathBuf> = paths.iter().filter(|p| p.is_file()).cloned().collect();
-        if files.is_empty() {
-            return;
+        if let Some(path) = paths.first() {
+            let second = if self.active_layout().is_two_pane() {
+                paths.get(1).cloned()
+            } else {
+                None
+            };
+            self.load_paths(path.clone(), second, window, cx);
         }
-        if self.active_layout().is_two_pane() && files.len() >= 2 {
-            let left_path = files[0].clone();
-            let right_path = files[1].clone();
-            self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
-                const MAX_TWO_PANE_BYTES: u64 = 16 * 1024 * 1024;
-                let bg = cx.background_executor().clone();
-                let loaded = bg
-                    .spawn(async move {
-                        let left_len = std::fs::metadata(&left_path)?.len();
-                        let right_len = std::fs::metadata(&right_path)?.len();
-                        if left_len > MAX_TWO_PANE_BYTES || right_len > MAX_TWO_PANE_BYTES {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "two-pane drag-and-drop is limited to UTF-8 files <= 16 MiB each",
-                            ));
-                        }
-                        let left = std::fs::read_to_string(&left_path)?;
-                        let right = std::fs::read_to_string(&right_path)?;
-                        Ok::<(String, String), std::io::Error>((left, right))
-                    })
-                    .await;
-                let _ = this.update_in(cx, |workspace, window, cx| match loaded {
+    }
+
+    fn load_paths(
+        &mut self,
+        path: PathBuf,
+        second: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = self.edit_revision;
+        let tab = self.active_tab_id;
+        let locale = self.locale;
+        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let left = load_file(path, locale)?;
+                    let right = second.map(|p| load_file(p, locale)).transpose()?;
+                    Ok::<_, std::io::Error>((left, right))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                if ws.active_tab_id != tab || ws.edit_revision != revision {
+                    return;
+                }
+                match result {
                     Ok((left, right)) => {
-                        workspace.pending_binary_file = None;
-                        workspace.last_error = None;
-                        workspace.suppress_editor_autorun = true;
-                        workspace.primary_input.update(cx, |state, cx| {
-                            state.set_value(left, window, cx);
-                        });
-                        workspace.secondary_input.update(cx, |state, cx| {
-                            state.set_value(right, window, cx);
-                        });
-                        workspace.suppress_editor_autorun = false;
-                        if workspace.auto_run {
-                            workspace.trigger_execute_immediate(window, cx);
-                        } else {
-                            cx.notify();
+                        ws.pending_binary_file = left.attachment;
+                        ws.primary_input
+                            .update(cx, |state, cx| state.set_value(left.text, window, cx));
+                        if let Some(right) = right {
+                            ws.right_file = right.attachment;
+                            ws.secondary_input
+                                .update(cx, |state, cx| state.set_value(right.text, window, cx));
                         }
+                        ws.inputs_changed(false, false, window, cx);
                     }
-                    Err(err) => {
-                        tracing::warn!(?err, "failed to read dropped files");
-                        workspace.last_error = Some(format!("Failed to read dropped files: {err}"));
+                    Err(e) => {
+                        ws.last_error = Some(format!("{} · {e}", ws.locale.ui("file_error")));
                         cx.notify();
                     }
-                });
-            }));
-            return;
-        }
-
-        self.load_file_path(files[0].clone(), window, cx);
+                }
+            });
+        }));
     }
 
     pub fn prompt_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revision = self.edit_revision;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -621,7 +644,9 @@ impl FerKitWorkspace {
                 return;
             };
             let _ = this.update_in(cx, |workspace, window, cx| {
-                workspace.load_file_path(path, window, cx);
+                if workspace.edit_revision == revision {
+                    workspace.load_file_path(path, window, cx);
+                }
             });
         }));
     }
@@ -643,7 +668,7 @@ impl FerKitWorkspace {
 
     pub fn prompt_save_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let out_rope = self.output_editor.read(cx).text().clone();
-        if out_rope.len() == 0 {
+        if self.is_running || out_rope.len() == 0 {
             return;
         }
         let default_dir = dirs::download_dir()
@@ -666,9 +691,9 @@ impl FerKitWorkspace {
         }
         let ext = sniff_data_uri_image_extension(&prefix).unwrap_or(fallback_ext);
         let suggested = format!("ferkit-output.{ext}");
+        let generation = self.exec_generation;
         let rx = cx.prompt_for_new_path(&default_dir, Some(&suggested));
-
-        self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else {
                 return;
             };
@@ -684,6 +709,9 @@ impl FerKitWorkspace {
                 .await;
 
             let _ = this.update_in(cx, |workspace, _, cx| {
+                if workspace.exec_generation != generation {
+                    return;
+                }
                 match res {
                     Ok(()) => {
                         workspace.saved_feedback = true;
@@ -691,11 +719,13 @@ impl FerKitWorkspace {
                     }
                     Err(err) => {
                         tracing::warn!(?err, "failed to save tool output to disk");
-                        workspace.last_error = Some(format!("Failed to save output: {err}"));
+                        workspace.last_error =
+                            Some(format!("{} · {err}", workspace.locale.ui("save_error")));
                     }
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
     }
 }

@@ -13,6 +13,7 @@ mod execution;
 pub(crate) mod io;
 pub(crate) mod options;
 pub(crate) mod pipeline;
+mod preferences;
 mod render;
 pub(crate) mod samples;
 mod tabs;
@@ -23,14 +24,10 @@ mod tests;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use ferkit_core::{
-    CancellationToken, DetectionMatch, SmartDetector, StepTrace, Tool, ToolOptions, ToolRegistry,
-};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
+use ferkit_core::{CancellationToken, DetectionMatch, StepTrace, Tool, ToolOptions, ToolRegistry};
+
 use gpui_kit::component::diff::{DiffMode, DiffState};
-use gpui_kit::component::input::{
-    EditorState, InputEvent, InputState, RangeDecorationCollection, Rope,
-};
+use gpui_kit::component::input::{EditorState, InputEvent, InputState, RangeDecorationCollection};
 use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 
@@ -39,15 +36,14 @@ use crate::config::{
     WorkspaceOptions,
 };
 use crate::i18n::Locale;
-use crate::theme::{resolve_syntax_languages, shortcut_label, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
+use crate::theme::{resolve_syntax_languages, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
 use crate::views::editor_pane::DiffStats;
 use crate::views::preview::VisualPreview;
 
 use self::io::{register_event_driven_hotkey, AttachedBinaryFile, HotkeyStatus};
 use self::options::{default_options_map, OptionSelectChoice};
 use self::pipeline::{build_pipeline_tool_choices, PipelineToolOption};
-use self::samples::sample_input_for_target;
-use self::tabs::TabSession;
+use self::tabs::{TabEditors, TabSession};
 
 pub struct FerKitWorkspace {
     pub(crate) registry: ToolRegistry,
@@ -57,6 +53,18 @@ pub struct FerKitWorkspace {
     pub(crate) locale: Locale,
     pub(crate) locale_menu_open: bool,
     pub(crate) settings_open: bool,
+    pub(crate) restore_inputs: bool,
+    pub(crate) help_open: bool,
+    pub(crate) check_updates: bool,
+    pub(crate) update_state: preferences::UpdateState,
+    pub(crate) hotkey_input: Entity<InputState>,
+    pub(crate) started_at: std::time::Instant,
+    pub(crate) step_progress: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) _progress_task: Option<Task<()>>,
+    pub(crate) dirty: bool,
+    pub(crate) edit_revision: u64,
+    pub(crate) close_pending: bool,
+    pub(crate) _clipboard_task: Option<Task<()>>,
     pub(crate) favorite_tools: Vec<&'static str>,
     pub(crate) recent_tools: Vec<&'static str>,
     pub(crate) soft_wrap: bool,
@@ -74,7 +82,7 @@ pub struct FerKitWorkspace {
     pub(crate) preview_mode_visual: bool,
     pub(crate) clipboard_match: Option<DetectionMatch>,
     pub(crate) clipboard_banner_visible: bool,
-    pub(crate) _hotkey_manager: Option<GlobalHotKeyManager>,
+    pub(crate) _hotkey_manager: Option<io::RegisteredHotkey>,
     pub(crate) _hotkey_task: Option<Task<()>>,
 
     // Multi-tab workspace state
@@ -95,6 +103,8 @@ pub struct FerKitWorkspace {
     pub(crate) pipeline_final_output: String,
     pub(crate) pipeline_selected_step: Option<usize>,
     pub(crate) pipeline_cli_copied: bool,
+    pub(crate) editing_step: Option<usize>,
+    pub(crate) step_options: ToolOptions,
 
     // Focus root for workspace-scoped actions
     focus_handle: FocusHandle,
@@ -118,9 +128,11 @@ pub struct FerKitWorkspace {
     pub(crate) regex_match_count: Option<usize>,
     pub(crate) suppress_editor_autorun: bool,
     _editor_subs: Vec<Subscription>,
+    _recipe_name_sub: Subscription,
 
     // Execution & File I/O state
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
+    pub(crate) right_file: Option<AttachedBinaryFile>,
     pub(crate) auto_run: bool,
     pub(crate) is_running: bool,
     pub(crate) last_duration_ms: Option<f64>,
@@ -145,9 +157,7 @@ pub struct FerKitWorkspace {
 
 impl Drop for FerKitWorkspace {
     fn drop(&mut self) {
-        if self._hotkey_manager.is_some() {
-            GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
-        }
+        self.cancel_token.cancel();
         if self.options.persist_config {
             WorkspaceConfig::flush_pending_saves();
         }
@@ -181,25 +191,6 @@ impl FerKitWorkspace {
         let global_hotkey_enabled = cfg.global_hotkey_enabled;
         let global_hotkey = cfg.global_hotkey.clone();
         let resolved_hotkey = cfg.resolved_global_hotkey().to_owned();
-
-        let clipboard_match = if options.enable_clipboard && auto_detect_clipboard {
-            match arboard::Clipboard::new() {
-                Ok(mut cb) => match cb.get_text() {
-                    Ok(text) => SmartDetector::detect_best(&registry, &text),
-                    Err(err) => {
-                        tracing::debug!(?err, "startup clipboard text unavailable");
-                        None
-                    }
-                },
-                Err(err) => {
-                    tracing::warn!(?err, "failed to initialize system clipboard on startup");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let clipboard_banner_visible = clipboard_match.is_some();
 
         let resolve_target = |raw: &str| -> &'static str {
             if raw == PIPELINE_TARGET_ID {
@@ -268,71 +259,49 @@ impl FerKitWorkspace {
         let mut saved_tool_options = default_options_map(&registry);
         apply_saved_tool_options(&mut saved_tool_options);
 
+        if cfg.open_tabs.is_empty() {
+            cfg.open_tabs.push("json-format".to_owned());
+        }
         let mut tabs = Vec::new();
-        let mut next_tab_id = 1u64;
-        for raw_tab in &cfg.open_tabs {
+        let default_recipe = SavedPipelineRecipe {
+            name: String::new(),
+            steps: cfg.pipeline_steps,
+            step_args: cfg.pipeline_step_args,
+        };
+        for (idx, raw_tab) in cfg.open_tabs.iter().enumerate() {
             let target_id = resolve_target(raw_tab);
-            let sample = sample_input_for_target(&registry, target_id);
-            let sl = sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
-            let sr = sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
+            let saved = cfg
+                .tab_sessions
+                .get_mut(idx)
+                .map(std::mem::take)
+                .unwrap_or_default();
             let mut opt_map = default_options_map(&registry);
             apply_saved_tool_options(&mut opt_map);
-            if let Some(s) = &sample {
-                if !s.options.is_empty() {
-                    if let Some(tool) = registry.get(target_id) {
-                        let defaults = ToolOptions::from_defaults(&tool.options_schema());
-                        if let Some(opts) = opt_map.get_mut(target_id) {
-                            for (k, v) in &s.options {
-                                if opts.get(k) == defaults.get(k) {
-                                    opts.insert(*k, v.clone());
-                                }
-                            }
-                        }
-                    }
+            if let (Some(overrides), Some(opts)) = (saved.options, opt_map.get_mut(target_id)) {
+                for (k, v) in overrides.iter() {
+                    opts.insert(k, v.clone());
                 }
             }
-            tabs.push(TabSession {
-                tab_id: next_tab_id,
-                target_id,
-                left_rope: Rope::from_str(sl),
-                right_rope: Rope::from_str(sr),
-                output_rope: Rope::new(),
-                pending_binary_file: None,
-                option_values: opt_map,
-                visual_preview: None,
-                last_error: None,
-                last_diff_stats: None,
-                last_duration_ms: None,
-            });
-            next_tab_id += 1;
+            let mut tab = TabSession::new(idx as u64 + 1, target_id, opt_map, &registry);
+            if let Some(draft) = saved.draft {
+                tab.draft = draft;
+                tab.dirty = true;
+            }
+            let recipe = saved.pipeline.unwrap_or_else(|| default_recipe.clone());
+            tab.recipe = recipe.known_steps(&registry);
+            tabs.push(tab);
         }
-        if tabs.is_empty() {
-            let sample = sample_input_for_target(&registry, "json-format");
-            let sl = sample.as_ref().map(|s| s.left.as_ref()).unwrap_or("");
-            let sr = sample.as_ref().map(|s| s.right.as_ref()).unwrap_or("");
-            let mut opt_map = default_options_map(&registry);
-            apply_saved_tool_options(&mut opt_map);
-            tabs.push(TabSession {
-                tab_id: 1,
-                target_id: "json-format",
-                left_rope: Rope::from_str(sl),
-                right_rope: Rope::from_str(sr),
-                output_rope: Rope::new(),
-                pending_binary_file: None,
-                option_values: opt_map,
-                visual_preview: None,
-                last_error: None,
-                last_diff_stats: None,
-                last_duration_ms: None,
-            });
-            next_tab_id = 2;
-        }
-
+        let next_tab_id = tabs.len() as u64 + 1;
         let desired_target = resolve_target(&cfg.active_target);
-        let active_tab_idx = tabs
-            .iter()
-            .position(|t| t.target_id == desired_target)
+        let active_tab_idx = cfg
+            .active_index
+            .filter(|&i| tabs.get(i).is_some_and(|t| t.target_id == desired_target))
+            .or_else(|| tabs.iter().position(|t| t.target_id == desired_target))
             .unwrap_or(0);
+        let current = &tabs[active_tab_idx];
+        let pipeline_steps = current.recipe.steps.clone();
+        let pipeline_step_args = current.recipe.step_args.clone();
+        let dirty = current.dirty;
         let active_tab_id = tabs[active_tab_idx].tab_id;
         let active_tool_id = tabs[active_tab_idx].target_id;
         let option_values = tabs[active_tab_idx].option_values.clone();
@@ -340,45 +309,23 @@ impl FerKitWorkspace {
         let focus_handle = cx.focus_handle();
         let (in_lang, out_lang) =
             resolve_syntax_languages(&registry, active_tool_id, option_values.get(active_tool_id));
-        let initial_left = tabs[active_tab_idx].left_rope.to_string();
-        let initial_right = tabs[active_tab_idx].right_rope.to_string();
-
-        let mut regex_deco_holder: Option<RangeDecorationCollection> = None;
-        let open_hint = shortcut_label("O");
-        let primary_input = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx)
-                .language(in_lang)
-                .line_number(true)
-                .soft_wrap(soft_wrap)
-                .placeholder(locale.input_placeholder(&open_hint));
-            if !initial_left.is_empty() {
-                state.set_value(initial_left, window, cx);
-            }
-            regex_deco_holder = Some(state.create_range_decorations_collection(Vec::new(), cx));
-            state
-        });
-        let regex_decorations = regex_deco_holder.expect("initialized range decorations");
-
-        let secondary_input = cx.new(|cx| {
-            let mut state = EditorState::new(window, cx)
-                .language(in_lang)
-                .line_number(true)
-                .soft_wrap(soft_wrap)
-                .placeholder(locale.right_placeholder());
-            if !initial_right.is_empty() {
-                state.set_value(initial_right, window, cx);
-            }
-            state
-        });
-
-        let output_editor = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .language(out_lang)
-                .line_number(true)
-                .soft_wrap(soft_wrap)
-                .placeholder(locale.output_placeholder())
-        });
-
+        let editors = TabEditors::new(
+            &current.draft,
+            in_lang,
+            out_lang,
+            soft_wrap,
+            locale,
+            window,
+            cx,
+        );
+        let TabEditors {
+            primary_input,
+            secondary_input,
+            output_editor,
+            diff_state,
+            regex_decorations,
+            subscriptions,
+        } = editors;
         let pipeline_recipe_name_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(locale.recipe_name_placeholder()));
         let recipe_name_sub = cx.subscribe_in(
@@ -390,24 +337,6 @@ impl FerKitWorkspace {
                 }
             },
         );
-
-        let diff_state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(DiffMode::Split));
-
-        let primary_sub = cx.subscribe_in(&primary_input, window, |this, _, ev, window, cx| {
-            if matches!(ev, InputEvent::Change) && !this.suppress_editor_autorun {
-                if this.pending_binary_file.is_some() {
-                    this.pending_binary_file = None;
-                }
-                if this.auto_run {
-                    this.schedule_debounced_execute(window, cx);
-                }
-            }
-        });
-        let secondary_sub = cx.subscribe_in(&secondary_input, window, |this, _, ev, window, cx| {
-            if matches!(ev, InputEvent::Change) && this.auto_run && !this.suppress_editor_autorun {
-                this.schedule_debounced_execute(window, cx);
-            }
-        });
 
         let pipeline_tool_picker = cx.new(|cx| {
             SelectState::new(
@@ -475,20 +404,6 @@ impl FerKitWorkspace {
             })
         });
 
-        let mut pipeline_steps = Vec::new();
-        let mut pipeline_step_args = Vec::new();
-        for (idx, id) in cfg.pipeline_steps.into_iter().enumerate() {
-            if registry.get(&id).is_some() {
-                pipeline_steps.push(id);
-                pipeline_step_args
-                    .push(cfg.pipeline_step_args.get(idx).cloned().unwrap_or_default());
-            }
-        }
-        if pipeline_steps.is_empty() {
-            pipeline_steps = vec!["base64-decode".to_owned(), "json-format".to_owned()];
-            pipeline_step_args = vec![String::new(), "sort_keys=true".to_owned()];
-        }
-
         let window_bounds_sub = cx.observe_window_bounds(window, |this, window, _cx| {
             this.record_window_bounds(window);
         });
@@ -501,6 +416,25 @@ impl FerKitWorkspace {
             locale,
             locale_menu_open: false,
             settings_open: false,
+            restore_inputs: cfg.restore_inputs,
+            help_open: options.persist_config && !cfg.welcome_seen,
+            check_updates: cfg.check_updates,
+            update_state: preferences::UpdateState::Idle,
+            started_at: std::time::Instant::now(),
+            step_progress: Arc::default(),
+            _progress_task: None,
+            hotkey_input: cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder("Ctrl+Alt+K");
+                input.set_value(resolved_hotkey, window, cx);
+                input
+            }),
+            dirty,
+            edit_revision: 0,
+            close_pending: false,
+            _clipboard_task: None,
+            editing_step: None,
+            step_options: ToolOptions::new(),
+            right_file: None,
             favorite_tools,
             recent_tools,
             soft_wrap,
@@ -516,8 +450,8 @@ impl FerKitWorkspace {
             _window_bounds_sub: window_bounds_sub,
             visual_preview: None,
             preview_mode_visual: true,
-            clipboard_match,
-            clipboard_banner_visible,
+            clipboard_match: None,
+            clipboard_banner_visible: false,
             _hotkey_manager: hotkey_manager,
             _hotkey_task: hotkey_task,
             tabs,
@@ -550,7 +484,8 @@ impl FerKitWorkspace {
             regex_decorations,
             regex_match_count: None,
             suppress_editor_autorun: false,
-            _editor_subs: vec![primary_sub, secondary_sub, recipe_name_sub],
+            _editor_subs: subscriptions,
+            _recipe_name_sub: recipe_name_sub,
             pending_binary_file: None,
             auto_run: cfg.auto_run,
             is_running: false,
@@ -572,6 +507,19 @@ impl FerKitWorkspace {
             _palette_sub: palette_sub,
         };
 
+        if options.enable_clipboard && auto_detect_clipboard {
+            workspace.refresh_clipboard(false, window, cx);
+        }
+        if options.persist_config {
+            let weak = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |ws, cx| ws.request_close(None, window, cx))
+                    .unwrap_or(true)
+            });
+        }
+        if workspace.check_updates && options.persist_config {
+            workspace.check_release(cx);
+        }
         workspace.rebuild_option_inputs(window, cx);
         workspace.rebuild_pipeline_arg_inputs(window, cx);
         workspace.sync_editor_highlighters(cx);

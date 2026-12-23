@@ -32,7 +32,7 @@ impl Render for FerKitWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let locale = self.locale;
-        let active_tool = self.registry.get(self.active_tool_id);
+        let active_tool = self.option_tool();
         let layout = self.active_layout();
         let (in_lang, out_lang) = self.current_highlighter_pair();
         let total_tools = self.registry.list().len();
@@ -47,15 +47,19 @@ impl Render for FerKitWorkspace {
         let available_toolbar_width =
             (f32::from(window.viewport_size().width) - active_sidebar_width).max(480.0);
 
-        let active_options = active_tool
-            .as_ref()
-            .map(|t| {
-                self.option_values
-                    .get(self.active_tool_id)
-                    .cloned()
-                    .unwrap_or_else(|| default_options_for_tool(t.as_ref()))
-            })
-            .unwrap_or_default();
+        let active_options = if self.editing_step.is_some() {
+            self.step_options.clone()
+        } else {
+            active_tool
+                .as_ref()
+                .map(|t| {
+                    self.option_values
+                        .get(self.active_tool_id)
+                        .cloned()
+                        .unwrap_or_else(|| default_options_for_tool(t.as_ref()))
+                })
+                .unwrap_or_default()
+        };
 
         let (p_lines, p_bytes) = rope_metrics(self.primary_input.read(cx).text());
         let (s_lines, s_bytes) = rope_metrics(self.secondary_input.read(cx).text());
@@ -94,7 +98,6 @@ impl Render for FerKitWorkspace {
             let steps_snapshot = self.pipeline_steps.clone();
             let arg_inputs_snapshot = self.pipeline_arg_inputs.clone();
             let saved_recipes_snapshot = self.saved_recipes.clone();
-            let traces_snapshot = self.pipeline_traces.clone();
             render_pipeline_canvas(
                 &self.registry,
                 &steps_snapshot,
@@ -102,9 +105,10 @@ impl Render for FerKitWorkspace {
                 &self.pipeline_tool_picker,
                 &saved_recipes_snapshot,
                 &self.pipeline_recipe_name_input,
-                &traces_snapshot,
+                &self.pipeline_traces,
                 self.pipeline_selected_step,
-                &cli_cmd,
+                cli_cmd.as_deref(),
+                self.editing_step,
                 self.pipeline_cli_copied,
                 locale,
                 self.editor_font_size,
@@ -257,6 +261,32 @@ impl Render for FerKitWorkspace {
                                 })),
                         )
                         .child(
+                            Button::new("help")
+                                .ghost()
+                                .xsmall()
+                                .label(locale.ui("help_title"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.help_open = true;
+                                    this.settings_open = false;
+                                    this.palette_open = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .when(
+                            matches!(
+                                self.update_state,
+                                super::preferences::UpdateState::Available(_)
+                            ),
+                            |row| {
+                                row.child(
+                                    Button::new("latest-release")
+                                        .xsmall()
+                                        .label(self.update_state.label(locale))
+                                        .on_click(cx.listener(|ws, _, _, cx| ws.check_release(cx))),
+                                )
+                            },
+                        )
+                        .child(
                             Button::new("titlebar-settings-btn")
                                 .ghost()
                                 .xsmall()
@@ -345,6 +375,13 @@ impl Render for FerKitWorkspace {
             }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::app::QuitApp, window, cx| {
+                cx.stop_propagation();
+                if this.request_close(None, window, cx) {
+                    crate::config::WorkspaceConfig::flush_pending_saves();
+                    cx.quit();
+                }
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
                 this.open_settings(cx);
@@ -445,6 +482,11 @@ impl Render for FerKitWorkspace {
                                 banner_match,
                                 self.auto_run,
                                 self.is_running,
+                                o_bytes > 0 && !self.is_running,
+                                self.started_at.elapsed().as_secs_f32(),
+                                self.step_progress
+                                    .load(std::sync::atomic::Ordering::Relaxed),
+                                self.pipeline_steps.len(),
                                 self.copied_feedback,
                                 self.saved_feedback,
                                 self.last_duration_ms,
@@ -523,6 +565,7 @@ impl Render for FerKitWorkspace {
                     }),
             )
             .when_some(locale_menu, |root, overlay| root.child(overlay))
+            .when(self.help_open, |root| root.child(self.render_help(cx)))
             .when(self.settings_open, |root| {
                 let active_combo = self.active_hotkey_combo().to_owned();
                 let hotkey_status = self.hotkey_status.clone();
@@ -530,6 +573,10 @@ impl Render for FerKitWorkspace {
                     locale,
                     self.dark_mode,
                     self.auto_detect_clipboard,
+                    self.restore_inputs,
+                    &self.hotkey_input,
+                    self.check_updates,
+                    self.update_state.label(locale),
                     self.global_hotkey_enabled,
                     &active_combo,
                     &hotkey_status,
@@ -549,5 +596,102 @@ impl Render for FerKitWorkspace {
                 ))
             })
             .into_any_element()
+    }
+}
+
+impl FerKitWorkspace {
+    fn render_help(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let locale = self.locale;
+        let theme = cx.theme().clone();
+        let mut body = v_flex()
+            .id("help-scroll")
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3()
+            .text_sm()
+            .child(format!(
+                "{} · {}",
+                shortcut_label("K"),
+                locale.ui("help_start")
+            ))
+            .child(format!(
+                "{} · {}",
+                shortcut_label("↵"),
+                locale.ui("help_run")
+            ));
+        if let Some(tool) = self.option_tool() {
+            body = body
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(locale.tool_name(tool.id(), tool.name())),
+                )
+                .child(locale.tool_summary(tool.id(), tool.summary()));
+            if let Some(sample) = tool.sample_input() {
+                for text in [&sample.left, &sample.right] {
+                    if !text.is_empty() {
+                        body = body.child(
+                            div()
+                                .bg(theme.muted)
+                                .rounded_md()
+                                .p_2()
+                                .text_xs()
+                                .child(text.chars().take(512).collect::<String>()),
+                        );
+                    }
+                }
+            }
+            for spec in tool.options_schema() {
+                body = body.child(div().text_xs().child(format!(
+                    "{} · {}",
+                    locale.option_label(spec.key, spec.label),
+                    locale.option_description(spec.key, spec.description)
+                )));
+            }
+        } else {
+            body = body.child(locale.pipeline_summary());
+        }
+        body = body.child(
+            div()
+                .text_color(theme.muted_foreground)
+                .child(locale.ui("help_errors")),
+        );
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(hsla(0., 0., 0., 0.45))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                v_flex()
+                    .w(px(540.))
+                    .max_h(relative(0.8))
+                    .gap_3()
+                    .p_4()
+                    .rounded_lg()
+                    .shadow_xl()
+                    .bg(theme.popover)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .child(format!(
+                                "FerKit {} · {}",
+                                env!("CARGO_PKG_VERSION"),
+                                locale.ui("help_title")
+                            ))
+                            .child(
+                                Button::new("close-guide")
+                                    .small()
+                                    .ghost()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_command_palette(window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(body),
+            )
     }
 }

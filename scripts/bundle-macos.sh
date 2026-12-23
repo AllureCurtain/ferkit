@@ -52,8 +52,8 @@ fi
 
 if [[ "$build_universal" == "1" ]]; then
     echo "==> Building Universal release binaries (aarch64-apple-darwin + x86_64-apple-darwin)..."
-    cargo build --release --target aarch64-apple-darwin -p ferkit-gpui -p ferkit-cli
-    cargo build --release --target x86_64-apple-darwin -p ferkit-gpui -p ferkit-cli
+    cargo build --locked --release --target aarch64-apple-darwin -p ferkit-gpui -p ferkit-cli
+    cargo build --locked --release --target x86_64-apple-darwin -p ferkit-gpui -p ferkit-cli
     for bin in ferkit-gui ferkit; do
         lipo -create \
             "$ROOT_DIR/target/aarch64-apple-darwin/release/$bin" \
@@ -64,7 +64,7 @@ if [[ "$build_universal" == "1" ]]; then
     CLI_SRC="$DIST_DIR/ferkit.universal"
 else
     echo "==> Building release binaries for host architecture (LTO enabled, unsafe_code forbidden)..."
-    cargo build --release -p ferkit-gpui -p ferkit-cli
+    cargo build --locked --release -p ferkit-gpui -p ferkit-cli
     GUI_SRC="$ROOT_DIR/target/release/ferkit-gui"
     CLI_SRC="$ROOT_DIR/target/release/ferkit"
 fi
@@ -139,17 +139,24 @@ PLIST
 
 if command -v codesign >/dev/null 2>&1 && [[ "${FERKIT_SKIP_CODESIGN:-0}" != "1" ]]; then
     echo "==> Signing bundle with identity '${CODESIGN_IDENTITY}'..."
-    if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
-        codesign --force --deep --sign - "$BUNDLE_DIR"
-    else
-        codesign --force --deep --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$BUNDLE_DIR"
+    sign_args=(--force --sign "$CODESIGN_IDENTITY")
+    if [[ "$CODESIGN_IDENTITY" != "-" ]]; then
+        sign_args+=(--options runtime --timestamp)
     fi
+    for component in "$MACOS_DIR/ferkit" "$MACOS_DIR/ferkit-gui" "$BUNDLE_DIR"; do
+        codesign "${sign_args[@]}" "$component"
+    done
+    codesign --verify --deep --strict "$BUNDLE_DIR"
 fi
 
 DMG_PATH="$DIST_DIR/${APP_NAME}-${VERSION}.dmg"
 if [[ "${FERKIT_SKIP_DMG:-0}" != "1" && "$(uname -s)" == "Darwin" ]]; then
     echo "==> Creating ${DMG_PATH}..."
     rm -f "$DMG_PATH"
+    STAGING_DIR="$DIST_DIR/dmg-staging"
+    rm -rf "$STAGING_DIR"
+    mkdir -p "$STAGING_DIR"
+    cp -R "$BUNDLE_DIR" "$STAGING_DIR/"
     if command -v create-dmg >/dev/null 2>&1; then
         create-dmg \
             --volname "$APP_NAME" \
@@ -161,17 +168,14 @@ if [[ "${FERKIT_SKIP_DMG:-0}" != "1" && "$(uname -s)" == "Darwin" ]]; then
             --hide-extension "${APP_NAME}.app" \
             --app-drop-link 450 190 \
             "$DMG_PATH" \
-            "$BUNDLE_DIR" || true
+            "$STAGING_DIR" || rm -f "$DMG_PATH"
     fi
     if [[ ! -f "$DMG_PATH" ]]; then
-        STAGING_DIR="$DIST_DIR/dmg-staging"
-        rm -rf "$STAGING_DIR"
-        mkdir -p "$STAGING_DIR"
-        cp -R "$BUNDLE_DIR" "$STAGING_DIR/"
         ln -s /Applications "$STAGING_DIR/Applications"
         hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING_DIR" -ov -format UDZO "$DMG_PATH"
-        rm -rf "$STAGING_DIR"
     fi
+    rm -rf "$STAGING_DIR"
+    hdiutil verify "$DMG_PATH"
 
     if [[ -n "${FERKIT_NOTARY_PROFILE:-}" ]]; then
         if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
@@ -181,8 +185,8 @@ if [[ "${FERKIT_SKIP_DMG:-0}" != "1" && "$(uname -s)" == "Darwin" ]]; then
         echo "==> Submitting ${DMG_PATH} for Apple notarization (profile: ${FERKIT_NOTARY_PROFILE})..."
         xcrun notarytool submit "$DMG_PATH" --keychain-profile "$FERKIT_NOTARY_PROFILE" --wait
         echo "==> Stapling notarization ticket..."
-        xcrun stapler staple "$BUNDLE_DIR"
         xcrun stapler staple "$DMG_PATH"
+        xcrun stapler validate "$DMG_PATH"
     fi
 fi
 

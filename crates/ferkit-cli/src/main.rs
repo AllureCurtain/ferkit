@@ -127,6 +127,10 @@ enum Commands {
 
         #[command(subcommand)]
         action: Option<McpAction>,
+
+        /// Concurrent tool calls. The default preserves FIFO response order.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
+        jobs: u8,
     },
 
     /// Generate shell auto-completion scripts (`bash`, `zsh`, `fish`, `elvish`, `powershell`)
@@ -138,7 +142,7 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum McpAction {
-    /// Print ready-to-paste MCP client configuration snippet (`claude-code`, `claude-desktop`, `cursor`, `generic`)
+    /// Print ready-to-paste MCP client configuration snippet (`claude-code`, `claude-desktop`, cursor, codex, generic)
     PrintConfig {
         /// Target AI client format
         #[arg(long, default_value = "claude-desktop")]
@@ -190,13 +194,21 @@ fn main() -> ExitCode {
 
     match dispatch(&cli, &registry) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err)
+            if err
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(err) => {
             if cli.output == OutputFormat::Json {
                 let payload = json!({
                     "ok": false,
                     "error": format!("{err:#}"),
                 });
-                println!(
+                let _ = writeln!(
+                    io::stdout().lock(),
                     "{}",
                     serde_json::to_string_pretty(&payload).unwrap_or_default()
                 );
@@ -254,7 +266,11 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
     if cli.describe {
         reject_unsupported_output_flags(cli, "--describe")?;
         let descriptors = registry.describe_all();
-        println!("{}", serde_json::to_string_pretty(&descriptors)?);
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::to_string_pretty(&descriptors)?
+        )?;
         return Ok(());
     }
 
@@ -294,7 +310,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
                 ToolInput::from_file(p)
             } else {
-                read_tool_input_optional(input.as_deref())?
+                read_run_input(input.as_deref(), resolved.id(), cli.output)?
             };
 
             // Only run SmartDetector when JSON metadata actually includes `detected_type`.
@@ -336,14 +352,23 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         } => {
             reject_conflicting_raw_binary(cli)?;
             let pipeline = Pipeline::parse(recipe)?;
-            let first_accepts_empty = pipeline
+            let first = pipeline
                 .steps()
                 .first()
-                .and_then(|s| registry.get(&s.tool_id))
-                .is_some_and(|t| t.accepts_empty_input());
-
+                .and_then(|s| registry.get(&s.tool_id));
+            let first_accepts_empty = first.as_ref().is_some_and(|t| t.accepts_empty_input());
             let tool_input = if let Some(p) = file.as_deref() {
                 ToolInput::from_file(p)
+            } else if input.is_none()
+                && !io::stdin().is_terminal()
+                && cli.output == OutputFormat::Text
+                && first.as_ref().is_some_and(|t| can_stream(t.id()))
+            {
+                use std::io::BufRead;
+                if !first_accepts_empty && io::stdin().lock().fill_buf()?.is_empty() {
+                    anyhow::bail!("no input provided (pass an inline argument, --file <path>, or pipe via stdin)");
+                }
+                ToolInput::Stdin
             } else if first_accepts_empty {
                 read_tool_input_optional(input.as_deref())?
             } else {
@@ -384,7 +409,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 if let Some(path) = cli.out_file.as_deref() {
                     write_output_file(path, rendered.as_bytes())?;
                 } else {
-                    println!("{rendered}");
+                    writeln!(io::stdout().lock(), "{rendered}")?;
                 }
             } else {
                 emit_binary_or_text(
@@ -444,18 +469,26 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                         "detected_type": matches.first().map(|m| m.tool_id),
                     }
                 });
-                println!("{}", serde_json::to_string_pretty(&envelope)?);
+                writeln!(
+                    io::stdout().lock(),
+                    "{}",
+                    serde_json::to_string_pretty(&envelope)?
+                )?;
             } else if matches.is_empty() {
-                println!("No high-confidence tool match detected.");
+                writeln!(
+                    io::stdout().lock(),
+                    "No high-confidence tool match detected."
+                )?;
             } else {
                 for m in &matches {
-                    println!(
+                    writeln!(
+                        io::stdout().lock(),
                         "{:<18} {:>5.1}%  {} ({})",
                         m.tool_id,
                         m.confidence * 100.0,
                         m.tool_name,
                         m.category.slug()
-                    );
+                    )?;
                 }
             }
         }
@@ -477,18 +510,27 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                         let resolved = registry
                             .get(name)
                             .ok_or_else(|| ToolError::UnknownTool(name.clone()))?;
-                        println!("{}", serde_json::to_string_pretty(&resolved.descriptor())?);
+                        writeln!(
+                            io::stdout().lock(),
+                            "{}",
+                            serde_json::to_string_pretty(&resolved.descriptor())?
+                        )?;
                     } else {
-                        println!(
+                        writeln!(
+                            io::stdout().lock(),
                             "{}",
                             serde_json::to_string_pretty(&registry.describe_all())?
-                        );
+                        )?;
                     }
                 }
             }
         }
 
-        Commands::Mcp { categories, action } => {
+        Commands::Mcp {
+            categories,
+            action,
+            jobs,
+        } => {
             reject_unsupported_output_flags(cli, "mcp")?;
             match action {
                 Some(McpAction::PrintConfig {
@@ -501,11 +543,15 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                         .cloned()
                         .collect();
                     let parsed = parse_mcp_categories(&combined)?.unwrap_or_default();
-                    println!("{}", mcp::render_client_config(client, &parsed)?);
+                    writeln!(
+                        io::stdout().lock(),
+                        "{}",
+                        mcp::render_client_config(client, &parsed)?
+                    )?;
                 }
                 None => {
                     let filter = parse_mcp_categories(categories)?;
-                    mcp::run_stdio_server(registry, filter)?;
+                    mcp::run_stdio_server(registry, filter, *jobs)?;
                 }
             }
         }
@@ -513,19 +559,23 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         Commands::Completions { shell } => {
             reject_unsupported_output_flags(cli, "completions")?;
             let mut cmd = Cli::command();
-            clap_complete::generate(*shell, &mut cmd, "ferkit", &mut io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(*shell, &mut cmd, "ferkit", &mut script);
+            io::stdout().lock().write_all(&script)?;
         }
     }
 
     Ok(())
 }
 
-fn emit_plain_text(text: &str, no_newline: bool) {
-    if no_newline || text.ends_with('\n') {
-        print!("{text}");
-    } else {
-        println!("{text}");
+fn emit_plain_text(text: &str, no_newline: bool) -> Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(text.as_bytes())?;
+    if !no_newline && !text.ends_with('\n') {
+        out.write_all(b"\n")?;
     }
+    out.flush()?;
+    Ok(())
 }
 
 fn write_output_file(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -577,8 +627,7 @@ fn emit_binary_or_text(
         return write_output_file(path, out.text.as_bytes());
     }
 
-    emit_plain_text(&out.text, no_newline);
-    Ok(())
+    emit_plain_text(&out.text, no_newline)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -606,7 +655,7 @@ fn emit_tool_output(
         if let Some(path) = out_file {
             write_output_file(path, rendered.as_bytes())?;
         } else {
-            println!("{rendered}");
+            writeln!(io::stdout().lock(), "{rendered}")?;
         }
     } else {
         emit_binary_or_text(out, no_newline, out_file, raw_binary)?;
@@ -644,22 +693,30 @@ fn print_tools_table(
 
     if mode == OutputFormat::Json {
         let descriptors: Vec<_> = list.iter().map(|t| t.descriptor()).collect();
-        println!("{}", serde_json::to_string_pretty(&descriptors)?);
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::to_string_pretty(&descriptors)?
+        )?;
         return Ok(());
     }
 
-    println!(
+    writeln!(
+        io::stdout().lock(),
         "{:<18} {:<15} {:<32} SUMMARY",
-        "TOOL ID", "CATEGORY", "NAME"
-    );
+        "TOOL ID",
+        "CATEGORY",
+        "NAME"
+    )?;
     for t in list {
-        println!(
+        writeln!(
+            io::stdout().lock(),
             "{:<18} {:<15} {:<32} {}",
             t.id(),
             t.category().slug(),
             t.name(),
             t.summary()
-        );
+        )?;
     }
     Ok(())
 }
@@ -673,6 +730,21 @@ fn parse_kv_flags(raw_flags: &[String]) -> Result<Vec<(String, String)>> {
         out.push((k.trim().to_owned(), v.to_owned()));
     }
     Ok(out)
+}
+
+fn can_stream(id: &str) -> bool {
+    matches!(id, "hash" | "hex-encode" | "base64-encode")
+}
+
+fn read_run_input(inline: Option<&str>, id: &str, format: OutputFormat) -> Result<ToolInput> {
+    if inline.is_none()
+        && !io::stdin().is_terminal()
+        && format == OutputFormat::Text
+        && can_stream(id)
+    {
+        return Ok(ToolInput::Stdin);
+    }
+    read_tool_input_optional(inline)
 }
 
 /// Reads optional inline text or raw stdin bytes, returning `ToolInput::Bytes` when
