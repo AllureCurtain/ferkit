@@ -831,7 +831,28 @@ fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Val
         .resolved_binary()
         .filter(|(_, mime)| mime.starts_with("image/"));
 
-    let content = if let Some((bytes, mime)) = &resolved_image {
+    let attachment = out.binary.as_ref().filter(|b| {
+        matches!(
+            b.mime.as_str(),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                | "application/vnd.oasis.opendocument.spreadsheet"
+                | "application/zip"
+                | "application/pdf"
+                | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+    });
+    let content = if let Some(file) = attachment {
+        if file.bytes.len() > 6 * 1024 * 1024 {
+            return tool_result_err(req_id, "File exceeds the 6 MiB MCP attachment limit".into());
+        }
+        json!([{"type":"text","text":format!("data:{};base64,{}",file.mime,STANDARD.encode(&file.bytes))}])
+    } else if let Some((bytes, mime)) = &resolved_image {
+        if bytes.len() > 6 * 1024 * 1024 {
+            return tool_result_err(
+                req_id,
+                "Image exceeds the 6 MiB MCP attachment limit".into(),
+            );
+        }
         json!([
             {
                 "type": "image",
@@ -999,7 +1020,7 @@ mod tests {
             )
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 114);
+        assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 2);
 
         // Verify annotations and outputSchema on 2025-06-18
         let json_fmt = tools
@@ -1023,6 +1044,15 @@ mod tests {
             "ferkit_list_compare",
             "ferkit_json_schema_validate",
             "ferkit_text_similarity",
+            "ferkit_text_template",
+            "ferkit_yaml_diff",
+            "ferkit_code_diff",
+            "ferkit_openapi_diff",
+            "ferkit_csv_diff",
+            "ferkit_image_diff",
+            "ferkit_image_watermark",
+            "ferkit_csv_join",
+            "ferkit_file_compare",
             "ferkit_sql_bind",
             "ferkit_env_diff",
         ] {

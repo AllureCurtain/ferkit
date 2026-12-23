@@ -29,11 +29,14 @@ fn run_with_stdin(args: &[&str], stdin_data: &str) -> std::process::Output {
 
 #[test]
 fn cli_tools_list_describe_and_invalid_category() {
-    // `--describe` global shortcut returns all 112 descriptors as a JSON array
+    // `--describe` global shortcut returns all descriptors as a JSON array
     let desc_all = ferkit_bin().arg("--describe").output().unwrap();
     assert!(desc_all.status.success());
     let all_json: Value = serde_json::from_slice(&desc_all.stdout).unwrap();
-    assert_eq!(all_json.as_array().unwrap().len(), 112);
+    assert_eq!(
+        all_json.as_array().unwrap().len(),
+        ferkit_core::FULL_TOOL_COUNT
+    );
 
     // `tools list --category json-data --output json`
     let list_json = ferkit_bin()
@@ -49,7 +52,7 @@ fn cli_tools_list_describe_and_invalid_category() {
         .unwrap();
     assert!(list_json.status.success());
     let lv: Value = serde_json::from_slice(&list_json.stdout).unwrap();
-    assert_eq!(lv.as_array().unwrap().len(), 15);
+    assert_eq!(lv.as_array().unwrap().len(), 19);
 
     // Invalid category must exit non-zero and name available slugs
     let bad_cat = ferkit_bin()
@@ -264,7 +267,7 @@ fn mcp_stdio_server_handles_full_jsonrpc_2_0_lifecycle_and_validation() {
         .to_string(),
         // 3. ping
         json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}).to_string(),
-        // 4. tools/list (112 atomic tools + ferkit_pipeline + ferkit_detect = 114)
+        // 4. tools/list (atomic tools + ferkit_pipeline + ferkit_detect)
         json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}).to_string(),
         // 5. valid tools/call (ferkit_json_format)
         json!({
@@ -333,10 +336,10 @@ fn mcp_stdio_server_handles_full_jsonrpc_2_0_lifecycle_and_validation() {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (112 atomic tools + ferkit_pipeline + ferkit_detect = 114)
+    // 3. tools/list (atomic tools + ferkit_pipeline + ferkit_detect)
     assert_eq!(lines[2]["id"], 3);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 114);
+    assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 2);
     let id_gen = tools.iter().find(|t| t["name"] == "ferkit_id_gen").unwrap();
     assert_eq!(id_gen["inputSchema"]["additionalProperties"], false);
     assert!(id_gen["inputSchema"]["required"]
@@ -398,7 +401,7 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("json-data"));
 
-    // Scoped MCP server exposes only `json-data` (15) + `time-schedule` (5) + 2 meta tools = 22
+    // Scoped MCP server exposes only `json-data` + `time-schedule` + 2 meta tools
     let requests = [
         json!({
             "jsonrpc": "2.0",
@@ -476,9 +479,9 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
     // 0. initialize
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
 
-    // 1. tools/list: 15 json-data + 5 time-schedule + 2 meta = 22
+    // 1. tools/list: json-data + time-schedule + 2 meta
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 26);
     assert!(tools.iter().any(|t| t["name"] == "ferkit_json_diff"));
     assert!(!tools.iter().any(|t| t["name"] == "ferkit_hash"));
 

@@ -29,7 +29,7 @@ enum OutputFormat {
 #[command(
     name = "ferkit",
     version,
-    about = "FerKit — Blazing-fast Rust + GPUI developer toolbox (112 offline tools, CLI & MCP engine)"
+    about = "FerKit — Blazing-fast Rust + GPUI developer toolbox (162 offline tools, CLI & MCP engine)"
 )]
 struct Cli {
     /// Emit all built-in tool JSON Schemas (shortcut for AI Coding Agent discovery)
@@ -121,7 +121,7 @@ enum Commands {
 
     /// Start a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio for Claude Code / Cursor / Codex
     Mcp {
-        /// Optional comma-separated or repeatable category slugs to expose (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`)
+        /// Optional comma-separated or repeatable category slugs to expose (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`, `table-data`, `image-design`, `file-docs`)
         #[arg(short = 'c', long = "categories", value_delimiter = ',')]
         categories: Vec<String>,
 
@@ -158,7 +158,7 @@ enum McpAction {
 enum ToolsAction {
     /// List available tools (optionally filtered by category or search query)
     List {
-        /// Filter by category slug (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`)
+        /// Filter by category slug (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`, `table-data`, `image-design`, `file-docs`)
         #[arg(short, long)]
         category: Option<String>,
 
@@ -302,16 +302,33 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 .collect();
             let tool_opts = ToolOptions::from_pairs(&schema, pair_refs)?;
 
-            let tool_input = if right.is_some() || right_file.is_some() {
-                let left_text = read_input_optional(input.as_deref(), file.as_deref())?;
-                let right_text = read_right_input(right.as_deref(), right_file.as_deref())?;
-                ToolInput::from_pair(left_text, right_text)
-            } else if let Some(p) = file.as_deref() {
-                // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
-                ToolInput::from_file(p)
-            } else {
-                read_run_input(input.as_deref(), resolved.id(), cli.output)?
-            };
+            let tool_input =
+                if resolved.accepts_binary_pair() && (right.is_some() || right_file.is_some()) {
+                    use ferkit_core::BinarySource;
+                    let left = match file {
+                        Some(path) => BinarySource::File(path.clone()),
+                        None => match input.as_deref() {
+                            Some(text) => BinarySource::from_inline(text)?,
+                            None => {
+                                BinarySource::Bytes(read_tool_input_optional(None)?.try_to_bytes()?)
+                            }
+                        },
+                    };
+                    let right = match right_file {
+                        Some(path) => BinarySource::File(path.clone()),
+                        None => BinarySource::from_inline(right.as_deref().unwrap_or_default())?,
+                    };
+                    ToolInput::BinaryPair { left, right }
+                } else if right.is_some() || right_file.is_some() {
+                    let left_text = read_input_optional(input.as_deref(), file.as_deref())?;
+                    let right_text = read_right_input(right.as_deref(), right_file.as_deref())?;
+                    ToolInput::from_pair(left_text, right_text)
+                } else if let Some(p) = file.as_deref() {
+                    // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
+                    ToolInput::from_file(p)
+                } else {
+                    read_run_input(input.as_deref(), resolved.id(), cli.output)?
+                };
 
             // Only run SmartDetector when JSON metadata actually includes `detected_type`.
             let detected = if cli.output == OutputFormat::Json {
@@ -319,6 +336,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     ToolInput::File(_)
                     | ToolInput::Bytes(_)
                     | ToolInput::Pair { .. }
+                    | ToolInput::BinaryPair { .. }
                     | ToolInput::RopePair { .. } => None,
                     other => other
                         .try_borrow_text()
@@ -619,7 +637,12 @@ fn emit_binary_or_text(
     }
 
     if let Some(path) = out_file {
-        if !wants_raw_text_file {
+        if !wants_raw_text_file
+            || out
+                .binary
+                .as_ref()
+                .is_some_and(|b| b.mime.starts_with("text/plain; charset="))
+        {
             if let Some((bin_bytes, _mime)) = out.resolved_binary() {
                 return write_output_file(path, &bin_bytes);
             }
@@ -733,7 +756,10 @@ fn parse_kv_flags(raw_flags: &[String]) -> Result<Vec<(String, String)>> {
 }
 
 fn can_stream(id: &str) -> bool {
-    matches!(id, "hash" | "hex-encode" | "base64-encode")
+    matches!(
+        id,
+        "hash" | "hex-encode" | "base64-encode" | "jsonl-convert" | "csv-query"
+    )
 }
 
 fn read_run_input(inline: Option<&str>, id: &str, format: OutputFormat) -> Result<ToolInput> {
