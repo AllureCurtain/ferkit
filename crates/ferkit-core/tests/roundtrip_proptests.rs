@@ -252,6 +252,21 @@ fn invert_options_is_an_involution() {
     }
 }
 
+#[test]
+fn curl_parse_handles_multibyte_utf8_short_flags_without_panic() {
+    let reg = registry();
+    let tool = reg.get("curl-parse").expect("curl-parse registered");
+    let opts = ToolOptions::from_defaults(&tool.options_schema());
+    let cancel = CancellationToken::new();
+    for sample in [
+        "-¡",
+        "curl -¡ https://example.com",
+        "curl -X中 https://example.com",
+    ] {
+        let _ = tool.execute(&ToolInput::from_text(sample), &opts, &cancel);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 

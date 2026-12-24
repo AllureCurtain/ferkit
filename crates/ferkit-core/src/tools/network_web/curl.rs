@@ -268,95 +268,93 @@ impl Tool for CurlParseTool {
             }
 
             // Short options (`-X`, `-XPOST`, combined `-sSL`, `-o out.json`, etc.)
-            if tok.starts_with('-') && tok.len() > 1 {
-                let bytes = &tok.as_bytes()[1..];
-                let mut i = 0;
-                let mut consumed_next = false;
-                while i < bytes.len() {
-                    let ch = bytes[i] as char;
-                    let rest = &tok[1 + i + 1..];
-                    let take_short_val = |consumed_next: &mut bool| -> Option<String> {
-                        if !rest.is_empty() {
-                            Some(rest.to_owned())
-                        } else if idx + 1 < tokens.len() {
-                            *consumed_next = true;
-                            Some(tokens[idx + 1].clone())
-                        } else {
-                            None
-                        }
-                    };
+            if let Some(flags) = tok.strip_prefix('-') {
+                if !flags.is_empty() {
+                    let mut consumed_next = false;
+                    for (byte_idx, ch) in flags.char_indices() {
+                        let rest = &flags[byte_idx + ch.len_utf8()..];
+                        let take_short_val = |consumed_next: &mut bool| -> Option<String> {
+                            if !rest.is_empty() {
+                                Some(rest.to_owned())
+                            } else if idx + 1 < tokens.len() {
+                                *consumed_next = true;
+                                Some(tokens[idx + 1].clone())
+                            } else {
+                                None
+                            }
+                        };
 
-                    match ch {
-                        'X' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                method = Some(v.to_ascii_uppercase());
+                        match ch {
+                            'X' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    method = Some(v.to_ascii_uppercase());
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'H' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                insert_header(&mut headers, &v);
+                            'H' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    insert_header(&mut headers, &v);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'd' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                body_parts.push(v);
+                            'd' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    body_parts.push(v);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'F' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                form_parts.push(v);
+                            'F' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    form_parts.push(v);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'u' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                let b64 = STANDARD.encode(v.as_bytes());
-                                insert_header_kv(
-                                    &mut headers,
-                                    "Authorization",
-                                    format!("Basic {b64}"),
-                                );
+                            'u' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    let b64 = STANDARD.encode(v.as_bytes());
+                                    insert_header_kv(
+                                        &mut headers,
+                                        "Authorization",
+                                        format!("Basic {b64}"),
+                                    );
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'A' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                insert_header_kv(&mut headers, "User-Agent", v);
+                            'A' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    insert_header_kv(&mut headers, "User-Agent", v);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'e' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                insert_header_kv(&mut headers, "Referer", v);
+                            'e' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    insert_header_kv(&mut headers, "Referer", v);
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        'b' => {
-                            if let Some(v) = take_short_val(&mut consumed_next) {
-                                insert_header_kv(&mut headers, "Cookie", v);
+                            'b' => {
+                                if let Some(v) = take_short_val(&mut consumed_next) {
+                                    insert_header_kv(&mut headers, "Cookie", v);
+                                }
+                                break;
                             }
-                            break;
+                            // Short flags taking a value that we intentionally skip without mistaking as URL
+                            'o' | 'x' | 'U' | 'm' | 'c' | 'D' | 'w' | 'T' | 'E' | 'r' | 'K'
+                            | 'Y' | 'y' | 'z' => {
+                                let _ = take_short_val(&mut consumed_next);
+                                break;
+                            }
+                            'k' => insecure = true,
+                            'L' => follow_redirects = true,
+                            'G' => use_get_query = true,
+                            'I' => method = Some("HEAD".to_owned()),
+                            // Common boolean flags (`-s`, `-S`, `-i`, `-v`, `-f`, `-O`, `-N`, etc.)
+                            _ => {}
                         }
-                        // Short flags taking a value that we intentionally skip without mistaking as URL
-                        'o' | 'x' | 'U' | 'm' | 'c' | 'D' | 'w' | 'T' | 'E' | 'r' | 'K' | 'Y'
-                        | 'y' | 'z' => {
-                            let _ = take_short_val(&mut consumed_next);
-                            break;
-                        }
-                        'k' => insecure = true,
-                        'L' => follow_redirects = true,
-                        'G' => use_get_query = true,
-                        'I' => method = Some("HEAD".to_owned()),
-                        // Common boolean flags (`-s`, `-S`, `-i`, `-v`, `-f`, `-O`, `-N`, etc.)
-                        _ => {}
                     }
-                    i += 1;
+                    idx += if consumed_next { 2 } else { 1 };
+                    continue;
                 }
-                idx += if consumed_next { 2 } else { 1 };
-                continue;
             }
 
             // Positional argument -> URL
