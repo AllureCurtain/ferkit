@@ -681,6 +681,11 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Returns `true` when the desktop UI should offer a live keyboard-event capture panel.
+    fn supports_key_capture(&self) -> bool {
+        false
+    }
+
     /// Default English `(left, right, output)` pane labels for two-pane tools.
     ///
     /// UI frontends may override these via locale tables keyed by `self.id()`.

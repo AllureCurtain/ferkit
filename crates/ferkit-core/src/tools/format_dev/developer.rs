@@ -69,6 +69,9 @@ impl Tool for Developer {
     fn is_two_pane(&self) -> bool {
         matches!(self, Self::Packages)
     }
+    fn supports_key_capture(&self) -> bool {
+        matches!(self, Self::Key)
+    }
     fn options_schema(&self) -> Vec<OptionSpec> {
         use OptionSpec as O;
         match self {

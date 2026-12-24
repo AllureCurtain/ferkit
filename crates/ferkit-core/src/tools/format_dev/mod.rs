@@ -6,7 +6,7 @@ mod developer;
 pub mod docker_compose;
 pub mod env_diff;
 pub mod html_to_markdown;
-pub use super::markdown;
+pub mod markdown;
 pub mod math_bitwise;
 pub mod number_color_chmod;
 pub mod semver_tool;

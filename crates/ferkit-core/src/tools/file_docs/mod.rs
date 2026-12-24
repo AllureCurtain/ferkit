@@ -299,7 +299,10 @@ fn read_bounded(input: &ToolInput, max_bytes: usize, c: &CancellationToken) -> T
     input.for_each_chunk(|chunk| {
         c.check()?;
         if data.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(invalid("Input exceeds 128 MiB"));
+            return Err(invalid(format!(
+                "Input exceeds {} MiB",
+                max_bytes / (1024 * 1024)
+            )));
         }
         data.extend_from_slice(chunk);
         Ok(())
@@ -313,7 +316,10 @@ fn bounded_text(input: &ToolInput, c: &CancellationToken) -> ToolResult<String> 
 fn bytes(input: &ToolInput, o: &ToolOptions, c: &CancellationToken) -> ToolResult<Vec<u8>> {
     match o.get_str("input_encoding", "auto") {
         "previous-binary" => {
-            if !matches!(input, ToolInput::Bytes(_) | ToolInput::File(_)) {
+            if !matches!(
+                input,
+                ToolInput::Bytes(_) | ToolInput::File(_) | ToolInput::Stdin
+            ) {
                 return Err(invalid(
                     "Expected binary input when input_encoding is `previous-binary`",
                 ));
@@ -327,13 +333,18 @@ fn bytes(input: &ToolInput, o: &ToolOptions, c: &CancellationToken) -> ToolResul
             inline(text)
         }
         _ => {
-            let data = read_bounded(input, LIMIT, c)?;
-            if matches!(input, ToolInput::Text(_) | ToolInput::Rope(_))
-                && data.trim_ascii_start().starts_with(b"data:")
-            {
-                return inline(std::str::from_utf8(&data).map_err(invalid)?);
+            if matches!(input, ToolInput::Text(_) | ToolInput::Rope(_)) {
+                let data = read_bounded(input, LIMIT * 2, c)?;
+                if data.trim_ascii_start().starts_with(b"data:") {
+                    return inline(std::str::from_utf8(&data).map_err(invalid)?);
+                }
+                if data.len() > LIMIT {
+                    return Err(invalid("Input exceeds 128 MiB"));
+                }
+                Ok(data)
+            } else {
+                read_bounded(input, LIMIT, c)
             }
-            Ok(data)
         }
     }
 }

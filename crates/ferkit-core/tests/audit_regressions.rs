@@ -487,3 +487,58 @@ fn raster_tools_reject_text_file_paths_and_accept_file_input() {
         decoded.text
     );
 }
+
+#[cfg(feature = "file-docs")]
+#[test]
+fn file_docs_auto_mode_handles_data_uri_and_enforces_plain_limit() {
+    let sample_uri = registry()
+        .get("file-type")
+        .expect("file-type tool")
+        .sample_input()
+        .expect("file-type sample")
+        .left;
+
+    // Valid Data URI with leading whitespace works in `auto` mode via Text and Rope.
+    let padded = format!("  \n{sample_uri}");
+    let out = run_with(
+        "file-type",
+        &ToolInput::from_text(padded.clone()),
+        &[("input_encoding", "auto")],
+    )
+    .expect("auto mode should decode valid data URI");
+    assert_eq!(
+        out.structured
+            .as_ref()
+            .and_then(|v| v.get("mime"))
+            .and_then(|v| v.as_str()),
+        Some("image/png")
+    );
+
+    let rope_out = run_with(
+        "file-type",
+        &ToolInput::from_rope(ropey::Rope::from_str(&padded)),
+        &[("input_encoding", "auto")],
+    )
+    .expect("auto mode should decode valid data URI from Rope");
+    assert_eq!(
+        rope_out
+            .structured
+            .as_ref()
+            .and_then(|v| v.get("mime"))
+            .and_then(|v| v.as_str()),
+        Some("image/png")
+    );
+
+    // Non-data-URI text exceeding 128 MiB must still be rejected with the 128 MiB limit.
+    let oversized_plain = "a".repeat(128 * 1024 * 1024 + 16);
+    let err = run_with(
+        "file-type",
+        &ToolInput::from_text(oversized_plain),
+        &[("input_encoding", "auto")],
+    )
+    .expect_err("auto mode must reject non-data-URI text > 128 MiB");
+    assert!(
+        err.to_string().contains("128 MiB"),
+        "expected 128 MiB error message, got: {err}"
+    );
+}

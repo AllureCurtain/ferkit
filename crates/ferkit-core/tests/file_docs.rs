@@ -383,3 +383,76 @@ fn pdf_split_all_pages_and_multipage_jpeg_preview_png() {
     let img = image::load_from_memory(preview).expect("preview_png must be valid PNG");
     assert_eq!((img.width(), img.height()), (144, 288));
 }
+
+#[test]
+fn pdf_split_skips_unselected_page_referenced_by_annotation() {
+    let mut doc = Document::with_version("1.7");
+    let tree = doc.new_object_id();
+    let page1_contents = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT (PAGE_ONE_OK) Tj ET".to_vec(),
+    ));
+    let page2_contents = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT (PAGE_TWO_SECRET_MARKER) Tj ET".to_vec(),
+    ));
+    let page2_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => tree,
+        "Contents" => page2_contents,
+    });
+    let link_annot = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Link",
+        "Dest" => vec![page2_id.into(), Object::Name(b"Fit".to_vec())],
+    });
+    let page1_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => tree,
+        "Contents" => page1_contents,
+        "Annots" => vec![link_annot.into()],
+    });
+    doc.objects.insert(
+        tree,
+        dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page1_id.into(), page2_id.into()],
+            "Count" => 2i64,
+            "MediaBox" => vec![0.into(), 0.into(), 72.into(), 144.into()],
+        }
+        .into(),
+    );
+    let catalog = doc.add_object(dictionary! {"Type" => "Catalog", "Pages" => tree});
+    doc.trailer.set("Root", catalog);
+    let mut source_pdf = Vec::new();
+    doc.save_to(&mut source_pdf).unwrap();
+
+    let split_bytes = run("pdf-split", ToolInput::Bytes(source_pdf), &[("pages", "1")])
+        .unwrap()
+        .binary
+        .unwrap()
+        .bytes;
+
+    let marker = b"PAGE_TWO_SECRET_MARKER";
+    assert!(
+        !split_bytes.windows(marker.len()).any(|w| w == marker),
+        "raw split PDF bytes must not contain unselected page 2 content"
+    );
+
+    let out_doc = Document::load_mem(&split_bytes).unwrap();
+    assert_eq!(out_doc.get_pages().len(), 1);
+    for obj in out_doc.objects.values() {
+        if let Object::Stream(stream) = obj {
+            assert!(
+                !stream.content.windows(marker.len()).any(|w| w == marker),
+                "raw stream in split PDF must not contain unselected page 2 content"
+            );
+            if let Ok(decompressed) = stream.decompressed_content() {
+                assert!(
+                    !decompressed.windows(marker.len()).any(|w| w == marker),
+                    "decompressed stream in split PDF must not contain unselected page 2 content"
+                );
+            }
+        }
+    }
+}

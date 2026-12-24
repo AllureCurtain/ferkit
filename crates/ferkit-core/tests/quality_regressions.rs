@@ -509,3 +509,117 @@ fn pipeline_empty_cancel_and_final_step_preview_truncation() {
         preview.len()
     );
 }
+
+#[test]
+fn keycode_info_declares_supports_key_capture() {
+    let reg = ToolRegistry::with_builtin_tools();
+    assert!(reg.get("keycode-info").unwrap().supports_key_capture());
+    assert!(!reg.get("json-format").unwrap().supports_key_capture());
+    assert!(!reg.get("benchmark").unwrap().supports_key_capture());
+}
+
+#[test]
+fn schema_gen_mixed_3_element_array_does_not_revive_uuid_or_timestamp() {
+    let reg = ToolRegistry::with_builtin_tools();
+
+    let mixed_uuid = r#"[
+        {"id":"550e8400-e29b-41d4-a716-446655440000"},
+        {"id":"plain"},
+        {"id":"550e8400-e29b-41d4-a716-446655440001"}
+    ]"#;
+    let uuid_ddl = run(
+        &reg,
+        "json-schema-gen",
+        ToolInput::from_text(mixed_uuid),
+        &[("target", "sql-ddl"), ("root_name", "Events")],
+    )
+    .unwrap();
+    assert!(
+        uuid_ddl.text.contains("id VARCHAR(255)"),
+        "3-element mixed UUID array must stay VARCHAR(255): {}",
+        uuid_ddl.text
+    );
+    assert!(
+        !uuid_ddl.text.contains("UUID"),
+        "3-element mixed UUID array must not revive UUID: {}",
+        uuid_ddl.text
+    );
+
+    let mixed_ts = r#"[
+        {"ts":"2026-01-01T00:00:00Z"},
+        {"ts":"not-a-timestamp"},
+        {"ts":"2026-01-02T12:30:00Z"}
+    ]"#;
+    let ts_ddl = run(
+        &reg,
+        "json-schema-gen",
+        ToolInput::from_text(mixed_ts),
+        &[("target", "sql-ddl"), ("root_name", "Logs")],
+    )
+    .unwrap();
+    assert!(
+        ts_ddl.text.contains("ts VARCHAR(255)"),
+        "3-element mixed timestamp array must stay VARCHAR(255): {}",
+        ts_ddl.text
+    );
+    assert!(
+        !ts_ddl.text.contains("TIMESTAMPTZ"),
+        "3-element mixed timestamp array must not revive TIMESTAMPTZ: {}",
+        ts_ddl.text
+    );
+}
+
+#[test]
+fn code_diff_tsx_text_apostrophes_do_not_swallow_closing_tags() {
+    let reg = ToolRegistry::with_builtin_tools();
+
+    let single_apostrophe = run(
+        &reg,
+        "code-diff",
+        ToolInput::from_pair(
+            "const A = () => <p>It's a test</p>;",
+            "const A = () => <p>It's a real test</p>;",
+        ),
+        &[("language", "tsx")],
+    )
+    .unwrap()
+    .structured
+    .unwrap();
+    assert_eq!(single_apostrophe["equal"], false, "{single_apostrophe}");
+    assert_eq!(single_apostrophe["total_changes"], 1, "{single_apostrophe}");
+    assert_eq!(single_apostrophe["changes"][0]["right"]["text"], "real");
+
+    let multi_apostrophe = run(
+        &reg,
+        "code-diff",
+        ToolInput::from_pair(
+            "const A = () => <p>We don't and won't break</p>;",
+            "const A = () => <p>We don't and won't fail</p>;",
+        ),
+        &[("language", "tsx")],
+    )
+    .unwrap()
+    .structured
+    .unwrap();
+    assert_eq!(multi_apostrophe["equal"], false, "{multi_apostrophe}");
+    assert_eq!(multi_apostrophe["total_changes"], 1, "{multi_apostrophe}");
+    assert_eq!(multi_apostrophe["changes"][0]["left"]["text"], "break");
+    assert_eq!(multi_apostrophe["changes"][0]["right"]["text"], "fail");
+
+    let attr_diff = run(
+        &reg,
+        "code-diff",
+        ToolInput::from_pair(
+            "const B = () => <div title=\"it's ok\">Hello</div>;",
+            "const B = () => <div title=\"it's fine\">Hello</div>;",
+        ),
+        &[("language", "tsx")],
+    )
+    .unwrap()
+    .structured
+    .unwrap();
+    assert_eq!(attr_diff["equal"], false, "{attr_diff}");
+    assert_eq!(attr_diff["total_changes"], 1, "{attr_diff}");
+    assert_eq!(attr_diff["changes"][0]["left"]["text"], "\"it's ok\"");
+    assert_eq!(attr_diff["changes"][0]["right"]["text"], "\"it's fine\"");
+}
