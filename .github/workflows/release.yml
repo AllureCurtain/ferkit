@@ -24,9 +24,57 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Build Universal FerKit.app + DMG (ad-hoc signed for Apple Silicon)
+      - name: Configure optional Apple Developer ID signing & notarization
+        id: macos_signing
+        env:
+          CERT_P12: ${{ secrets.APPLE_DEVELOPER_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_CERT_PASSWORD }}
+          SIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [[ -z "$CERT_P12" || -z "$SIGN_IDENTITY" ]]; then
+            echo "codesign_identity=-" >> "$GITHUB_OUTPUT"
+            echo "notary_profile=" >> "$GITHUB_OUTPUT"
+            echo "notary_keychain=" >> "$GITHUB_OUTPUT"
+            echo "Apple Developer ID secrets not configured; using ad-hoc signing."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/ferkit-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$KEYCHAIN_PASS"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          rm -f "$CERT_PATH"
+          echo "codesign_identity=$SIGN_IDENTITY" >> "$GITHUB_OUTPUT"
+          if [[ -n "$APPLE_ID" && -n "$APPLE_TEAM_ID" && -n "$APPLE_APP_PASSWORD" ]]; then
+            PROFILE="ferkit-notary"
+            xcrun notarytool store-credentials "$PROFILE" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --keychain "$KEYCHAIN_PATH"
+            echo "notary_profile=$PROFILE" >> "$GITHUB_OUTPUT"
+            echo "notary_keychain=$KEYCHAIN_PATH" >> "$GITHUB_OUTPUT"
+            echo "Configured Apple Developer ID signing and notarization profile."
+          else
+            echo "notary_profile=" >> "$GITHUB_OUTPUT"
+            echo "notary_keychain=" >> "$GITHUB_OUTPUT"
+            echo "Configured Apple Developer ID signing (notarization secrets not set; skipping notarization)."
+          fi
+      - name: Build Universal FerKit.app + DMG
         env:
           FERKIT_UNIVERSAL: "1"
+          FERKIT_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.codesign_identity }}
+          FERKIT_NOTARY_PROFILE: ${{ steps.macos_signing.outputs.notary_profile }}
+          FERKIT_NOTARY_KEYCHAIN: ${{ steps.macos_signing.outputs.notary_keychain }}
         run: bash scripts/bundle-macos.sh
       - name: Verify universal binaries, disk image and desktop launch
         run: |
@@ -57,6 +105,13 @@ jobs:
             dist/FerKit-*.dmg
             dist/ferkit-*-macos-universal.tar.gz
           if-no-files-found: error
+      - name: Clean up temporary signing keychain
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/ferkit-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/ferkit-signing.keychain-db" || true
+          fi
+          rm -f "$RUNNER_TEMP/developer-id.p12"
 
   windows:
     name: Windows x64 (MSI + ZIP)
@@ -69,6 +124,30 @@ jobs:
           cache-on-failure: true
       - name: Build release binaries
         run: cargo build --locked --release -p ferkit-cli -p ferkit-gpui
+      - name: Sign Windows binaries (optional Authenticode)
+        shell: pwsh
+        env:
+          WIN_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WIN_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:WIN_CERT_PFX) {
+            Write-Host "Windows Authenticode secrets not configured; skipping binary signing."
+            exit 0
+          }
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found in Windows SDK" }
+          $timestampUrl = if ($env:WIN_TIMESTAMP_URL) { $env:WIN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'ferkit-codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX))
+            & $signtool sign /f $pfxPath /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr $timestampUrl /td SHA256 /d "FerKit" `
+              target/release/ferkit.exe target/release/ferkit-gui.exe
+            if ($LASTEXITCODE) { throw "signtool failed for release binaries ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
       - name: Package ZIP archive
         shell: pwsh
         run: |
@@ -92,6 +171,30 @@ jobs:
           if ($LASTEXITCODE) { throw "WiX candle failed for previous.msi" }
           light -o target\release\previous.msi target\release\previous.wixobj
           if ($LASTEXITCODE) { throw "WiX light failed for previous.msi" }
+      - name: Sign Windows MSI installer (optional Authenticode)
+        shell: pwsh
+        env:
+          WIN_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WIN_TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          if (-not $env:WIN_CERT_PFX) {
+            Write-Host "Windows Authenticode secrets not configured; skipping MSI signing."
+            exit 0
+          }
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found in Windows SDK" }
+          $timestampUrl = if ($env:WIN_TIMESTAMP_URL) { $env:WIN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }
+          $pfxPath = Join-Path $env:RUNNER_TEMP 'ferkit-codesign.pfx'
+          $installer = (Get-ChildItem dist\*.msi).FullName
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WIN_CERT_PFX))
+            & $signtool sign /f $pfxPath /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr $timestampUrl /td SHA256 /d "FerKit Installer" $installer
+            if ($LASTEXITCODE) { throw "signtool failed for MSI ($LASTEXITCODE)" }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+          }
       - name: Install, upgrade and uninstall per-user MSI
         timeout-minutes: 8
         shell: pwsh
@@ -221,6 +324,7 @@ jobs:
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -236,6 +340,13 @@ jobs:
             test -f "FerKit-${GITHUB_REF_NAME#v}.dmg"
           fi
           cat SHA256SUMS.txt
+      - name: Verify package-manager manifest updater against SHA256SUMS.txt
+        run: |
+          VERSION="$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)"
+          python3 scripts/update-manifests.py \
+            --version "$VERSION" \
+            --checksums artifacts/SHA256SUMS.txt \
+            --dry-run
       - name: Upload checksums artifact (dry-run / workflow_dispatch)
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7

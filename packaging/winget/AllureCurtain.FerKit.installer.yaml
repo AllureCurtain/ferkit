@@ -10,5 +10,10 @@ Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/AllureCurtain/ferkit/releases/download/v0.1.0/FerKit-0.1.0-windows-x64.msi
     InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS_TXT
+    AppsAndFeaturesEntries:
+      - DisplayName: FerKit
+        Publisher: FerKit Contributors
+        UpgradeCode: "{ADA4224A-4213-4ECE-A4E2-D2DDC878AFCD}"
+        InstallerType: wix
 ManifestType: installer
 ManifestVersion: 1.6.0
