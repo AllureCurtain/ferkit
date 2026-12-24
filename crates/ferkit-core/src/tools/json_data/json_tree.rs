@@ -19,6 +19,9 @@ impl Tool for JsonTreeTool {
     fn category(&self) -> ToolCategory {
         ToolCategory::JsonData
     }
+    fn supports_json_tree(&self) -> bool {
+        true
+    }
     fn keywords(&self) -> &'static [&'static str] {
         &["tree", "pointer", "jsonpath", "edit", "search"]
     }

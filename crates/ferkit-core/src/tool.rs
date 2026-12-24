@@ -277,13 +277,15 @@ impl ToolInput {
 
     /// Borrows single-pane UTF-8 text, falling back to an empty string on I/O errors.
     /// Prefer [`Self::try_borrow_text`] inside tool implementations.
+    #[deprecated(note = "use try_* instead")]
     pub fn borrow_text(&self) -> Cow<'_, str> {
         self.try_borrow_text().unwrap_or(Cow::Borrowed(""))
     }
 
     /// Materializes single-pane input as an owned UTF-8 `String`, falling back to empty on I/O error.
+    #[deprecated(note = "use try_* instead")]
     pub fn to_text(&self) -> String {
-        self.borrow_text().into_owned()
+        self.try_to_text().unwrap_or_default()
     }
 
     /// Borrows text directly when already contiguous in memory.
@@ -370,6 +372,7 @@ impl ToolInput {
     }
 
     /// Builds a `Rope` view for O(log N) line metrics on multi-megabyte buffers.
+    #[deprecated(note = "use try_* instead")]
     pub fn to_rope(&self) -> Rope {
         self.try_to_rope().unwrap_or_default()
     }
@@ -407,13 +410,17 @@ impl ToolInput {
     }
 
     /// Borrows or extracts `(left, right)` panes for comparison tools.
+    #[deprecated(note = "use try_* instead")]
     pub fn borrow_pair(&self) -> Option<(Cow<'_, str>, Cow<'_, str>)> {
         self.try_borrow_pair().ok().flatten()
     }
 
     /// Extracts owned `(left, right)` strings for comparison tools.
+    #[deprecated(note = "use try_* instead")]
     pub fn as_pair(&self) -> Option<(String, String)> {
-        self.borrow_pair()
+        self.try_borrow_pair()
+            .ok()
+            .flatten()
             .map(|(l, r)| (l.into_owned(), r.into_owned()))
     }
 }
@@ -641,6 +648,36 @@ pub trait Tool: Send + Sync {
 
     /// Keep file sources and arbitrary bytes intact for binary comparisons.
     fn accepts_binary_pair(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool accepts a local directory path as input.
+    fn accepts_directory(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool accepts a multi-file manifest payload.
+    fn accepts_multi_file_manifest(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool produces structured diff hunks for native diff rendering.
+    fn supports_native_diff(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool produces byte/char match ranges for inline highlight overlays.
+    fn supports_range_highlights(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool produces navigable change jump locations.
+    fn supports_change_jump(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool produces an interactive JSON tree representation.
+    fn supports_json_tree(&self) -> bool {
         false
     }
 

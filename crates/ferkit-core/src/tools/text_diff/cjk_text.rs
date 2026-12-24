@@ -104,9 +104,9 @@ impl Tool for CjkTextTool {
 
         let mode = options.get_str("mode", "pangu-spacing");
         match mode {
-            "pangu-spacing" => Ok(ToolOutput::text(pangu_spacing(&raw))),
-            "to-halfwidth" => Ok(ToolOutput::text(to_halfwidth(&raw))),
-            "to-fullwidth" => Ok(ToolOutput::text(to_fullwidth(&raw))),
+            "pangu-spacing" => Ok(ToolOutput::text(pangu_spacing(&raw, cancel)?)),
+            "to-halfwidth" => Ok(ToolOutput::text(to_halfwidth(&raw, cancel)?)),
+            "to-fullwidth" => Ok(ToolOutput::text(to_fullwidth(&raw, cancel)?)),
             "rmb-uppercase" => {
                 let rmb = number_to_rmb(raw.trim())?;
                 Ok(ToolOutput::with_structured(
@@ -114,9 +114,9 @@ impl Tool for CjkTextTool {
                     json!({"input": raw.trim(), "rmb_uppercase": rmb}),
                 ))
             }
-            "sc-to-tc" => Ok(ToolOutput::text(convert_sc_tc(&raw, true))),
-            "tc-to-sc" => Ok(ToolOutput::text(convert_sc_tc(&raw, false))),
-            "script-stats" => script_stats(&raw),
+            "sc-to-tc" => Ok(ToolOutput::text(convert_sc_tc(&raw, true, cancel)?)),
+            "tc-to-sc" => Ok(ToolOutput::text(convert_sc_tc(&raw, false, cancel)?)),
+            "script-stats" => script_stats(&raw, cancel),
             other => Err(ToolError::InvalidOption {
                 key: "mode".to_owned(),
                 reason: format!("unsupported mode `{other}`"),
@@ -143,24 +143,30 @@ fn is_latin_or_digit(c: char) -> bool {
 }
 
 /// Inserts a single ASCII space at boundaries between CJK characters and Latin/digit tokens.
-fn pangu_spacing(input: &str) -> String {
-    let chars: Vec<char> = input.chars().collect();
+fn pangu_spacing(input: &str, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(input.len() + 16);
-    for (i, &c) in chars.iter().enumerate() {
-        if i > 0 {
-            let prev = chars[i - 1];
-            if (is_cjk(prev) && is_latin_or_digit(c)) || (is_latin_or_digit(prev) && is_cjk(c)) {
+    let mut prev: Option<char> = None;
+    for (i, c) in input.chars().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+        if let Some(p) = prev {
+            if (is_cjk(p) && is_latin_or_digit(c)) || (is_latin_or_digit(p) && is_cjk(c)) {
                 out.push(' ');
             }
         }
         out.push(c);
+        prev = Some(c);
     }
-    out
+    Ok(out)
 }
 
-fn to_halfwidth(input: &str) -> String {
+fn to_halfwidth(input: &str, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(input.len());
-    for c in input.chars() {
+    for (i, c) in input.chars().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         let mapped = match c {
             '\u{3000}' => ' ',
             '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
@@ -176,12 +182,15 @@ fn to_halfwidth(input: &str) -> String {
         };
         out.push(mapped);
     }
-    out
+    Ok(out)
 }
 
-fn to_fullwidth(input: &str) -> String {
+fn to_fullwidth(input: &str, cancel: &CancellationToken) -> ToolResult<String> {
     let mut out = String::with_capacity(input.len() * 2);
-    for c in input.chars() {
+    for (i, c) in input.chars().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         let mapped = match c {
             ' ' => '\u{3000}',
             '!'..='~' => char::from_u32((c as u32) + 0xFEE0).unwrap_or(c),
@@ -189,7 +198,7 @@ fn to_fullwidth(input: &str) -> String {
         };
         out.push(mapped);
     }
-    out
+    Ok(out)
 }
 
 /// Converts a numeric string (e.g. `123456.78`) to standard Chinese RMB financial uppercase
@@ -1984,7 +1993,11 @@ fn tc_to_sc_phrases() -> &'static PhraseTable {
 
 /// Converts between Simplified and Traditional Chinese using phrase-level maximum
 /// forward matching on top of the single-character table.
-fn convert_sc_tc(input: &str, to_traditional: bool) -> String {
+fn convert_sc_tc(
+    input: &str,
+    to_traditional: bool,
+    cancel: &CancellationToken,
+) -> ToolResult<String> {
     let char_map = if to_traditional {
         sc_to_tc_char_map()
     } else {
@@ -2003,7 +2016,12 @@ fn convert_sc_tc(input: &str, to_traditional: bool) -> String {
 
     let mut out = String::with_capacity(input.len());
     let mut i = 0usize;
+    let mut steps = 0usize;
     while i < total_chars {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         // Longest-match-first (maximum forward matching) for multi-character phrases.
         let max_len = phrases.max_chars.min(total_chars - i);
         let mut matched = false;
@@ -2025,10 +2043,10 @@ fn convert_sc_tc(input: &str, to_traditional: bool) -> String {
             i += 1;
         }
     }
-    out
+    Ok(out)
 }
 
-fn script_stats(input: &str) -> ToolResult<ToolOutput> {
+fn script_stats(input: &str, cancel: &CancellationToken) -> ToolResult<ToolOutput> {
     let mut hanzi = 0usize;
     let mut hiragana = 0usize;
     let mut katakana = 0usize;
@@ -2039,7 +2057,10 @@ fn script_stats(input: &str) -> ToolResult<ToolOutput> {
     let mut fullwidth = 0usize;
     let mut other = 0usize;
 
-    for c in input.chars() {
+    for (i, c) in input.chars().enumerate() {
+        if i.is_multiple_of(4096) {
+            cancel.check()?;
+        }
         match c as u32 {
             0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF => hanzi += 1,
             0x3040..=0x309F => hiragana += 1,

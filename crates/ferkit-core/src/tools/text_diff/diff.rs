@@ -35,6 +35,10 @@ impl Tool for TextDiffTool {
         true
     }
 
+    fn supports_native_diff(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["diff"]
     }

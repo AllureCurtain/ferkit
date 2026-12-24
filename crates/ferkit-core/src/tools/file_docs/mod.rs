@@ -92,6 +92,12 @@ impl Tool for Files {
     fn accepts_binary_pair(&self) -> bool {
         self.is_two_pane()
     }
+    fn accepts_directory(&self) -> bool {
+        matches!(self, Self::Diff | Self::Duplicates)
+    }
+    fn accepts_multi_file_manifest(&self) -> bool {
+        matches!(self, Self::Merge)
+    }
     fn keywords(&self) -> &'static [&'static str] {
         match self {
             Self::Archive => &["zip", "tar", "gzip", "extract"],

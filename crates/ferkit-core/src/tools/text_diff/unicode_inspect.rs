@@ -22,6 +22,9 @@ impl Tool for UnicodeInspectTool {
     fn category(&self) -> ToolCategory {
         ToolCategory::TextDiff
     }
+    fn supports_range_highlights(&self) -> bool {
+        true
+    }
     fn keywords(&self) -> &'static [&'static str] {
         &[
             "unicode",

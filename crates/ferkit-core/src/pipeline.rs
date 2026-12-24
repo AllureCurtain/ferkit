@@ -194,6 +194,7 @@ impl Pipeline {
     ) -> ToolResult<PipelineReport> {
         let total_start = Instant::now();
         if self.steps.is_empty() {
+            cancel.check()?;
             return Ok(PipelineReport {
                 final_output: ToolOutput::text(initial_input.try_to_text()?),
                 steps: Vec::new(),
@@ -259,9 +260,12 @@ impl Pipeline {
                 })?;
             let duration_us = step_start.elapsed().as_micros();
 
-            let output_bytes = out.text.len();
+            let output_bytes = out
+                .text
+                .len()
+                .max(out.binary.as_ref().map_or(0, |b| b.bytes.len()));
             let captured = if capture_step_outputs {
-                if idx < last_idx && out.text.len() > 64 * 1024 {
+                if out.text.len() > 64 * 1024 {
                     let mut end = 64 * 1024;
                     while !out.text.is_char_boundary(end) {
                         end -= 1;

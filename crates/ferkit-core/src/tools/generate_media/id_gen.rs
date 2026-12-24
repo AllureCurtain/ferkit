@@ -48,13 +48,8 @@ impl Tool for IdGenTool {
         ]
     }
 
-    fn detect(&self, sample: &str) -> Confidence {
-        let s = sample.trim();
-        if Uuid::parse_str(s).is_ok() {
-            Confidence::new(0.60)
-        } else {
-            Confidence::NONE
-        }
+    fn detect(&self, _sample: &str) -> Confidence {
+        Confidence::NONE
     }
 
     fn options_schema(&self) -> Vec<OptionSpec> {

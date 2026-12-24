@@ -5,7 +5,7 @@ use crate::{
 use imara_diff::{Algorithm, Diff, InternedInput};
 use oxc_span::SourceType;
 use proc_macro2::{TokenStream, TokenTree};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fmt::Write;
 use std::ops::Range;
 
@@ -76,6 +76,9 @@ impl Tool for CodeDiffTool {
         ]
     }
     fn is_two_pane(&self) -> bool {
+        true
+    }
+    fn supports_change_jump(&self) -> bool {
         true
     }
     fn sample_input(&self) -> Option<ToolSample> {
@@ -190,7 +193,7 @@ fn parse_fragments(
         let wrapped;
         let (text, mode, offset) = match language {
             "json" => {
-                serde_json::from_str::<Value>(source).map_err(invalid)?;
+                serde_json::from_str::<serde::de::IgnoredAny>(source).map_err(invalid)?;
                 wrapped = format!("({source})");
                 (wrapped.as_str(), SourceType::mjs(), 1)
             }
@@ -203,12 +206,18 @@ fn parse_fragments(
         if let Some(error) = parsed.errors.first() {
             return Err(invalid(error));
         }
-        let tree: Value =
-            serde_json::from_str(&parsed.program.to_estree_ts_json(false)).map_err(invalid)?;
-        js_leaves(&tree, offset, &mut spans);
+        let mut comment_ranges: Vec<Range<usize>> =
+            Vec::with_capacity(parsed.program.comments.len());
         for comment in &parsed.program.comments {
-            spans.push((comment.span.start as usize..comment.span.end as usize, true));
+            let start = (comment.span.start as usize).saturating_sub(offset);
+            let end = (comment.span.end as usize).saturating_sub(offset);
+            if start <= end && end <= source.len() {
+                comment_ranges.push(start..end);
+                spans.push((start..end, true));
+            }
         }
+        comment_ranges.sort_unstable_by_key(|r| r.start);
+        collect_js_leaves(source, &comment_ranges, cancel, &mut spans)?;
     }
     spans.sort_unstable_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
     let mut result = Vec::new();
@@ -260,6 +269,7 @@ fn parse_fragments(
     }
     Ok(result)
 }
+
 fn push_rust_gap_comments(gap: &str, pos: usize, out: &mut Vec<Range<usize>>) {
     let bytes = gap.as_bytes();
     let mut i = 0;
@@ -300,6 +310,7 @@ fn push_rust_gap_comments(gap: &str, pos: usize, out: &mut Vec<Range<usize>>) {
         }
     }
 }
+
 fn rust_tokens(stream: TokenStream, out: &mut Vec<(Range<usize>, bool)>) {
     for token in stream {
         if let TokenTree::Group(group) = token {
@@ -311,38 +322,319 @@ fn rust_tokens(stream: TokenStream, out: &mut Vec<(Range<usize>, bool)>) {
         }
     }
 }
-fn js_leaves(v: &Value, offset: usize, out: &mut Vec<(Range<usize>, bool)>) {
-    match v {
-        Value::Array(items) => {
-            for value in items {
-                js_leaves(value, offset, out);
+
+fn char_at(src: &str, idx: usize) -> Option<char> {
+    src.get(idx..).and_then(|s| s.chars().next())
+}
+
+fn is_js_ident_start(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphabetic()
+}
+
+fn is_js_ident_part(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphanumeric()
+}
+
+fn keyword_allows_regex(word: &str) -> bool {
+    matches!(
+        word,
+        "return"
+            | "typeof"
+            | "instanceof"
+            | "in"
+            | "of"
+            | "new"
+            | "delete"
+            | "void"
+            | "throw"
+            | "case"
+            | "do"
+            | "else"
+            | "yield"
+            | "await"
+            | "extends"
+    )
+}
+
+fn scan_string_literal(src: &str, start: usize) -> Option<usize> {
+    let quote = char_at(src, start)?;
+    let mut i = start + quote.len_utf8();
+    while let Some(c) = char_at(src, i) {
+        if c == '\\' {
+            i += 1;
+            if let Some(esc) = char_at(src, i) {
+                i += esc.len_utf8();
             }
+            continue;
         }
-        Value::Object(map) => {
-            let kind = v["type"].as_str().unwrap_or("");
-            if matches!(
-                kind,
-                "Identifier"
-                    | "Literal"
-                    | "PrivateIdentifier"
-                    | "JSXIdentifier"
-                    | "JSXText"
-                    | "TemplateElement"
-                    | "StringLiteral"
-                    | "NumericLiteral"
-            ) {
-                if let (Some(a), Some(b)) = (v["start"].as_u64(), v["end"].as_u64()) {
-                    out.push((
-                        (a as usize).saturating_sub(offset)..(b as usize).saturating_sub(offset),
-                        false,
-                    ));
-                }
-            } else {
-                for child in map.values() {
-                    js_leaves(child, offset, out);
-                }
-            }
+        if matches!(c, '\n' | '\r') {
+            return None;
         }
-        _ => {}
+        i += c.len_utf8();
+        if c == quote {
+            return Some(i);
+        }
     }
+    None
+}
+
+fn scan_regex_literal(src: &str, start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while let Some(c) = char_at(src, i) {
+        if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            return None;
+        }
+        match c {
+            '\\' => {
+                i += 1;
+                let esc = char_at(src, i)?;
+                if matches!(esc, '\n' | '\r') {
+                    return None;
+                }
+                i += esc.len_utf8();
+            }
+            '[' => {
+                in_class = true;
+                i += 1;
+            }
+            ']' => {
+                in_class = false;
+                i += 1;
+            }
+            '/' if !in_class => {
+                i += 1;
+                while let Some(flag) = char_at(src, i) {
+                    if flag.is_ascii_alphabetic() {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                return Some(i);
+            }
+            _ => i += c.len_utf8(),
+        }
+    }
+    None
+}
+
+fn scan_number_literal(src: &str, start: usize) -> usize {
+    let mut i = start;
+    if let Some(c) = char_at(src, i) {
+        i += c.len_utf8();
+    }
+    while let Some(c) = char_at(src, i) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            let is_exp = matches!(c, 'e' | 'E')
+                && !src[start..i].starts_with("0x")
+                && !src[start..i].starts_with("0X");
+            i += 1;
+            if is_exp {
+                if let Some(sign @ ('+' | '-')) = char_at(src, i) {
+                    i += sign.len_utf8();
+                }
+            }
+        } else if c == '.' && !src.get(i + 1..).is_some_and(|s| s.starts_with('.')) {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Directly scans validated JS/TS/TSX/JSON source into leaf token spans (strings, templates,
+/// regexes, numbers, and identifiers) without serializing the AST through ESTree JSON.
+fn collect_js_leaves(
+    src: &str,
+    comments: &[Range<usize>],
+    cancel: &CancellationToken,
+    out: &mut Vec<(Range<usize>, bool)>,
+) -> ToolResult<()> {
+    let mut comment_idx = 0usize;
+    let mut i = 0usize;
+    let mut regex_allowed = true;
+    let mut prev_word: Option<&str> = None;
+    let mut paren_stack: Vec<bool> = Vec::new();
+    let mut template_braces: Vec<usize> = Vec::new();
+    let mut steps = 0usize;
+
+    while i < src.len() {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+
+        // Skip any oxc-identified comment span at or before `i`.
+        while comment_idx < comments.len() && comments[comment_idx].end <= i {
+            comment_idx += 1;
+        }
+        if comment_idx < comments.len() && comments[comment_idx].start <= i {
+            i = comments[comment_idx].end;
+            comment_idx += 1;
+            continue;
+        }
+
+        let Some(c) = char_at(src, i) else {
+            break;
+        };
+        if c.is_whitespace() || c == '\u{FEFF}' {
+            i += c.len_utf8();
+            continue;
+        }
+
+        // Resuming a template literal after a closing `}` of `${ ... }`.
+        if c == '}' && template_braces.last() == Some(&0) {
+            template_braces.pop();
+            i += 1;
+            i = scan_template_body(src, i, &mut template_braces, out);
+            regex_allowed = false;
+            prev_word = None;
+            continue;
+        }
+
+        // String literal.
+        if c == '"' || c == '\'' {
+            if let Some(end) = scan_string_literal(src, i) {
+                out.push((i..end, false));
+                i = end;
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+
+        // Template literal.
+        if c == '`' {
+            i = scan_template_body(src, i + 1, &mut template_braces, out);
+            regex_allowed = false;
+            prev_word = None;
+            continue;
+        }
+
+        // Regex literal (only when grammar expects an expression).
+        if c == '/' && regex_allowed {
+            if let Some(end) = scan_regex_literal(src, i) {
+                out.push((i..end, false));
+                i = end;
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
+        }
+
+        // Numeric literal.
+        if c.is_ascii_digit()
+            || (c == '.' && char_at(src, i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
+            let end = scan_number_literal(src, i);
+            out.push((i..end, false));
+            i = end;
+            regex_allowed = false;
+            prev_word = None;
+            continue;
+        }
+
+        // Private identifier (`#field`) or regular identifier/keyword.
+        if (c == '#' && char_at(src, i + 1).is_some_and(is_js_ident_start)) || is_js_ident_start(c)
+        {
+            let start = i;
+            i += c.len_utf8();
+            while let Some(ch) = char_at(src, i) {
+                if is_js_ident_part(ch) {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let word = &src[start..i];
+            out.push((start..i, false));
+            regex_allowed = keyword_allows_regex(word);
+            prev_word = Some(word);
+            continue;
+        }
+
+        // Track punctuation context for regex disambiguation and nested template braces.
+        if src
+            .get(i..)
+            .is_some_and(|s| s.starts_with("++") || s.starts_with("--"))
+        {
+            i += 2;
+            regex_allowed = false;
+            prev_word = None;
+            continue;
+        }
+        match c {
+            '(' => {
+                let is_control = matches!(
+                    prev_word,
+                    Some("if" | "while" | "for" | "with" | "switch" | "catch")
+                );
+                paren_stack.push(is_control);
+                regex_allowed = true;
+            }
+            ')' => {
+                regex_allowed = paren_stack.pop().unwrap_or(false);
+            }
+            '{' => {
+                if let Some(depth) = template_braces.last_mut() {
+                    *depth += 1;
+                }
+                regex_allowed = true;
+            }
+            '}' => {
+                if let Some(depth) = template_braces.last_mut() {
+                    *depth = depth.saturating_sub(1);
+                }
+                regex_allowed = true;
+            }
+            ']' => regex_allowed = false,
+            _ => regex_allowed = true,
+        }
+        prev_word = None;
+        i += c.len_utf8();
+    }
+    Ok(())
+}
+
+/// Scans template text starting right after `` ` `` or a closing `}` of `${...}`,
+/// emitting the raw template element span and pushing a `0` brace depth if `${` is hit.
+fn scan_template_body(
+    src: &str,
+    start: usize,
+    template_braces: &mut Vec<usize>,
+    out: &mut Vec<(Range<usize>, bool)>,
+) -> usize {
+    let mut i = start;
+    while let Some(c) = char_at(src, i) {
+        match c {
+            '\\' => {
+                i += 1;
+                if let Some(esc) = char_at(src, i) {
+                    i += esc.len_utf8();
+                }
+            }
+            '`' => {
+                if i > start {
+                    out.push((start..i, false));
+                }
+                return i + 1;
+            }
+            '$' if src.get(i + 1..).is_some_and(|s| s.starts_with('{')) => {
+                if i > start {
+                    out.push((start..i, false));
+                }
+                template_braces.push(0);
+                return i + 2;
+            }
+            _ => i += c.len_utf8(),
+        }
+    }
+    if i > start {
+        out.push((start..i, false));
+    }
+    i
 }

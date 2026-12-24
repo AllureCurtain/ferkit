@@ -28,6 +28,10 @@ impl Tool for RegexTestTool {
         ToolCategory::TextDiff
     }
 
+    fn supports_range_highlights(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["regex", "rgx"]
     }
