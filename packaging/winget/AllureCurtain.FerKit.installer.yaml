@@ -1,0 +1,14 @@
+PackageIdentifier: AllureCurtain.FerKit
+PackageVersion: 0.1.0
+InstallerType: wix
+Scope: user
+UpgradeBehavior: install
+Commands:
+  - ferkit
+  - ferkit-gui
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/AllureCurtain/ferkit/releases/download/v0.1.0/FerKit-0.1.0-windows-x64.msi
+    InstallerSha256: REPLACE_WITH_SHA256_FROM_RELEASE_SHA256SUMS_TXT
+ManifestType: installer
+ManifestVersion: 1.6.0

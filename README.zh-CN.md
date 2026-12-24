@@ -28,10 +28,13 @@ FerKit 将开发者日常、安全审计、云原生与 API 研发最高频的 *
 | `text-diff` | Diff / Regex / Glob / 相似度 / 日志 / CJK / LLM Token 等 18 个工具 | `TextDiff` |
 | `format-dev` | SQL / XML / Markdown / Code / SemVer / Docker / Git / 依赖对比 / 速查表等 24 个工具 | `FormatDev` |
 | `time-schedule` | 时间戳 / 时区 / Cron / SLA / iCalendar 等 5 个工具 | `TimeSchedule` |
-| `generate-media` | ID / 密码 / QR / 条码 / SVG / 图像 EXIF / 生成器类 12 个工具 | `Generator` |
-| `table-data` | CSV、Excel、Parquet、定宽文本与数据分析等 10 个工具 | `TableData` |
+| `generate-media` | ID / 密码 / QR / 条码 / SVG / 图像 EXIF / 生成器类 12 个工具（`generate-media-core` + `avif`） | `Generator` |
+| `generate-media-core` / `avif` | 不含 AVIF 编码的轻量生成器子集（`generate-media-core`）及可选 `avif` 导出特性 | `Generator` |
+| `table-data` | CSV、Excel、Parquet、定宽文本与数据分析等 10 个工具（`table-data-core` + `parquet-viewer`） | `TableData` |
+| `table-data-core` / `parquet-viewer` | 不含 Arrow/Parquet 重依赖的轻量表格子集（`table-data-core`）及可选 `parquet-viewer` | `TableData` |
 | `image-design` | 图片对比、压缩、裁剪、水印、图标和 CSS 等 10 个工具 | `ImageDesign` |
-| `file-docs` | PDF、DOCX/Markdown、压缩包、文件类型、路径互转、目录对比与去重等 11 个工具 | `FileDocs` |
+| `file-docs` | PDF、DOCX/Markdown、压缩包、文件类型、路径互转、目录对比与去重等 11 个工具（`file-docs-core` + `pdf-render`） | `FileDocs` |
+| `file-docs-core` / `pdf-render` | 不含 PDF 光栅渲染的轻量文件/文档子集（`file-docs-core`）及可选 `pdf-render`（`hayro`） | `FileDocs` |
 | `tiktoken` | 可选启用 `tiktoken-rs`（`o200k_base` / `cl100k_base` 精确 BPE 计数），`full` 默认包含 | — |
 | `full` | 以上全部 11 个领域 Feature（162 个工具）+ `tiktoken`（默认） | — |
 
@@ -106,6 +109,7 @@ ferkit/
 - macOS 用户打开 Universal DMG，将 FerKit.app 拖入「应用程序」。CLI 位于 `/Applications/FerKit.app/Contents/MacOS/ferkit`，独立 CLI 也提供通用版 tar.gz。
 - Windows x64 用户运行 MSI 安装到当前用户目录，重新打开终端后可使用 `ferkit`。也可解压 ZIP 直接启动。MSI 版本可从系统「已安装的应用」卸载。
 - Linux x64 用户给 AppImage 增加执行权限后启动，或解压 tar.gz 后运行 `./ferkit-gui` 和 `./ferkit`。桌面端需要图形会话和可用的 GPU 驱动。
+- **包管理器分发清单（`packaging/`）**：仓库内置面向 **Homebrew**（`packaging/homebrew/ferkit.rb` CLI Formula 与 `packaging/homebrew/ferkit-cask.rb` macOS Cask）、**Scoop**（`packaging/scoop/ferkit.json`）和 **Winget**（`packaging/winget/AllureCurtain.FerKit*.yaml`，v1.6.0 schema）的清单模板。发版生成 `SHA256SUMS.txt` 后，可运行 `python3 scripts/update-manifests.py --version <VERSION> --checksums path/to/SHA256SUMS.txt`（支持 `--dry-run`）一键刷新全部版本号与 SHA-256。
 - 升级时退出旧版，运行新版 MSI 或替换原应用。设置中的「检查更新」访问 GitHub 发布页 API，发现新版本后可打开下载页。启动检查默认关闭。工具执行、剪贴板检测、配方与草稿处理均在本机进行。
 
 ## 快速上手
@@ -140,15 +144,19 @@ cargo run -p ferkit-cli -- run qr-generate "https://ferkit.dev" -o render=png-da
 # 生成二维码 Data URI 并直接管道离线解码回原文
 cargo run -p ferkit-cli -- pipe "qr-generate render=png-data-uri | qr-decode" "https://ferkit.dev"
 
+# 列出并执行项目目录 .ferkit/recipes/ 下的团队共享配方
+cargo run -p ferkit-cli -- recipes list
+cargo run -p ferkit-cli -- recipes run <recipe-name> "input payload"
+
 # 生成 Zsh / Bash / Fish 自动补全脚本
 cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 ```
 
-> 注：CLI 中 `-o key=value` 用于设置工具选项，`-O <FILE>` / `--out <FILE>` 用于将结果写入文件，`--raw-binary` 将二进制结果直接输出到 stdout。
+> 注：CLI 中 `-o key=value` 用于设置工具选项，`-O <FILE>` / `--out <FILE>` 用于将结果写入文件，`--raw-binary` 将二进制结果直接输出到 stdout；`ferkit recipes list` / `ferkit recipes run` 用于发现并执行 `.ferkit/recipes/` 中的项目配方。
 
 ### 2. 挂载为 Claude Code / Cursor / Codex 的 MCP Server
 
-支持全量挂载（164 个 MCP 工具）、`--mode router` 渐进式发现（仅暴露 5 个元工具，大幅节省上下文 Token）、`--profile <core|web|crypto|data|docs|minimal|full>` 场景预设，或使用 `--categories` 按分类按需裁剪，也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
+支持全量挂载（164 个 MCP 工具）、`--mode router` 渐进式发现（仅暴露 5 个元工具，大幅节省上下文 Token）、`--profile <core|web|crypto|data|docs|minimal|full>` 场景预设，或使用 `--categories` 按分类按需裁剪；非图片类二进制产出（如 PDF、DOCX、XLSX、ZIP 及压缩包）会以标准 MCP `EmbeddedResource` 二进制附件（`blob` + `mimeType`）返回，图片类产出则以去重 `ImageContent` 返回。也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
 
 ```bash
 # 推荐：渐进式路由模式（仅暴露 5 个元工具，按需发现并调用全部 162 个工具，显著节省上下文 Token）

@@ -30,10 +30,13 @@ All 162 tools are delivered in three native form factors:
 | `text-diff` | 18 tools for diffing, regex, glob, similarity, logs, CJK text, and LLM tokens | `TextDiff` |
 | `format-dev` | 24 tools for SQL, XML, Markdown, code formatting, SemVer, Docker, Git, package diff, and cheatsheets | `FormatDev` |
 | `time-schedule` | 5 tools for timestamps, timezones, Cron, SLA budgets, and iCalendar | `TimeSchedule` |
-| `generate-media` | 12 tools for IDs, passwords, QR, barcodes, SVG, image EXIF, and generators | `Generator` |
-| `table-data` | 10 tools for CSV, Excel, Parquet, fixed-width files, and data profiling | `TableData` |
+| `generate-media` | 12 tools for IDs, passwords, QR, barcodes, SVG, image EXIF, and generators (`generate-media-core` + `avif`) | `Generator` |
+| `generate-media-core` / `avif` | Lightweight `generate-media` subset without AVIF encoding (`generate-media-core`), plus opt-in `avif` image export | `Generator` |
+| `table-data` | 10 tools for CSV, Excel, Parquet, fixed-width files, and data profiling (`table-data-core` + `parquet-viewer`) | `TableData` |
+| `table-data-core` / `parquet-viewer` | Lightweight CSV/Excel/fixed-width/profiling subset without Arrow/Parquet (`table-data-core`), plus opt-in `parquet-viewer` | `TableData` |
 | `image-design` | 10 tools for image diff, compression, cropping, watermarks, favicons, and CSS | `ImageDesign` |
-| `file-docs` | 11 tools for PDF, DOCX/Markdown, archives, file type detection, path conversion, directory diff, and dedup | `FileDocs` |
+| `file-docs` | 11 tools for PDF, DOCX/Markdown, archives, file type detection, path conversion, directory diff, and dedup (`file-docs-core` + `pdf-render`) | `FileDocs` |
+| `file-docs-core` / `pdf-render` | Lightweight PDF/DOCX/archive/file-ops subset without raster PDF rendering (`file-docs-core`), plus opt-in `pdf-render` (`hayro`) | `FileDocs` |
 | `tiktoken` | Optional `tiktoken-rs` (`o200k_base` / `cl100k_base` exact BPE tokenization); included in `full` | — |
 | `full` | All 11 domain features (162 tools) + `tiktoken` (default) | — |
 
@@ -109,6 +112,7 @@ Download prebuilt binaries from [Releases](https://github.com/AllureCurtain/ferk
 - **macOS (Universal arm64 + x86_64)**: Open the Universal DMG and drag `FerKit.app` into `/Applications`. The bundled CLI is located at `/Applications/FerKit.app/Contents/MacOS/ferkit`; a standalone universal CLI tarball (`ferkit-*-macos-universal.tar.gz`) is also provided.
 - **Windows x64**: Run the per-user MSI installer (reopen your terminal to use `ferkit` on `PATH`), or extract the portable ZIP archive. Uninstall MSI installations via Windows **Installed Apps**.
 - **Linux x64**: Make the `AppImage` executable and launch it, or extract the `.tar.gz` archive and run `./ferkit-gui` and `./ferkit`. The desktop app requires a graphical session and a working GPU driver.
+- **Package Manager Manifests (`packaging/`)**: Ready-to-publish templates are maintained under `packaging/` for **Homebrew** (`packaging/homebrew/ferkit.rb` CLI Formula & `packaging/homebrew/ferkit-cask.rb` macOS Cask), **Scoop** (`packaging/scoop/ferkit.json`), and **Winget** (`packaging/winget/AllureCurtain.FerKit*.yaml`, v1.6.0 schema). After a release builds `SHA256SUMS.txt`, refresh all versions and SHA-256 digests in one step via `python3 scripts/update-manifests.py --version <VERSION> --checksums path/to/SHA256SUMS.txt` (supports `--dry-run`).
 - **Upgrades & Offline Privacy**: Quit the running app before installing a newer MSI or replacing the bundle. The optional **Check for Updates** button in Settings queries the GitHub Releases API on demand and opens the download page when a newer release exists; startup update checks are disabled by default. All tool execution, clipboard detection, recipes, and drafts run strictly locally.
 
 ## Quickstart
@@ -143,15 +147,19 @@ cargo run -p ferkit-cli -- run qr-generate "https://ferkit.dev" -o render=png-da
 # Pipe QR generation straight into offline QR decoding
 cargo run -p ferkit-cli -- pipe "qr-generate render=png-data-uri | qr-decode" "https://ferkit.dev"
 
+# Discover and run project-local recipes stored in .ferkit/recipes/
+cargo run -p ferkit-cli -- recipes list
+cargo run -p ferkit-cli -- recipes run <recipe-name> "input payload"
+
 # Generate Zsh / Bash / Fish shell completions
 cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 ```
 
-> Note: `-o key=value` sets tool options, `-O <FILE>` / `--out <FILE>` writes output to a file, and `--raw-binary` writes binary output directly to stdout.
+> Note: `-o key=value` sets tool options, `-O <FILE>` / `--out <FILE>` writes output to a file, `--raw-binary` writes binary output directly to stdout, and `ferkit recipes list` / `ferkit recipes run` execute reusable `.ferkit/recipes/` project recipes.
 
 ### 2. MCP Server for Claude Code / Cursor / Claude Desktop / Codex
 
-Mount all 164 MCP tools, use `--mode router` for progressive discovery via 5 meta-tools (recommended to keep LLM context compact), pick a preset with `--profile <core|web|crypto|data|docs|minimal|full>`, or filter by `--categories`. Use `ferkit mcp print-config` to generate client-ready configuration snippets:
+Mount all 164 MCP tools, use `--mode router` for progressive discovery via 5 meta-tools (recommended to keep LLM context compact), pick a preset with `--profile <core|web|crypto|data|docs|minimal|full>`, or filter by `--categories`. Non-image binary outputs (such as PDF, DOCX, XLSX, ZIP, or compressed archives) are returned as standard MCP `EmbeddedResource` binary attachments (`blob` + `mimeType`) alongside deduplicated `ImageContent` for images. Use `ferkit mcp print-config` to generate client-ready configuration snippets:
 
 ```bash
 # Recommended: progressive router mode (exposes 5 meta-tools to discover and invoke all 162 tools)

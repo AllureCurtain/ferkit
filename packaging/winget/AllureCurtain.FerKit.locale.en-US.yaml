@@ -1,0 +1,29 @@
+PackageIdentifier: AllureCurtain.FerKit
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: AllureCurtain
+PublisherUrl: https://github.com/AllureCurtain/ferkit
+PublisherSupportUrl: https://github.com/AllureCurtain/ferkit/issues
+PackageName: FerKit
+PackageUrl: https://github.com/AllureCurtain/ferkit
+License: MIT OR Apache-2.0
+LicenseUrl: https://github.com/AllureCurtain/ferkit/blob/main/LICENSE-MIT
+Copyright: Copyright (c) FerKit Contributors
+ShortDescription: Offline developer toolbox (162 tools) delivered as CLI, MCP server, and GPUI desktop app.
+Description: >-
+  FerKit bundles 162 offline atomic developer tools across 11 categories into a single pure-Rust
+  engine with zero telemetry, delivered as a Unix-pipe-friendly CLI (ferkit), a native MCP server
+  for AI coding agents (ferkit mcp), and a cross-platform GPUI desktop application (ferkit-gui).
+Moniker: ferkit
+Tags:
+  - cli
+  - developer-tools
+  - offline
+  - json
+  - mcp
+  - diff
+  - crypto
+  - rust
+ReleaseNotesUrl: https://github.com/AllureCurtain/ferkit/releases/tag/v0.1.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
