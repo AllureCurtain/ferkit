@@ -163,7 +163,7 @@ chrono-tz = "0.10"
 cron = "0.17"
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 ulid = "3.0"
-rand = "0.9"
+rand = "0.10"
 
 # Error Handling, Config Paths & CLI
 thiserror = "2.0"
