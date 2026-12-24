@@ -24,19 +24,30 @@ impl UpdateState {
     }
 }
 
-/// Only requested explicitly or on startup after opting in. No workspace data is sent.
-fn latest_release() -> Result<UpdateState, Box<dyn std::error::Error>> {
-    let tls = ureq::tls::TlsConfig::builder()
+fn build_update_tls_config() -> ureq::tls::TlsConfig {
+    // Intentionally reuse the workspace's `ring` provider (no CMake/C `aws-lc-rs` toolchain).
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
+        .unversioned_rustls_crypto_provider(provider)
+        .build()
+}
+
+fn build_update_agent() -> ureq::Agent {
     let config = ureq::Agent::config_builder()
-        .tls_config(tls)
+        .tls_config(build_update_tls_config())
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .user_agent("FerKit")
         .build();
-    let agent: ureq::Agent = config.into();
+    config.into()
+}
+
+/// Only requested explicitly or on startup after opting in. No workspace data is sent.
+fn latest_release() -> Result<UpdateState, Box<dyn std::error::Error>> {
+    let agent = build_update_agent();
     let mut response = agent
         .get("https://api.github.com/repos/AllureCurtain/ferkit/releases/latest")
         .call()?;
@@ -106,5 +117,17 @@ impl FerKitWorkspace {
             self.hotkey_status = super::io::HotkeyStatus::Unavailable(value);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_update_agent, build_update_tls_config};
+
+    #[test]
+    fn update_tls_config_injects_ring_crypto_provider_and_builds_agent() {
+        let tls = build_update_tls_config();
+        assert!(tls.unversioned_rustls_crypto_provider().is_some());
+        let _agent = build_update_agent();
     }
 }

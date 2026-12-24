@@ -372,6 +372,15 @@ impl Locale {
         self.ui("no_configurable_params")
     }
 
+    pub fn more_options(&self, count: usize) -> String {
+        let count_str = count.to_string();
+        self.ui_fmt("more_options", &[("count", &count_str)])
+    }
+
+    pub fn less_options(&self) -> &'static str {
+        self.ui("less_options")
+    }
+
     pub fn pipeline_toolbar_hint(self) -> &'static str {
         self.ui("pipeline_toolbar_hint")
     }

@@ -166,6 +166,11 @@ impl Render for FerKitWorkspace {
                     grid,
                     apply_edit,
                     attached_binary: self.pending_binary_file.as_ref(),
+                    supports_key_capture: active_tool
+                        .as_ref()
+                        .is_some_and(|t| t.supports_key_capture()),
+                    key_capture_focus: &self.key_capture_focus,
+                    key_capture_focused: self.key_capture_focus.is_focused(window),
                 },
                 cx,
             )
@@ -512,6 +517,7 @@ impl Render for FerKitWorkspace {
                                     saved_feedback: self.saved_feedback,
                                     last_duration_ms: self.last_duration_ms,
                                     last_error: self.last_error.as_deref(),
+                                    options_expanded: self.options_expanded,
                                 },
                                 cx,
                             ))

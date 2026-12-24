@@ -297,6 +297,43 @@ pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) 
             let fit_scale = (440.0 / nat_w).min(340.0 / nat_h).min(1.0);
             let fit_w = (nat_w * fit_scale).max(48.0);
             let fit_h = (nat_h * fit_scale).max(48.0);
+            let (cell_a, cell_b) = if theme.background.l < 0.5 {
+                (hsla(0.0, 0.0, 0.22, 1.0), hsla(0.0, 0.0, 0.14, 1.0))
+            } else {
+                (hsla(0.0, 0.0, 0.96, 1.0), hsla(0.0, 0.0, 0.84, 1.0))
+            };
+            let checkerboard = canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let tile = px(8.0);
+                    let width = f32::from(bounds.size.width).max(0.0);
+                    let height = f32::from(bounds.size.height).max(0.0);
+                    let cols = (width / 8.0).ceil() as usize;
+                    let rows = (height / 8.0).ceil() as usize;
+                    for row in 0..rows {
+                        let y = bounds.origin.y + tile * (row as f32);
+                        let h = (bounds.origin.y + bounds.size.height - y).min(tile);
+                        for col in 0..cols {
+                            let x = bounds.origin.x + tile * (col as f32);
+                            let w = (bounds.origin.x + bounds.size.width - x).min(tile);
+                            let color = if ((row + col) & 1) == 0 {
+                                cell_a
+                            } else {
+                                cell_b
+                            };
+                            window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(x, y),
+                                    size: size(w, h),
+                                },
+                                color,
+                            ));
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0();
             v_flex()
                 .id("visual-preview-image-scroll")
                 .size_full()
@@ -308,14 +345,17 @@ pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) 
                 .bg(theme.background)
                 .child(
                     div()
+                        .relative()
+                        .overflow_hidden()
                         .p_4()
                         .rounded(px(12.0))
                         .border_1()
                         .border_color(theme.border)
-                        .bg(hsla(0.0, 0.0, 0.50, 1.0))
                         .shadow_sm()
+                        .child(checkerboard)
                         .child(
                             img(img_arc)
+                                .relative()
                                 .w(px(fit_w))
                                 .h(px(fit_h))
                                 .object_fit(ObjectFit::Contain),

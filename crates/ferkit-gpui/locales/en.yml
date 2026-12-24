@@ -2,6 +2,8 @@
 
 ui:
   "key_capture": "Click here and press a key"
+  "more_options": "More (+%{count})"
+  "less_options": "Fewer"
   "tree_select": "Select"
   "tree_copy": "Copy value"
   "tree_apply": "Apply edit"

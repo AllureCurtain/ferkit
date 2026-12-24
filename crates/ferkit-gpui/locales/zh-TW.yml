@@ -2,6 +2,8 @@
 
 ui:
   "key_capture": "按一下此處後按鍵"
+  "more_options": "更多參數 (+%{count})"
+  "less_options": "收起參數"
   "tree_select": "選取"
   "tree_copy": "複製值"
   "tree_apply": "套用編輯"

@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{
-    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme as _, IconName,
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme as _, Icon, IconName,
     Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -60,6 +60,9 @@ pub struct EditorAreaProps<'a> {
     pub grid: Option<AnyElement>,
     pub apply_edit: bool,
     pub attached_binary: Option<&'a AttachedBinaryFile>,
+    pub supports_key_capture: bool,
+    pub key_capture_focus: &'a FocusHandle,
+    pub key_capture_focused: bool,
 }
 
 pub fn render_editor_area(
@@ -94,6 +97,9 @@ pub fn render_editor_area(
         grid,
         apply_edit,
         attached_binary,
+        supports_key_capture,
+        key_capture_focus,
+        key_capture_focused,
     } = props;
     let grid_toggle = (grid.is_some() || visual_preview.is_some())
         .then(|| render_preview_mode_toggle(preview_mode_visual, locale, cx));
@@ -273,6 +279,78 @@ pub fn render_editor_area(
 
             let ws_weak = cx.weak_entity();
             let initial_left_px = (available_width * split_ratio.clamp(0.2, 0.8)).max(200.0);
+            let primary_content = if supports_key_capture {
+                let theme = cx.theme().clone();
+                let capture_focus = key_capture_focus.clone();
+                let capture_bar = h_flex()
+                    .id("ferkit-key-capture")
+                    .track_focus(key_capture_focus)
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .mx_3()
+                    .mt_2()
+                    .mb_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(if key_capture_focused {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .bg(theme.secondary)
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        capture_focus.focus(window, cx);
+                    })
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.handle_key_capture(&event.keystroke, true, event.is_held, window, cx);
+                    }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.handle_key_capture(&event.keystroke, false, false, window, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if key_capture_focused {
+                                theme.primary
+                            } else {
+                                theme.foreground
+                            })
+                            .child(Icon::new(IconName::SquareTerminal).xsmall())
+                            .child(locale.ui("key_capture")),
+                    );
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(capture_bar)
+                    .child(
+                        div().flex_1().min_h_0().w_full().child(
+                            Editor::new(primary_input)
+                                .h(relative(1.0))
+                                .w_full()
+                                .text_size(font_px)
+                                .bordered(false),
+                        ),
+                    )
+                    .into_any_element()
+            } else {
+                Editor::new(primary_input)
+                    .h(relative(1.0))
+                    .w_full()
+                    .text_size(font_px)
+                    .bordered(false)
+                    .into_any_element()
+            };
 
             div()
                 .size_full()
@@ -303,12 +381,7 @@ pub fn render_editor_area(
                                         regex_matches: regex_match_count,
                                         attached_binary,
                                         header_extra: Some(wrap_controls),
-                                        content: Editor::new(primary_input)
-                                            .h(relative(1.0))
-                                            .w_full()
-                                            .text_size(font_px)
-                                            .bordered(false)
-                                            .into_any_element(),
+                                        content: primary_content,
                                     },
                                     cx,
                                 )),

@@ -2,6 +2,8 @@
 
 ui:
   "key_capture": "여기를 클릭하고 키를 누르세요"
+  "more_options": "옵션 더보기 (+%{count})"
+  "less_options": "접기"
   "tree_select": "선택"
   "tree_copy": "값 복사"
   "tree_apply": "편집 적용"
