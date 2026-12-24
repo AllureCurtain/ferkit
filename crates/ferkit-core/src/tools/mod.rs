@@ -5,15 +5,15 @@
 pub mod codec;
 #[cfg(feature = "crypto-auth")]
 pub mod crypto_auth;
-#[cfg(feature = "file-docs")]
+#[cfg(feature = "file-docs-core")]
 pub mod file_docs;
 #[cfg(feature = "format-dev")]
 pub mod format_dev;
-#[cfg(feature = "generate-media")]
+#[cfg(feature = "generate-media-core")]
 pub mod generate_media;
 #[cfg(feature = "json-data")]
 pub mod json_data;
-#[cfg(any(feature = "format-dev", feature = "file-docs"))]
+#[cfg(any(feature = "format-dev", feature = "file-docs-core"))]
 pub(crate) mod markdown_shared;
 #[cfg(feature = "format-dev")]
 pub use format_dev::markdown;
@@ -24,14 +24,14 @@ pub mod text_diff;
 #[cfg(feature = "time-schedule")]
 pub mod time_schedule;
 
-#[cfg(any(feature = "table-data", feature = "json-data"))]
+#[cfg(any(feature = "table-data-core", feature = "json-data"))]
 mod table;
-#[cfg(feature = "table-data")]
+#[cfg(feature = "table-data-core")]
 pub mod table_data;
 
 #[cfg(feature = "image-design")]
 pub mod image_design;
-#[cfg(any(feature = "image-design", feature = "generate-media"))]
+#[cfg(any(feature = "image-design", feature = "generate-media-core"))]
 mod raster;
 
 pub(crate) mod samples;
@@ -57,13 +57,13 @@ pub fn register_builtin_tools(registry: &mut ToolRegistry) {
     format_dev::register(registry);
     #[cfg(feature = "time-schedule")]
     time_schedule::register(registry);
-    #[cfg(feature = "generate-media")]
+    #[cfg(feature = "generate-media-core")]
     generate_media::register(registry);
-    #[cfg(feature = "table-data")]
+    #[cfg(feature = "table-data-core")]
     table_data::register(registry);
     #[cfg(feature = "image-design")]
     image_design::register(registry);
-    #[cfg(feature = "file-docs")]
+    #[cfg(feature = "file-docs-core")]
     file_docs::register(registry);
     let _ = registry;
 }

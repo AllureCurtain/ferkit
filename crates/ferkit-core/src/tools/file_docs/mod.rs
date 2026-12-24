@@ -21,6 +21,7 @@ enum Files {
     Merge,
     Split,
     Inspect,
+    #[cfg(feature = "pdf-render")]
     Render,
     Docx,
     Preview,
@@ -33,9 +34,12 @@ enum Files {
 pub fn register(registry: &mut ToolRegistry) {
     use Files::*;
     registry.register(path::PathConvert);
-    for tool in [
-        Merge, Split, Inspect, Render, Docx, Preview, Archive, Type, Diff, Duplicates,
-    ] {
+    for tool in [Merge, Split, Inspect] {
+        registry.register(tool);
+    }
+    #[cfg(feature = "pdf-render")]
+    registry.register(Render);
+    for tool in [Docx, Preview, Archive, Type, Diff, Duplicates] {
         registry.register(tool);
     }
 }
@@ -46,6 +50,7 @@ impl Tool for Files {
             Self::Merge => "pdf-merge",
             Self::Split => "pdf-split",
             Self::Inspect => "pdf-inspect",
+            #[cfg(feature = "pdf-render")]
             Self::Render => "pdf-to-image",
             Self::Docx => "docx-markdown",
             Self::Preview => "markdown-preview",
@@ -60,6 +65,7 @@ impl Tool for Files {
             Self::Merge => "Merge PDFs",
             Self::Split => "Split PDF",
             Self::Inspect => "PDF Inspector",
+            #[cfg(feature = "pdf-render")]
             Self::Render => "PDF to Images",
             Self::Docx => "DOCX ↔ Markdown",
             Self::Preview => "Markdown Preview",
@@ -74,6 +80,7 @@ impl Tool for Files {
             Self::Merge => "Combine PDF files in a chosen page order",
             Self::Split => "Extract page ranges or group them into a ZIP",
             Self::Inspect => "Read page geometry, rotation, fonts and metadata",
+            #[cfg(feature = "pdf-render")]
             Self::Render => "Render selected PDF pages to PNG or JPEG at a specified DPI",
             Self::Docx => "Convert Word documents to Markdown and back",
             Self::Preview => "Preview Markdown and export HTML with a table of contents",
@@ -124,6 +131,7 @@ impl Tool for Files {
                 "all",
             )
             .as_wide()],
+            #[cfg(feature = "pdf-render")]
             Self::Render => vec![
                 O::text_opt(
                     "pages",
@@ -175,10 +183,13 @@ impl Tool for Files {
             )],
             _ => vec![],
         };
-        if matches!(
+        let needs_input_encoding = matches!(
             self,
-            Self::Inspect | Self::Split | Self::Render | Self::Docx | Self::Archive | Self::Type
-        ) {
+            Self::Inspect | Self::Split | Self::Docx | Self::Archive | Self::Type
+        );
+        #[cfg(feature = "pdf-render")]
+        let needs_input_encoding = needs_input_encoding || matches!(self, Self::Render);
+        if needs_input_encoding {
             specs.push(O::select_opt(
                 "input_encoding",
                 "Input Encoding",
@@ -207,8 +218,11 @@ impl Tool for Files {
                 "pdf"
             }
             Self::Split => "zip",
+            #[cfg(feature = "pdf-render")]
             Self::Render if o.get_str("pages", "1").trim().parse::<usize>().is_err() => "zip",
+            #[cfg(feature = "pdf-render")]
             Self::Render if o.get_str("format", "png") == "jpeg" => "jpg",
+            #[cfg(feature = "pdf-render")]
             Self::Render => "png",
             Self::Docx if to_word(o) => "docx",
             Self::Docx => "md",
@@ -221,6 +235,7 @@ impl Tool for Files {
         match self {
             Self::Preview => PreviewKind::Html,
             Self::Docx if !to_word(o) => PreviewKind::Markdown,
+            #[cfg(feature = "pdf-render")]
             Self::Render => PreviewKind::Image,
             _ => PreviewKind::None,
         }
@@ -257,6 +272,7 @@ impl Tool for Files {
             Self::Merge => pdf::merge(&bounded_text(input, c)?, o, c),
             Self::Split => pdf::split(&bytes(input, o, c)?, o, c),
             Self::Inspect => pdf::inspect(&bytes(input, o, c)?, c),
+            #[cfg(feature = "pdf-render")]
             Self::Render => pdf::render(bytes(input, o, c)?, o, c),
             Self::Docx if to_word(o) => document::to_docx(&bounded_text(input, c)?, c),
             Self::Docx => document::from_docx(bytes(input, o, c)?, c),

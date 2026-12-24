@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(feature = "pdf-render")]
 use hayro::{hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE, RenderSettings};
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::Deserialize;
+#[cfg(feature = "pdf-render")]
 use std::sync::Arc;
 
 fn pages(expr: &str, count: usize) -> ToolResult<Vec<usize>> {
@@ -345,6 +347,7 @@ pub(super) fn inspect(data: &[u8], c: &CancellationToken) -> ToolResult<ToolOutp
         json!({"page_count":details.len(),"pages":details,"metadata":metadata,"encrypted":doc.is_encrypted(),"version":doc.version}),
     )
 }
+#[cfg(feature = "pdf-render")]
 pub(super) fn render(
     data: Vec<u8>,
     o: &ToolOptions,

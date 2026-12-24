@@ -1,8 +1,11 @@
 //! Multi-step Recipe / Pipeline engine (`"url-decode | base64-decode | json-format"`).
 
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
@@ -126,24 +129,11 @@ impl Pipeline {
                 if step.raw_options.is_empty() {
                     step.tool_id.clone()
                 } else {
-                    let opts: Vec<String> = step
-                        .raw_options
-                        .iter()
-                        .map(|(k, v)| {
-                            if v.is_empty()
-                                || v.contains(char::is_whitespace)
-                                || v.contains('|')
-                                || v.contains('\'')
-                                || v.contains('"')
-                            {
-                                let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
-                                format!("{k}=\"{escaped}\"")
-                            } else {
-                                format!("{k}={v}")
-                            }
-                        })
-                        .collect();
-                    format!("{} {}", step.tool_id, opts.join(" "))
+                    format!(
+                        "{} {}",
+                        step.tool_id,
+                        format_step_options(&step.raw_options)
+                    )
                 }
             })
             .collect::<Vec<_>>()
@@ -384,4 +374,176 @@ fn tokenize_step_args(segment: &str) -> ToolResult<Vec<String>> {
         tokens.push(current);
     }
     Ok(tokens)
+}
+
+/// Formats step options into a quote-safe `key=value` string compatible with [`Pipeline::parse`].
+fn format_step_options(options: &[(String, String)]) -> String {
+    options
+        .iter()
+        .map(|(k, v)| {
+            if v.is_empty()
+                || v.contains(char::is_whitespace)
+                || v.contains('|')
+                || v.contains('\'')
+                || v.contains('"')
+            {
+                let escaped = v.replace('\\', "\\\\").replace('"', "\\\"");
+                format!("{k}=\"{escaped}\"")
+            } else {
+                format!("{k}={v}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+const MAX_PROJECT_RECIPES: usize = 100;
+const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
+
+/// Validated, secret-sanitized project recipe discovered from `<root>/.ferkit/recipes/*.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectRecipe {
+    pub name: String,
+    pub path: PathBuf,
+    pub steps: Vec<String>,
+    pub step_args: Vec<String>,
+    pub recipe_expr: String,
+}
+
+#[derive(Deserialize)]
+struct RawProjectRecipe {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    steps: Option<Vec<String>>,
+    #[serde(default)]
+    step_args: Option<Vec<String>>,
+    #[serde(default)]
+    recipe: Option<String>,
+}
+
+/// Discovers validated, secret-stripped `.ferkit/recipes/*.json` files under `root`.
+/// Caps discovery at 100 files and 256 KiB per file; silently skips malformed files or unknown tools.
+pub fn discover_project_recipes(root: &Path, registry: &ToolRegistry) -> Vec<ProjectRecipe> {
+    let ferkit_dir = root.join(".ferkit");
+    if !fs::symlink_metadata(&ferkit_dir).is_ok_and(|meta| meta.is_dir()) {
+        return Vec::new();
+    }
+    let recipes_dir = ferkit_dir.join("recipes");
+    if !fs::symlink_metadata(&recipes_dir).is_ok_and(|meta| meta.is_dir()) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&recipes_dir) else {
+        return Vec::new();
+    };
+
+    let mut candidate_paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let is_json = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+            if !is_json {
+                return None;
+            }
+            let meta = fs::symlink_metadata(&path).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some(path)
+        })
+        .collect();
+    candidate_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    candidate_paths.truncate(MAX_PROJECT_RECIPES);
+
+    candidate_paths
+        .into_iter()
+        .filter_map(|path| load_project_recipe(&path, registry))
+        .collect()
+}
+
+fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRecipe> {
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_RECIPE_FILE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_RECIPE_FILE_BYTES {
+        return None;
+    }
+
+    let raw: RawProjectRecipe = serde_json::from_slice(&buf).ok()?;
+    let parsed_steps = if let Some(step_ids) = raw.steps {
+        if step_ids.is_empty() {
+            return None;
+        }
+        let raw_args = raw.step_args.unwrap_or_default();
+        let mut steps = Vec::with_capacity(step_ids.len());
+        for (idx, step_id) in step_ids.into_iter().enumerate() {
+            let trimmed_id = step_id.trim();
+            if trimmed_id.is_empty() {
+                return None;
+            }
+            let arg_str = raw_args.get(idx).map(String::as_str).unwrap_or("");
+            let raw_options = Pipeline::parse_step_options(arg_str).ok()?;
+            steps.push(PipelineStep {
+                tool_id: trimmed_id.to_owned(),
+                raw_options,
+            });
+        }
+        steps
+    } else {
+        let recipe_str = raw.recipe?;
+        Pipeline::parse(&recipe_str).ok()?.steps
+    };
+
+    if parsed_steps.is_empty() {
+        return None;
+    }
+
+    let mut clean_steps = Vec::with_capacity(parsed_steps.len());
+    let mut step_ids = Vec::with_capacity(parsed_steps.len());
+    let mut clean_args = Vec::with_capacity(parsed_steps.len());
+
+    for step in parsed_steps {
+        let tool = registry.get(&step.tool_id)?;
+        let schema = tool.options_schema();
+        let sanitized_opts: Vec<(String, String)> = step
+            .raw_options
+            .into_iter()
+            .filter(|(k, _)| !schema.iter().any(|spec| spec.key == k && spec.secret))
+            .collect();
+        let canonical_id = tool.id().to_owned();
+        let formatted_args = format_step_options(&sanitized_opts);
+        step_ids.push(canonical_id.clone());
+        clean_args.push(formatted_args);
+        clean_steps.push(PipelineStep {
+            tool_id: canonical_id,
+            raw_options: sanitized_opts,
+        });
+    }
+
+    let fallback_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("recipe")
+        .to_owned();
+    let name = raw
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(fallback_name);
+    let recipe_expr = Pipeline::from_steps(clean_steps).to_recipe_string();
+
+    Some(ProjectRecipe {
+        name,
+        path: path.to_path_buf(),
+        steps: step_ids,
+        step_args: clean_args,
+        recipe_expr,
+    })
 }
