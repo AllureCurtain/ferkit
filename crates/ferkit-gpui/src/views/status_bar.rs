@@ -9,21 +9,37 @@ use crate::theme::{format_bytes, PIPELINE_TARGET_ID};
 use crate::views::editor_pane::PaneMetrics;
 use crate::workspace::FerKitWorkspace;
 
-#[allow(clippy::too_many_arguments)]
+pub struct StatusBarProps {
+    pub active_target_id: &'static str,
+    pub in_lang: &'static str,
+    pub out_lang: &'static str,
+    pub input_metrics: PaneMetrics,
+    pub output_metrics: PaneMetrics,
+    pub total_tools: usize,
+    pub favorites_count: usize,
+    pub dark_mode: bool,
+    pub locale: Locale,
+    pub is_running: bool,
+    pub last_duration_ms: Option<f64>,
+}
+
 pub fn render_status_bar(
-    active_target_id: &'static str,
-    in_lang: &'static str,
-    out_lang: &'static str,
-    input_metrics: PaneMetrics,
-    output_metrics: PaneMetrics,
-    total_tools: usize,
-    favorites_count: usize,
-    dark_mode: bool,
-    locale: Locale,
-    is_running: bool,
-    last_duration_ms: Option<f64>,
+    props: StatusBarProps,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let StatusBarProps {
+        active_target_id,
+        in_lang,
+        out_lang,
+        input_metrics,
+        output_metrics,
+        total_tools,
+        favorites_count,
+        dark_mode,
+        locale,
+        is_running,
+        last_duration_ms,
+    } = props;
     let theme = cx.theme().clone();
     let target_badge = if active_target_id == PIPELINE_TARGET_ID {
         "recipe-pipeline"

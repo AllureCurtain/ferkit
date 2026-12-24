@@ -137,7 +137,11 @@ impl FerKitWorkspace {
         Some(list.size_full().into_any_element())
     }
     pub(crate) fn apply_json_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_tool_id != "json-tree" || self.is_running || self.last_error.is_some() {
+        let active_tool = self.registry.get(self.active_tool_id);
+        if !active_tool.as_ref().is_some_and(|t| t.supports_json_tree())
+            || self.is_running
+            || self.last_error.is_some()
+        {
             return;
         }
         let text = self.output_editor.read(cx).text().to_string();

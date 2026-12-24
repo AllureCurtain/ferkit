@@ -17,12 +17,12 @@ use crate::app::{
 use crate::i18n::Locale;
 use crate::theme::{rope_metrics, shortcut_label};
 use crate::views::command_palette::render_command_palette;
-use crate::views::editor_pane::{render_editor_area, PaneMetrics};
-use crate::views::pipeline_canvas::render_pipeline_canvas;
-use crate::views::settings_modal::render_settings_modal;
-use crate::views::status_bar::render_status_bar;
+use crate::views::editor_pane::{render_editor_area, EditorAreaProps, PaneMetrics};
+use crate::views::pipeline_canvas::{render_pipeline_canvas, PipelineCanvasProps};
+use crate::views::settings_modal::{render_settings_modal, SettingsModalProps};
+use crate::views::status_bar::{render_status_bar, StatusBarProps};
 use crate::views::tab_strip::{render_tab_strip, WorkspaceTabItem};
-use crate::views::toolbar::render_toolbar;
+use crate::views::toolbar::{render_toolbar, ToolbarProps};
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
 use crate::workspace::FerKitWorkspace;
@@ -96,23 +96,25 @@ impl Render for FerKitWorkspace {
             let arg_inputs_snapshot = self.pipeline_arg_inputs.clone();
             let saved_recipes_snapshot = self.saved_recipes.clone();
             render_pipeline_canvas(
-                &self.registry,
-                &steps_snapshot,
-                &arg_inputs_snapshot,
-                &self.pipeline_tool_picker,
-                &saved_recipes_snapshot,
-                &self.pipeline_recipe_name_input,
-                &self.pipeline_traces,
-                self.pipeline_selected_step,
-                cli_cmd.as_deref(),
-                self.editing_step,
-                self.pipeline_cli_copied,
-                locale,
-                self.editor_font_size,
-                &self.primary_input,
-                &self.output_editor,
-                primary_metrics,
-                output_metrics,
+                PipelineCanvasProps {
+                    registry: &self.registry,
+                    steps: &steps_snapshot,
+                    arg_inputs: &arg_inputs_snapshot,
+                    tool_picker: &self.pipeline_tool_picker,
+                    saved_recipes: &saved_recipes_snapshot,
+                    recipe_name_input: &self.pipeline_recipe_name_input,
+                    traces: &self.pipeline_traces,
+                    selected_step: self.pipeline_selected_step,
+                    cli_command: cli_cmd.as_deref(),
+                    editing_step: self.editing_step,
+                    cli_copied: self.pipeline_cli_copied,
+                    locale,
+                    editor_font_size: self.editor_font_size,
+                    primary_input: &self.primary_input,
+                    output_editor: &self.output_editor,
+                    primary_metrics,
+                    output_metrics,
+                },
                 cx,
             )
             .into_any_element()
@@ -121,38 +123,50 @@ impl Render for FerKitWorkspace {
                 .as_ref()
                 .map(|t| t.two_pane_labels())
                 .unwrap_or(("Left Input", "Right Input", "Output"));
-            render_editor_area(
-                layout,
-                self.active_tool_id,
-                two_pane_default_labels,
-                locale,
-                self.soft_wrap,
-                self.editor_font_size,
-                self.split_ratio,
-                available_toolbar_width,
-                self.visual_preview.as_ref(),
-                self.preview_mode_visual,
-                &self.primary_input,
-                &self.secondary_input,
-                &self.output_editor,
-                &self.diff_state,
-                self.diff_mode,
-                primary_metrics,
-                secondary_metrics,
-                output_metrics,
-                self.last_diff_stats,
-                self.is_running,
-                self.last_error.as_deref(),
-                self.regex_match_count,
-                self.change_ranges.len(),
-                self.render_json_tree(cx),
-                self.render_grid(cx),
-                self.active_tool_id == "json-tree"
-                    && self.option_values.get("json-tree").is_some_and(|o| {
+            let tree = self.render_json_tree(cx);
+            let grid = if self.preview_mode_visual {
+                self.render_grid(cx)
+            } else {
+                self.data_grid.as_ref().map(|_| div().into_any_element())
+            };
+            let apply_edit = active_tool.as_ref().is_some_and(|t| t.supports_json_tree())
+                && self
+                    .option_values
+                    .get(self.active_tool_id)
+                    .is_some_and(|o| {
                         matches!(o.get_str("action", ""), "replace" | "add" | "remove")
                     })
-                    && output_metrics.bytes > 0,
-                self.pending_binary_file.as_ref(),
+                && output_metrics.bytes > 0;
+            render_editor_area(
+                EditorAreaProps {
+                    layout,
+                    active_tool_id: self.active_tool_id,
+                    two_pane_default_labels,
+                    locale,
+                    soft_wrap: self.soft_wrap,
+                    editor_font_size: self.editor_font_size,
+                    split_ratio: self.split_ratio,
+                    available_width: available_toolbar_width,
+                    visual_preview: self.visual_preview.as_ref(),
+                    preview_mode_visual: self.preview_mode_visual,
+                    primary_input: &self.primary_input,
+                    secondary_input: &self.secondary_input,
+                    output_editor: &self.output_editor,
+                    diff_state: &self.diff_state,
+                    diff_mode: self.diff_mode,
+                    primary_metrics,
+                    secondary_metrics,
+                    output_metrics,
+                    diff_stats: self.last_diff_stats,
+                    is_running: self.is_running,
+                    last_error: self.last_error.as_deref(),
+                    regex_match_count: self.regex_match_count,
+                    change_count: self.change_ranges.len(),
+                    tree,
+                    grid,
+                    apply_edit,
+                    attached_binary: self.pending_binary_file.as_ref(),
+                },
                 cx,
             )
             .into_any_element()
@@ -474,28 +488,31 @@ impl Render for FerKitWorkspace {
                                 cx,
                             ))
                             .child(render_toolbar(
-                                active_tool.as_ref(),
-                                layout,
-                                locale,
-                                self.soft_wrap,
-                                self.editor_font_size,
-                                available_toolbar_width,
-                                &active_options,
-                                &self.text_option_inputs,
-                                &self.int_option_inputs,
-                                &self.select_option_states,
-                                banner_match,
-                                self.auto_run,
-                                self.is_running,
-                                o_bytes > 0 && !self.is_running,
-                                self.started_at.elapsed().as_secs_f32(),
-                                self.step_progress
-                                    .load(std::sync::atomic::Ordering::Relaxed),
-                                self.pipeline_steps.len(),
-                                self.copied_feedback,
-                                self.saved_feedback,
-                                self.last_duration_ms,
-                                self.last_error.as_deref(),
+                                ToolbarProps {
+                                    tool: active_tool.as_ref(),
+                                    layout,
+                                    locale,
+                                    soft_wrap: self.soft_wrap,
+                                    editor_font_size: self.editor_font_size,
+                                    available_width: available_toolbar_width,
+                                    options: &active_options,
+                                    text_inputs: &self.text_option_inputs,
+                                    int_inputs: &self.int_option_inputs,
+                                    select_states: &self.select_option_states,
+                                    clipboard_banner: banner_match,
+                                    auto_run: self.auto_run,
+                                    is_running: self.is_running,
+                                    can_export: o_bytes > 0 && !self.is_running,
+                                    elapsed: self.started_at.elapsed().as_secs_f32(),
+                                    active_step: self
+                                        .step_progress
+                                        .load(std::sync::atomic::Ordering::Relaxed),
+                                    step_count: self.pipeline_steps.len(),
+                                    copied_feedback: self.copied_feedback,
+                                    saved_feedback: self.saved_feedback,
+                                    last_duration_ms: self.last_duration_ms,
+                                    last_error: self.last_error.as_deref(),
+                                },
                                 cx,
                             ))
                             .child(
@@ -507,17 +524,19 @@ impl Render for FerKitWorkspace {
                                     .child(main_body),
                             )
                             .child(render_status_bar(
-                                self.active_tool_id,
-                                in_lang,
-                                out_lang,
-                                primary_metrics,
-                                output_metrics,
-                                total_tools,
-                                favorites_count,
-                                self.dark_mode,
-                                locale,
-                                self.is_running,
-                                self.last_duration_ms,
+                                StatusBarProps {
+                                    active_target_id: self.active_tool_id,
+                                    in_lang,
+                                    out_lang,
+                                    input_metrics: primary_metrics,
+                                    output_metrics,
+                                    total_tools,
+                                    favorites_count,
+                                    dark_mode: self.dark_mode,
+                                    locale,
+                                    is_running: self.is_running,
+                                    last_duration_ms: self.last_duration_ms,
+                                },
                                 cx,
                             ));
 
@@ -570,17 +589,19 @@ impl Render for FerKitWorkspace {
                 let active_combo = self.active_hotkey_combo().to_owned();
                 let hotkey_status = self.hotkey_status.clone();
                 root.child(render_settings_modal(
-                    locale,
-                    self.dark_mode,
-                    self.auto_detect_clipboard,
-                    self.restore_inputs,
-                    &self.hotkey_input,
-                    self.check_updates,
-                    self.update_state.label(locale),
-                    self.global_hotkey_enabled,
-                    &active_combo,
-                    &hotkey_status,
-                    self.recent_tools.len(),
+                    SettingsModalProps {
+                        locale,
+                        dark_mode: self.dark_mode,
+                        auto_detect_clipboard: self.auto_detect_clipboard,
+                        restore_inputs: self.restore_inputs,
+                        hotkey_input: &self.hotkey_input,
+                        check_updates: self.check_updates,
+                        update_label: self.update_state.label(locale),
+                        global_hotkey_enabled: self.global_hotkey_enabled,
+                        active_hotkey_combo: &active_combo,
+                        hotkey_status: &hotkey_status,
+                        recent_count: self.recent_tools.len(),
+                    },
                     cx,
                 ))
             })
@@ -600,6 +621,23 @@ impl Render for FerKitWorkspace {
 }
 
 impl FerKitWorkspace {
+    #[cfg(feature = "frame-bench")]
+    pub(crate) fn bench_set_palette_query(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette_input.update(cx, |state, cx| {
+            state.set_value(query, window, cx);
+        });
+    }
+
+    #[cfg(feature = "frame-bench")]
+    pub(crate) fn bench_palette_results_len(&self) -> usize {
+        self.palette_results.len()
+    }
+
     fn render_help(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locale = self.locale;
         let theme = cx.theme().clone();

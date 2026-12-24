@@ -36,27 +36,49 @@ const QUICK_STEP_IDS: &[&str] = &[
     "base64-encode",
 ];
 
-#[allow(clippy::too_many_arguments)]
+pub struct PipelineCanvasProps<'a> {
+    pub registry: &'a ToolRegistry,
+    pub steps: &'a [String],
+    pub arg_inputs: &'a [Entity<InputState>],
+    pub tool_picker: &'a Entity<SelectState<SearchableVec<PipelineToolOption>>>,
+    pub saved_recipes: &'a [SavedPipelineRecipe],
+    pub recipe_name_input: &'a Entity<InputState>,
+    pub traces: &'a [StepTrace],
+    pub selected_step: Option<usize>,
+    pub cli_command: Result<&'a str, &'a ferkit_core::ToolError>,
+    pub editing_step: Option<usize>,
+    pub cli_copied: bool,
+    pub locale: Locale,
+    pub editor_font_size: u16,
+    pub primary_input: &'a Entity<EditorState>,
+    pub output_editor: &'a Entity<EditorState>,
+    pub primary_metrics: PaneMetrics,
+    pub output_metrics: PaneMetrics,
+}
+
 pub fn render_pipeline_canvas(
-    registry: &ToolRegistry,
-    steps: &[String],
-    arg_inputs: &[Entity<InputState>],
-    tool_picker: &Entity<SelectState<SearchableVec<PipelineToolOption>>>,
-    saved_recipes: &[SavedPipelineRecipe],
-    recipe_name_input: &Entity<InputState>,
-    traces: &[StepTrace],
-    selected_step: Option<usize>,
-    cli_command: Result<&str, &ferkit_core::ToolError>,
-    editing_step: Option<usize>,
-    cli_copied: bool,
-    locale: Locale,
-    editor_font_size: u16,
-    primary_input: &Entity<EditorState>,
-    output_editor: &Entity<EditorState>,
-    primary_metrics: PaneMetrics,
-    output_metrics: PaneMetrics,
+    props: PipelineCanvasProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let PipelineCanvasProps {
+        registry,
+        steps,
+        arg_inputs,
+        tool_picker,
+        saved_recipes,
+        recipe_name_input,
+        traces,
+        selected_step,
+        cli_command,
+        editing_step,
+        cli_copied,
+        locale,
+        editor_font_size,
+        primary_input,
+        output_editor,
+        primary_metrics,
+        output_metrics,
+    } = props;
     let theme = cx.theme().clone();
     let total_tools = registry.list().len();
 

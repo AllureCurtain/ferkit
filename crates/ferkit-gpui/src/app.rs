@@ -177,7 +177,6 @@ pub(crate) fn bind_ferkit_keys(cx: &mut App) {
         ("up", PalettePrev.boxed_clone(), Some("FerKitPalette")),
         ("enter", PaletteConfirm.boxed_clone(), Some("FerKitPalette")),
         ("escape", CloseCommandPalette.boxed_clone(), Some("FerKit")),
-        ("secondary-shift-w", ToggleSoftWrap.boxed_clone(), None),
         #[cfg(target_os = "macos")]
         ("secondary-h", HideApp.boxed_clone(), None),
         #[cfg(target_os = "macos")]

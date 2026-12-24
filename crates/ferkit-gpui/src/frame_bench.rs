@@ -9,12 +9,17 @@ use crate::workspace::{replace_editor_text, FerKitWorkspace};
 const WARMUP: usize = 60;
 const SAMPLES: usize = 360;
 const EMPTY_JSON: &str = r#"{"text":""}"#;
+const PALETTE_QUERIES: &[&str] = &[
+    "j", "js", "jso", "json", "b", "ba", "bas", "base", "d", "di", "dif", "diff", "h", "ha", "has",
+    "hash",
+];
 
 #[derive(Clone, Copy, Debug)]
 enum Scene {
     Redraw,
     Scroll,
     Typing,
+    PaletteSearch,
 }
 
 pub fn start(workspace: Entity<FerKitWorkspace>, window: &Window, cx: &mut App) {
@@ -70,7 +75,8 @@ fn schedule(
             });
         }
         if frame == WARMUP + SAMPLES {
-            let input = workspace.read(cx).primary_input.read(cx);
+            let ws = workspace.read(cx);
+            let input = ws.primary_input.read(cx);
             match scene {
                 Scene::Scroll if input.visible_row_range().is_none_or(|rows| rows.start == 0) => {
                     invalid("editor did not scroll");
@@ -78,13 +84,17 @@ fn schedule(
                 Scene::Typing if input.text().len() != EMPTY_JSON.len() + frame => {
                     invalid("editor missed text input");
                 }
+                Scene::PaletteSearch if !ws.palette_open || ws.bench_palette_results_len() == 0 => {
+                    invalid("command palette did not filter tools");
+                }
                 _ => {}
             }
             report(baseline.expect("warmup finished"), window);
             let next = match scene {
                 Scene::Redraw => Scene::Scroll,
                 Scene::Scroll => Scene::Typing,
-                Scene::Typing => {
+                Scene::Typing => Scene::PaletteSearch,
+                Scene::PaletteSearch => {
                     cx.quit();
                     return;
                 }
@@ -122,6 +132,13 @@ fn schedule(
                 ws.primary_input.update(cx, |editor, cx| {
                     editor.replace_text_in_range(None, "x", window, cx);
                 });
+            }
+            Scene::PaletteSearch => {
+                if frame == 0 {
+                    ws.open_command_palette(window, cx);
+                }
+                let query = PALETTE_QUERIES[frame % PALETTE_QUERIES.len()];
+                ws.bench_set_palette_query(query, window, cx);
             }
         });
         schedule(workspace, window, scene, frame + 1, baseline);

@@ -32,37 +32,69 @@ pub struct PaneMetrics {
     pub bytes: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct EditorAreaProps<'a> {
+    pub layout: ToolViewLayout,
+    pub active_tool_id: &'static str,
+    pub two_pane_default_labels: (&'static str, &'static str, &'static str),
+    pub locale: Locale,
+    pub soft_wrap: bool,
+    pub editor_font_size: u16,
+    pub split_ratio: f32,
+    pub available_width: f32,
+    pub visual_preview: Option<&'a VisualPreview>,
+    pub preview_mode_visual: bool,
+    pub primary_input: &'a Entity<EditorState>,
+    pub secondary_input: &'a Entity<EditorState>,
+    pub output_editor: &'a Entity<EditorState>,
+    pub diff_state: &'a Entity<DiffState>,
+    pub diff_mode: DiffMode,
+    pub primary_metrics: PaneMetrics,
+    pub secondary_metrics: PaneMetrics,
+    pub output_metrics: PaneMetrics,
+    pub diff_stats: Option<DiffStats>,
+    pub is_running: bool,
+    pub last_error: Option<&'a str>,
+    pub regex_match_count: Option<usize>,
+    pub change_count: usize,
+    pub tree: Option<AnyElement>,
+    pub grid: Option<AnyElement>,
+    pub apply_edit: bool,
+    pub attached_binary: Option<&'a AttachedBinaryFile>,
+}
+
 pub fn render_editor_area(
-    layout: ToolViewLayout,
-    active_tool_id: &'static str,
-    two_pane_default_labels: (&'static str, &'static str, &'static str),
-    locale: Locale,
-    soft_wrap: bool,
-    editor_font_size: u16,
-    split_ratio: f32,
-    available_width: f32,
-    visual_preview: Option<&VisualPreview>,
-    preview_mode_visual: bool,
-    primary_input: &Entity<EditorState>,
-    secondary_input: &Entity<EditorState>,
-    output_editor: &Entity<EditorState>,
-    diff_state: &Entity<DiffState>,
-    diff_mode: DiffMode,
-    primary_metrics: PaneMetrics,
-    secondary_metrics: PaneMetrics,
-    output_metrics: PaneMetrics,
-    diff_stats: Option<DiffStats>,
-    is_running: bool,
-    last_error: Option<&str>,
-    regex_match_count: Option<usize>,
-    change_count: usize,
-    tree: Option<AnyElement>,
-    grid: Option<AnyElement>,
-    apply_edit: bool,
-    attached_binary: Option<&AttachedBinaryFile>,
+    props: EditorAreaProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let EditorAreaProps {
+        layout,
+        active_tool_id,
+        two_pane_default_labels,
+        locale,
+        soft_wrap,
+        editor_font_size,
+        split_ratio,
+        available_width,
+        visual_preview,
+        preview_mode_visual,
+        primary_input,
+        secondary_input,
+        output_editor,
+        diff_state,
+        diff_mode,
+        primary_metrics,
+        secondary_metrics,
+        output_metrics,
+        diff_stats,
+        is_running,
+        last_error,
+        regex_match_count,
+        change_count,
+        tree,
+        grid,
+        apply_edit,
+        attached_binary,
+    } = props;
     let grid_toggle = (grid.is_some() || visual_preview.is_some())
         .then(|| render_preview_mode_toggle(preview_mode_visual, locale, cx));
     let grid = grid.filter(|_| preview_mode_visual);
@@ -80,49 +112,55 @@ pub fn render_editor_area(
                             h_resizable("ferkit-diff-inputs-split")
                                 .child(
                                     resizable_panel().child(render_pane_card(
-                                        locale.original_left(),
-                                        locale,
-                                        primary_metrics,
-                                        None,
-                                        None,
-                                        Some(wrap_controls),
-                                        Editor::new(primary_input)
-                                            .h(relative(1.0))
-                                            .w_full()
-                                            .text_size(font_px)
-                                            .bordered(false)
-                                            .into_any_element(),
+                                        PaneCardProps {
+                                            title: locale.original_left(),
+                                            locale,
+                                            metrics: primary_metrics,
+                                            regex_matches: None,
+                                            attached_binary: None,
+                                            header_extra: Some(wrap_controls),
+                                            content: Editor::new(primary_input)
+                                                .h(relative(1.0))
+                                                .w_full()
+                                                .text_size(font_px)
+                                                .bordered(false)
+                                                .into_any_element(),
+                                        },
                                         cx,
                                     )),
                                 )
                                 .child(
                                     resizable_panel().child(render_pane_card(
-                                        locale.modified_right(),
-                                        locale,
-                                        secondary_metrics,
-                                        None,
-                                        None,
-                                        None,
-                                        Editor::new(secondary_input)
-                                            .h(relative(1.0))
-                                            .w_full()
-                                            .text_size(font_px)
-                                            .bordered(false)
-                                            .into_any_element(),
+                                        PaneCardProps {
+                                            title: locale.modified_right(),
+                                            locale,
+                                            metrics: secondary_metrics,
+                                            regex_matches: None,
+                                            attached_binary: None,
+                                            header_extra: None,
+                                            content: Editor::new(secondary_input)
+                                                .h(relative(1.0))
+                                                .w_full()
+                                                .text_size(font_px)
+                                                .bordered(false)
+                                                .into_any_element(),
+                                        },
                                         cx,
                                     )),
                                 ),
                         ),
                     )
                     .child(resizable_panel().child(render_native_diff_card(
-                        diff_state,
-                        diff_mode,
-                        soft_wrap,
-                        locale,
-                        output_metrics,
-                        diff_stats,
-                        is_running,
-                        last_error,
+                        NativeDiffCardProps {
+                            diff_state,
+                            diff_mode,
+                            soft_wrap,
+                            locale,
+                            metrics: output_metrics,
+                            diff_stats,
+                            is_running,
+                            last_error,
+                        },
                         cx,
                     ))),
             )
@@ -140,35 +178,39 @@ pub fn render_editor_area(
                                 h_resizable("ferkit-compare-inputs-split")
                                     .child(
                                         resizable_panel().child(render_pane_card(
-                                            left_title,
-                                            locale,
-                                            primary_metrics,
-                                            None,
-                                            None,
-                                            Some(wrap_controls),
-                                            Editor::new(primary_input)
-                                                .h(relative(1.0))
-                                                .w_full()
-                                                .text_size(font_px)
-                                                .bordered(false)
-                                                .into_any_element(),
+                                            PaneCardProps {
+                                                title: left_title,
+                                                locale,
+                                                metrics: primary_metrics,
+                                                regex_matches: None,
+                                                attached_binary: None,
+                                                header_extra: Some(wrap_controls),
+                                                content: Editor::new(primary_input)
+                                                    .h(relative(1.0))
+                                                    .w_full()
+                                                    .text_size(font_px)
+                                                    .bordered(false)
+                                                    .into_any_element(),
+                                            },
                                             cx,
                                         )),
                                     )
                                     .child(
                                         resizable_panel().child(render_pane_card(
-                                            right_title,
-                                            locale,
-                                            secondary_metrics,
-                                            None,
-                                            None,
-                                            None,
-                                            Editor::new(secondary_input)
-                                                .h(relative(1.0))
-                                                .w_full()
-                                                .text_size(font_px)
-                                                .bordered(false)
-                                                .into_any_element(),
+                                            PaneCardProps {
+                                                title: right_title,
+                                                locale,
+                                                metrics: secondary_metrics,
+                                                regex_matches: None,
+                                                attached_binary: None,
+                                                header_extra: None,
+                                                content: Editor::new(secondary_input)
+                                                    .h(relative(1.0))
+                                                    .w_full()
+                                                    .text_size(font_px)
+                                                    .bordered(false)
+                                                    .into_any_element(),
+                                            },
                                             cx,
                                         )),
                                     ),
@@ -176,26 +218,29 @@ pub fn render_editor_area(
                         )
                         .child(
                             resizable_panel().child(render_pane_card(
-                                out_title,
-                                locale,
-                                output_metrics,
-                                (change_count > 0).then_some(change_count),
-                                None,
-                                grid_toggle,
-                                grid.or_else(|| {
-                                    visual_preview
-                                        .filter(|_| preview_mode_visual)
-                                        .map(|prev| render_visual_preview(prev, locale, cx))
-                                })
-                                .unwrap_or_else(|| {
-                                    Editor::new(output_editor)
-                                        .h(relative(1.0))
-                                        .w_full()
-                                        .text_size(font_px)
-                                        .readonly(true)
-                                        .bordered(false)
-                                        .into_any_element()
-                                }),
+                                PaneCardProps {
+                                    title: out_title,
+                                    locale,
+                                    metrics: output_metrics,
+                                    regex_matches: (change_count > 0).then_some(change_count),
+                                    attached_binary: None,
+                                    header_extra: grid_toggle,
+                                    content: grid
+                                        .or_else(|| {
+                                            visual_preview
+                                                .filter(|_| preview_mode_visual)
+                                                .map(|prev| render_visual_preview(prev, locale, cx))
+                                        })
+                                        .unwrap_or_else(|| {
+                                            Editor::new(output_editor)
+                                                .h(relative(1.0))
+                                                .w_full()
+                                                .text_size(font_px)
+                                                .readonly(true)
+                                                .bordered(false)
+                                                .into_any_element()
+                                        }),
+                                },
                                 cx,
                             )),
                         ),
@@ -251,29 +296,33 @@ pub fn render_editor_area(
                             resizable_panel()
                                 .size(px(initial_left_px))
                                 .child(render_pane_card(
-                                    locale.input_label(),
-                                    locale,
-                                    primary_metrics,
-                                    regex_match_count,
-                                    attached_binary,
-                                    Some(wrap_controls),
-                                    Editor::new(primary_input)
-                                        .h(relative(1.0))
-                                        .w_full()
-                                        .text_size(font_px)
-                                        .bordered(false)
-                                        .into_any_element(),
+                                    PaneCardProps {
+                                        title: locale.input_label(),
+                                        locale,
+                                        metrics: primary_metrics,
+                                        regex_matches: regex_match_count,
+                                        attached_binary,
+                                        header_extra: Some(wrap_controls),
+                                        content: Editor::new(primary_input)
+                                            .h(relative(1.0))
+                                            .w_full()
+                                            .text_size(font_px)
+                                            .bordered(false)
+                                            .into_any_element(),
+                                    },
                                     cx,
                                 )),
                         )
                         .child(resizable_panel().child(render_pane_card(
-                            locale.output_label(),
-                            locale,
-                            output_metrics,
-                            None,
-                            None,
-                            preview_toggle,
-                            output_body,
+                            PaneCardProps {
+                                title: locale.output_label(),
+                                locale,
+                                metrics: output_metrics,
+                                regex_matches: None,
+                                attached_binary: None,
+                                header_extra: preview_toggle,
+                                content: output_body,
+                            },
                             cx,
                         ))),
                 )
@@ -398,17 +447,29 @@ fn render_preview_mode_toggle(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_pane_card(
+struct PaneCardProps<'a> {
     title: &'static str,
     locale: Locale,
     metrics: PaneMetrics,
     regex_matches: Option<usize>,
-    attached_binary: Option<&AttachedBinaryFile>,
+    attached_binary: Option<&'a AttachedBinaryFile>,
     header_extra: Option<AnyElement>,
     content: AnyElement,
+}
+
+fn render_pane_card(
+    props: PaneCardProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let PaneCardProps {
+        title,
+        locale,
+        metrics,
+        regex_matches,
+        attached_binary,
+        header_extra,
+        content,
+    } = props;
     let theme = cx.theme().clone();
     let binary_badge = attached_binary.map(|bin| {
         let name = bin
@@ -534,18 +595,31 @@ fn render_pane_card(
         )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_native_diff_card(
-    diff_state: &Entity<DiffState>,
+struct NativeDiffCardProps<'a> {
+    diff_state: &'a Entity<DiffState>,
     diff_mode: DiffMode,
     soft_wrap: bool,
     locale: Locale,
     metrics: PaneMetrics,
     diff_stats: Option<DiffStats>,
     is_running: bool,
-    last_error: Option<&str>,
+    last_error: Option<&'a str>,
+}
+
+fn render_native_diff_card(
+    props: NativeDiffCardProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let NativeDiffCardProps {
+        diff_state,
+        diff_mode,
+        soft_wrap,
+        locale,
+        metrics,
+        diff_stats,
+        is_running,
+        last_error,
+    } = props;
     let theme = cx.theme().clone();
     let is_split = matches!(diff_mode, DiffMode::Split);
 
