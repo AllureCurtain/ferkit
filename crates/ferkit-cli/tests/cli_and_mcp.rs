@@ -1023,3 +1023,177 @@ fn mcp_router_mode_and_profile_isolation_work_end_to_end() {
     // Run disallowed tool fails with -32602
     assert_eq!(lines[7]["error"]["code"], -32602);
 }
+
+#[test]
+fn mcp_router_directory_tools_describe_and_run_end_to_end() {
+    let dup_manifest = json!({
+        "entries": [
+            {
+                "path": "a.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,SGVsbG8gRmVyS2l0"
+            },
+            {
+                "path": "sub/b.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,SGVsbG8gRmVyS2l0"
+            },
+            {
+                "path": "other.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,ZGlmZmVyZW50"
+            }
+        ]
+    })
+    .to_string();
+
+    let left_manifest = json!({
+        "entries": [
+            {
+                "path": "a.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,SGVsbG8="
+            },
+            {
+                "path": "removed.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,Qnll"
+            }
+        ]
+    })
+    .to_string();
+
+    let right_manifest = json!({
+        "entries": [
+            {
+                "path": "a.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,SGVsbG8h"
+            },
+            {
+                "path": "added.txt",
+                "kind": "file",
+                "data": "data:text/plain;base64,TmV3"
+            }
+        ]
+    })
+    .to_string();
+
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_describe_tool",
+                "arguments": { "tool": "duplicate-files" }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_describe_tool",
+                "arguments": { "tool": "directory-diff" }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_run",
+                "arguments": {
+                    "tool": "duplicate-files",
+                    "input": dup_manifest
+                }
+            }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_run",
+                "arguments": {
+                    "tool": "directory-diff",
+                    "left": left_manifest,
+                    "right": right_manifest
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let out = run_with_stdin(
+        &["mcp", "--mode", "router"],
+        &format!("{}\n", requests.join("\n")),
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 5);
+
+    // 2. duplicate-files schema check
+    assert_eq!(lines[1]["result"]["isError"], false);
+    let dup_input_desc = lines[1]["result"]["structuredContent"]["result"]["inputSchema"]
+        ["properties"]["input"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(dup_input_desc.contains("entries"));
+    assert!(dup_input_desc.contains("data"));
+    assert!(!dup_input_desc.contains("content"));
+    assert!(!dup_input_desc.contains("directory path"));
+
+    // 3. directory-diff schema check
+    assert_eq!(lines[2]["result"]["isError"], false);
+    let diff_props =
+        &lines[2]["result"]["structuredContent"]["result"]["inputSchema"]["properties"];
+    for side in ["left", "right"] {
+        let desc = diff_props[side]["description"].as_str().unwrap();
+        assert!(desc.contains("entries"));
+        assert!(desc.contains("data"));
+        assert!(!desc.contains("content"));
+        assert!(!desc.contains("directory path"));
+    }
+
+    // 4. duplicate-files router execution
+    assert_eq!(lines[3]["result"]["isError"], false);
+    let dup_res = &lines[3]["result"]["structuredContent"]["result"];
+    assert_eq!(dup_res["group_count"], 1);
+    assert_eq!(dup_res["reclaimable_bytes"], 12);
+    assert_eq!(dup_res["groups"][0]["files"], json!(["a.txt", "sub/b.txt"]));
+
+    // 5. directory-diff router execution
+    assert_eq!(lines[4]["result"]["isError"], false);
+    let diff_res = &lines[4]["result"]["structuredContent"]["result"];
+    assert_eq!(diff_res["change_count"], 3);
+    assert_eq!(
+        diff_res["changes"],
+        json!([
+            { "path": "a.txt", "change": "modified" },
+            { "path": "added.txt", "change": "added" },
+            { "path": "removed.txt", "change": "removed" }
+        ])
+    );
+}

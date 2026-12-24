@@ -651,7 +651,12 @@ fn build_tool_annotations(idempotent: bool) -> Value {
 fn build_tool_input_schema(tool: &dyn Tool) -> Value {
     let mut props = Map::new();
     if tool.is_two_pane() {
-        let (left_desc, right_desc) = if tool.accepts_binary_pair() {
+        let (left_desc, right_desc) = if tool.accepts_directory() {
+            (
+                "Left / primary JSON directory manifest (`{\"entries\":[{\"path\":\"...\",\"kind\":\"file\",\"data\":\"data:...;base64,...\"}]}`)",
+                "Right / secondary JSON directory manifest (`{\"entries\":[{\"path\":\"...\",\"kind\":\"file\",\"data\":\"data:...;base64,...\"}]}`)",
+            )
+        } else if tool.accepts_binary_pair() {
             (
                 "Left / primary binary payload (Base64 Data URI such as `data:<mime>;base64,...` or text)",
                 "Right / secondary binary payload (Base64 Data URI such as `data:<mime>;base64,...` or text)",
@@ -672,9 +677,9 @@ fn build_tool_input_schema(tool: &dyn Tool) -> Value {
         );
     } else {
         let input_desc = if tool.accepts_multi_file_manifest() {
-            "JSON multi-file manifest (`{\"files\":[{\"name\":\"...\",\"data\":\"data:...;base64,...\"}]}`) or primary input payload"
+            "JSON multi-file manifest (`{\"files\":[{\"data\":\"data:application/pdf;base64,...\"}]}`)"
         } else if tool.accepts_directory() {
-            "JSON directory manifest (`{\"entries\":[{\"path\":\"...\",\"content\":\"...\"}]}`) or directory path"
+            "JSON directory manifest (`{\"entries\":[{\"path\":\"...\",\"kind\":\"file\",\"data\":\"data:...;base64,...\"}]}`)"
         } else {
             "Primary UTF-8 input payload (or Base64 Data URI `data:<mime>;base64,...` for binary tools)"
         };
@@ -1875,5 +1880,171 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("data:application/octet-stream;base64,"));
+    }
+
+    #[test]
+    fn mcp_directory_tools_schema_and_router_execution() {
+        let reg = ToolRegistry::with_builtin_tools();
+        let mut session = McpSession::with_config(None, McpMode::Router);
+        init_session(&mut session, &reg, "2025-06-18");
+
+        // 1. Verify `duplicate-files` inputSchema description
+        let dup_desc = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_describe_tool",
+                        "arguments": { "tool": "duplicate-files" }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(dup_desc["result"]["isError"], false);
+        let dup_input_desc = dup_desc["result"]["structuredContent"]["result"]["inputSchema"]
+            ["properties"]["input"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(dup_input_desc.contains("entries"));
+        assert!(dup_input_desc.contains("data"));
+        assert!(!dup_input_desc.contains("content"));
+        assert!(!dup_input_desc.contains("directory path"));
+
+        // 2. Verify `directory-diff` left/right inputSchema descriptions
+        let diff_desc = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_describe_tool",
+                        "arguments": { "tool": "directory-diff" }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(diff_desc["result"]["isError"], false);
+        let diff_props =
+            &diff_desc["result"]["structuredContent"]["result"]["inputSchema"]["properties"];
+        for side in ["left", "right"] {
+            let desc = diff_props[side]["description"].as_str().unwrap();
+            assert!(desc.contains("entries"));
+            assert!(desc.contains("data"));
+            assert!(!desc.contains("content"));
+            assert!(!desc.contains("directory path"));
+        }
+
+        // 3. Execute `duplicate-files` via `ferkit_run` using the documented JSON manifest
+        let dup_manifest = json!({
+            "entries": [
+                {
+                    "path": "a.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,SGVsbG8gRmVyS2l0"
+                },
+                {
+                    "path": "copy/b.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,SGVsbG8gRmVyS2l0"
+                },
+                {
+                    "path": "unique.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,ZGlmZmVyZW50"
+                }
+            ]
+        })
+        .to_string();
+        let dup_run = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_run",
+                        "arguments": {
+                            "tool": "duplicate-files",
+                            "input": dup_manifest
+                        }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(dup_run["result"]["isError"], false);
+        let dup_res = &dup_run["result"]["structuredContent"]["result"];
+        assert_eq!(dup_res["group_count"], 1);
+        assert_eq!(dup_res["reclaimable_bytes"], 12);
+        assert_eq!(
+            dup_res["groups"][0]["files"],
+            json!(["a.txt", "copy/b.txt"])
+        );
+
+        // 4. Execute `directory-diff` via `ferkit_run` using left/right JSON manifests
+        let left_manifest = json!({
+            "entries": [
+                {
+                    "path": "a.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,SGVsbG8="
+                },
+                {
+                    "path": "removed.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,Qnll"
+                }
+            ]
+        })
+        .to_string();
+        let right_manifest = json!({
+            "entries": [
+                {
+                    "path": "a.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,SGVsbG8h"
+                },
+                {
+                    "path": "added.txt",
+                    "kind": "file",
+                    "data": "data:text/plain;base64,TmV3"
+                }
+            ]
+        })
+        .to_string();
+        let diff_run = session
+            .handle_message(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "ferkit_run",
+                        "arguments": {
+                            "tool": "directory-diff",
+                            "left": left_manifest,
+                            "right": right_manifest
+                        }
+                    }
+                }),
+                &reg,
+            )
+            .unwrap();
+        assert_eq!(diff_run["result"]["isError"], false);
+        let diff_res = &diff_run["result"]["structuredContent"]["result"];
+        assert_eq!(diff_res["change_count"], 3);
+        assert_eq!(
+            diff_res["changes"],
+            json!([
+                { "path": "a.txt", "change": "modified" },
+                { "path": "added.txt", "change": "added" },
+                { "path": "removed.txt", "change": "removed" }
+            ])
+        );
     }
 }
