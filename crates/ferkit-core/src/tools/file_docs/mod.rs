@@ -248,15 +248,15 @@ impl Tool for Files {
     ) -> ToolResult<ToolOutput> {
         c.check()?;
         let result = match self {
-            Self::Merge => pdf::merge(&input.try_borrow_text()?, o, c),
-            Self::Split => pdf::split(&bytes(input, c)?, o, c),
-            Self::Inspect => pdf::inspect(&bytes(input, c)?, c),
-            Self::Render => pdf::render(bytes(input, c)?, o, c),
-            Self::Docx if to_word(o) => document::to_docx(&input.try_borrow_text()?, c),
-            Self::Docx => document::from_docx(bytes(input, c)?),
-            Self::Preview => document::preview(&input.try_borrow_text()?, o, c),
-            Self::Archive => archive::inspect(&bytes(input, c)?, o, c),
-            Self::Type => archive::identify(&bytes(input, c)?, input, o),
+            Self::Merge => pdf::merge(&bounded_text(input, c)?, o, c),
+            Self::Split => pdf::split(&bytes(input, o, c)?, o, c),
+            Self::Inspect => pdf::inspect(&bytes(input, o, c)?, c),
+            Self::Render => pdf::render(bytes(input, o, c)?, o, c),
+            Self::Docx if to_word(o) => document::to_docx(&bounded_text(input, c)?, c),
+            Self::Docx => document::from_docx(bytes(input, o, c)?, c),
+            Self::Preview => document::preview(&bounded_text(input, c)?, o, c),
+            Self::Archive => archive::inspect(&bytes(input, o, c)?, o, c),
+            Self::Type => archive::identify(&bytes(input, o, c)?, input, o),
             Self::Diff => directory::diff(input, c),
             Self::Duplicates => directory::duplicates(input, c),
         }?;
@@ -282,24 +282,54 @@ fn inline(s: &str) -> ToolResult<Vec<u8>> {
     if payload.len() > LIMIT * 2 {
         return Err(invalid("Input exceeds size limit"));
     }
-    super::util::decode_base64_auto(payload).map_err(invalid)
+    let decoded = super::util::decode_base64_auto(payload).map_err(invalid)?;
+    if decoded.len() > LIMIT {
+        return Err(invalid("Input exceeds 128 MiB"));
+    }
+    Ok(decoded)
 }
-fn bytes(input: &ToolInput, c: &CancellationToken) -> ToolResult<Vec<u8>> {
+fn read_bounded(input: &ToolInput, max_bytes: usize, c: &CancellationToken) -> ToolResult<Vec<u8>> {
     let mut data = Vec::new();
     input.for_each_chunk(|chunk| {
         c.check()?;
-        if data.len() + chunk.len() > LIMIT {
+        if data.len().saturating_add(chunk.len()) > max_bytes {
             return Err(invalid("Input exceeds 128 MiB"));
         }
         data.extend_from_slice(chunk);
         Ok(())
     })?;
-    if matches!(input, ToolInput::Text(_) | ToolInput::Rope(_))
-        && data.trim_ascii_start().starts_with(b"data:")
-    {
-        return inline(std::str::from_utf8(&data).map_err(invalid)?);
-    }
     Ok(data)
+}
+fn bounded_text(input: &ToolInput, c: &CancellationToken) -> ToolResult<String> {
+    let data = read_bounded(input, LIMIT, c)?;
+    String::from_utf8(data).map_err(|e| invalid(format!("input bytes are not valid UTF-8: {e}")))
+}
+fn bytes(input: &ToolInput, o: &ToolOptions, c: &CancellationToken) -> ToolResult<Vec<u8>> {
+    match o.get_str("input_encoding", "auto") {
+        "previous-binary" => {
+            if !matches!(input, ToolInput::Bytes(_) | ToolInput::File(_)) {
+                return Err(invalid(
+                    "Expected binary input when input_encoding is `previous-binary`",
+                ));
+            }
+            read_bounded(input, LIMIT, c)
+        }
+        "data-uri" => {
+            let data = read_bounded(input, LIMIT * 2, c)?;
+            let text = std::str::from_utf8(&data)
+                .map_err(|_| invalid("Expected a UTF-8 base64 data URI"))?;
+            inline(text)
+        }
+        _ => {
+            let data = read_bounded(input, LIMIT, c)?;
+            if matches!(input, ToolInput::Text(_) | ToolInput::Rope(_))
+                && data.trim_ascii_start().starts_with(b"data:")
+            {
+                return inline(std::str::from_utf8(&data).map_err(invalid)?);
+            }
+            Ok(data)
+        }
+    }
 }
 struct Bundle {
     zip: zip::ZipWriter<Cursor<Vec<u8>>>,

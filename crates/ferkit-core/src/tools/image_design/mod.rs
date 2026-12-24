@@ -404,12 +404,17 @@ impl Tool for Design {
             Self::Watermark => edit::watermark(image, &right, opts, cancel),
             Self::Favicon => icons::generate(image, opts, cancel),
             Self::Vision => colors::simulate(image, opts, cancel),
-            _ => unreachable!(),
+            _ => Err(ToolError::Execution(format!(
+                "unhandled image design tool `{}`",
+                self.id()
+            ))),
         }?;
         cancel.check()?;
         Ok(result)
     }
 }
+
+const MAX_IMAGE_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 fn integer(
     key: &'static str,
@@ -424,15 +429,53 @@ fn integer(
 fn invalid(err: impl std::fmt::Display) -> ToolError {
     ToolError::InvalidInput(err.to_string())
 }
+fn read_file_bounded(path: &std::path::Path) -> ToolResult<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(invalid)?;
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
+    let mut data = Vec::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf).map_err(invalid)?;
+        if n == 0 {
+            break;
+        }
+        if data.len().saturating_add(n) > MAX_IMAGE_FILE_BYTES {
+            return Err(invalid("Image input exceeds 64 MiB limit"));
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+    Ok(data)
+}
+fn read_input_bounded(input: &ToolInput) -> ToolResult<Vec<u8>> {
+    let mut data = Vec::new();
+    input.for_each_chunk(|chunk| {
+        if data.len().saturating_add(chunk.len()) > MAX_IMAGE_FILE_BYTES {
+            return Err(invalid("Image input exceeds 64 MiB limit"));
+        }
+        data.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    Ok(data)
+}
 fn source_bytes(source: &BinarySource) -> ToolResult<Cow<'_, [u8]>> {
     match source {
-        BinarySource::Bytes(bytes) => Ok(Cow::Borrowed(bytes)),
-        BinarySource::File(path) => std::fs::read(path).map(Cow::Owned).map_err(invalid),
+        BinarySource::Bytes(bytes) => {
+            if bytes.len() > MAX_IMAGE_FILE_BYTES {
+                return Err(invalid("Image input exceeds 64 MiB limit"));
+            }
+            Ok(Cow::Borrowed(bytes))
+        }
+        BinarySource::File(path) => read_file_bounded(path).map(Cow::Owned),
     }
 }
 fn inline(raw: &str) -> ToolResult<Vec<u8>> {
     let payload = super::util::strip_data_uri(raw.trim()).map_or(raw.trim(), |(_, p)| p);
-    super::util::decode_base64_auto(payload).map_err(invalid)
+    let bytes = super::util::decode_base64_auto(payload).map_err(invalid)?;
+    if bytes.len() > MAX_IMAGE_FILE_BYTES {
+        return Err(invalid("Image input exceeds 64 MiB limit"));
+    }
+    Ok(bytes)
 }
 fn mark_bytes(raw: &str) -> ToolResult<Vec<u8>> {
     if raw.trim().starts_with("data:") {
@@ -456,8 +499,13 @@ fn sources<'a>(
         }
     }
     let left = match input {
-        ToolInput::Bytes(bytes) => Cow::Borrowed(bytes.as_slice()),
-        ToolInput::File(_) | ToolInput::Stdin => Cow::Owned(input.try_to_bytes()?),
+        ToolInput::Bytes(bytes) => {
+            if bytes.len() > MAX_IMAGE_FILE_BYTES {
+                return Err(invalid("Image input exceeds 64 MiB limit"));
+            }
+            Cow::Borrowed(bytes.as_slice())
+        }
+        ToolInput::File(_) | ToolInput::Stdin => Cow::Owned(read_input_bounded(input)?),
         _ => Cow::Owned(inline(&input.try_borrow_text()?)?),
     };
     let right = mark_bytes(opts.get_str("mark", ""))?;

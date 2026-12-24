@@ -112,14 +112,38 @@ pub(super) fn to_docx(raw: &str, c: &CancellationToken) -> ToolResult<ToolOutput
     )
 }
 
-pub(super) fn from_docx(data: Vec<u8>) -> ToolResult<ToolOutput> {
+fn validate_docx_zip(data: &[u8], c: &CancellationToken) -> ToolResult<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(invalid)?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(invalid("DOCX archive exceeds 10000 entries"));
+    }
+    let mut total: u64 = 0;
+    for i in 0..archive.len() {
+        c.check()?;
+        let entry = archive.by_index_raw(i).map_err(invalid)?;
+        total = total
+            .checked_add(entry.size())
+            .ok_or_else(|| invalid("DOCX uncompressed size overflow"))?;
+        if total > LIMIT as u64 {
+            return Err(invalid("DOCX uncompressed content exceeds 128 MiB"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn from_docx(data: Vec<u8>, c: &CancellationToken) -> ToolResult<ToolOutput> {
+    c.check()?;
+    validate_docx_zip(&data, c)?;
+    c.check()?;
     let doc = Document::from_reader(Cursor::new(data), DocumentFormat::Docx).map_err(invalid)?;
+    c.check()?;
     let text = doc.to_markdown_with(MarkdownOptions {
         image_embed: ImageEmbed::Base64,
     });
     let mut out = String::new();
     let mut rest = text.as_str();
     while let Some((before, after)) = rest.split_once("[image-base64:") {
+        c.check()?;
         out.push_str(before);
         let Some((encoded, tail)) = after.split_once(']') else {
             out.push_str("[image-base64:");

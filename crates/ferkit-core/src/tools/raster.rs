@@ -41,12 +41,36 @@ pub(crate) fn decode_image_bounded(
 }
 
 #[cfg(feature = "generate-media")]
-/// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, an image Data URI, Base64 text, or a file path string.
+const MAX_IMAGE_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+#[cfg(feature = "generate-media")]
+/// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, an image Data URI, or Base64 text.
 pub(crate) fn load_image_input_bytes(input: &ToolInput) -> ToolResult<Vec<u8>> {
     if matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
-        return input.try_to_bytes();
+        let mut data = Vec::new();
+        input.for_each_chunk(|chunk| {
+            if data.len().saturating_add(chunk.len()) > MAX_IMAGE_INPUT_BYTES {
+                return Err(ToolError::InvalidInput(
+                    "image input exceeds 64 MiB limit".to_owned(),
+                ));
+            }
+            data.extend_from_slice(chunk);
+            Ok(())
+        })?;
+        return Ok(data);
     }
-    let text = input.try_to_text()?;
+    let mut raw = Vec::new();
+    input.for_each_chunk(|chunk| {
+        if raw.len().saturating_add(chunk.len()) > MAX_IMAGE_INPUT_BYTES * 2 {
+            return Err(ToolError::InvalidInput(
+                "image input exceeds 64 MiB limit".to_owned(),
+            ));
+        }
+        raw.extend_from_slice(chunk);
+        Ok(())
+    })?;
+    let text = std::str::from_utf8(&raw)
+        .map_err(|e| ToolError::InvalidInput(format!("input bytes are not valid UTF-8: {e}")))?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err(ToolError::InvalidInput(
@@ -55,24 +79,21 @@ pub(crate) fn load_image_input_bytes(input: &ToolInput) -> ToolResult<Vec<u8>> {
         ));
     }
 
-    // 1. Data URI or Base64 image payload
+    // Data URI or Base64 image payload (never resolve arbitrary text as local filesystem paths).
     let b64_payload = strip_data_uri(trimmed).map_or(trimmed, |(_, payload)| payload);
     if let Ok(bytes) = decode_base64_auto(b64_payload) {
+        if bytes.len() > MAX_IMAGE_INPUT_BYTES {
+            return Err(ToolError::InvalidInput(
+                "image input exceeds 64 MiB limit".to_owned(),
+            ));
+        }
         if image::guess_format(&bytes).is_ok() {
             return Ok(bytes);
         }
     }
 
-    // 2. Local file path pasted directly into input editor
-    let path = std::path::Path::new(trimmed);
-    if path.is_file() {
-        return std::fs::read(path).map_err(|e| {
-            ToolError::InvalidInput(format!("failed to read image file `{trimmed}`: {e}"))
-        });
-    }
-
     Err(ToolError::InvalidInput(
-        "input is neither a valid Base64/Data URI image nor an existing local image file path"
+        "input is not a valid Base64 or Data URI image payload (pass a local file via `--file` or binary input)"
             .to_owned(),
     ))
 }
