@@ -4,6 +4,7 @@
 //! JSON payloads, and `markdown-html` / `html-to-markdown` documents into native GPUI
 //! visual widgets (plus clean binary export bytes).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ferkit_core::PreviewKind;
@@ -13,6 +14,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::Locale;
+use crate::views::file_views::{
+    parse_file_doc_preview, render_file_doc_preview, FileDocPreview, FileDocViewProps,
+};
+use crate::views::image_views::{
+    parse_interactive_image_preview, render_interactive_image_preview, InteractiveImagePreview,
+    InteractiveImageProps,
+};
+use crate::workspace::FerKitWorkspace;
 
 /// Parsed visual preview artifact derived from a tool's output text.
 #[derive(Clone, Debug)]
@@ -32,6 +41,24 @@ pub enum VisualPreview {
     Markdown(SharedString),
     /// Rendered HTML document preview (e.g. `markdown-html` HTML mode).
     Html(SharedString),
+    /// Specialized interactive file/document preview (archive tree, directory diff, duplicate groups, PDF pages, chunked Markdown).
+    FileDoc(FileDocPreview),
+    /// Specialized interactive image preview (palette swatches, before/after compare, interactive crop).
+    InteractiveImage(InteractiveImagePreview),
+}
+
+/// Borrowed UI state threaded into interactive visual preview renderers.
+#[derive(Clone, Copy)]
+pub struct InteractivePreviewState<'a> {
+    pub collapsed_dirs: &'a HashSet<String>,
+    pub selected_extract_paths: &'a HashSet<String>,
+    pub active_pdf_page: usize,
+    pub active_md_chunk: usize,
+    pub image_compare_split: f32,
+    pub image_compare_side_by_side: bool,
+    pub image_preview_zoom: u16,
+    pub crop_rect: (i64, i64, i64, i64),
+    pub copied_swatch: Option<&'a str>,
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +126,26 @@ pub fn extract_exportable_binary(text: &str) -> Option<ExportableBinary> {
         bytes,
         extension: format.extension(),
     })
+}
+
+/// Builds a tool-aware [`VisualPreview`], trying specialized interactive image and file/doc
+/// previews before falling back to [`output_preview`].
+pub fn output_preview_for_tool(
+    tool_id: &str,
+    output: &mut ferkit_core::ToolOutput,
+    kind: PreviewKind,
+    source_image_bytes: Option<&[u8]>,
+    renderer: &SvgRenderer,
+) -> Option<VisualPreview> {
+    if let Some(interactive) =
+        parse_interactive_image_preview(tool_id, output, source_image_bytes, renderer)
+    {
+        return Some(VisualPreview::InteractiveImage(interactive));
+    }
+    if let Some(file_doc) = parse_file_doc_preview(tool_id, output, renderer) {
+        return Some(VisualPreview::FileDoc(file_doc));
+    }
+    output_preview(output, kind, renderer)
 }
 
 pub fn output_preview(
@@ -243,7 +290,7 @@ fn parse_color_preview(json_text: &str) -> Option<ColorPreviewData> {
     })
 }
 
-fn decode_base64_payload(input: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64_payload(input: &str) -> Option<Vec<u8>> {
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
     use base64::Engine as _;
 
@@ -278,8 +325,43 @@ fn wcag_grade(ratio: f64) -> &'static str {
     }
 }
 
-/// Renders the visual preview pane (image canvas or color swatch + WCAG cards).
-pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) -> AnyElement {
+/// Renders the visual preview pane (image canvas, color swatch + WCAG cards, or interactive file/image views).
+pub fn render_visual_preview(
+    preview: &VisualPreview,
+    state: InteractivePreviewState<'_>,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    match preview {
+        VisualPreview::FileDoc(doc) => {
+            return render_file_doc_preview(
+                FileDocViewProps {
+                    preview: doc,
+                    collapsed_dirs: state.collapsed_dirs,
+                    selected_extract_paths: state.selected_extract_paths,
+                    active_pdf_page: state.active_pdf_page,
+                    active_md_chunk: state.active_md_chunk,
+                    locale,
+                },
+                cx,
+            );
+        }
+        VisualPreview::InteractiveImage(img_preview) => {
+            return render_interactive_image_preview(
+                InteractiveImageProps {
+                    preview: img_preview,
+                    split_ratio: state.image_compare_split,
+                    side_by_side: state.image_compare_side_by_side,
+                    zoom_percent: state.image_preview_zoom,
+                    crop_rect: state.crop_rect,
+                    copied_swatch: state.copied_swatch,
+                    locale,
+                },
+                cx,
+            );
+        }
+        _ => {}
+    }
     let theme = cx.theme();
     match preview {
         VisualPreview::Image {
@@ -529,6 +611,7 @@ pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) 
                     .w_full(),
             )
             .into_any_element(),
+        VisualPreview::FileDoc(_) | VisualPreview::InteractiveImage(_) => unreachable!(),
     }
 }
 

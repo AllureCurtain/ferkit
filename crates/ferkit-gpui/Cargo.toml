@@ -40,6 +40,7 @@ sys-locale.workspace = true
 semver.workspace = true
 ureq.workspace = true
 rustls.workspace = true
+zip.workspace = true
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-{ target }{ archive-suffix }"

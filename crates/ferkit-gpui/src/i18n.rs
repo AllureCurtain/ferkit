@@ -1328,6 +1328,15 @@ mod tests {
                 "ui.replay_history_tip",
                 "ui.add_to_pipeline_tip",
                 "ui.project_recipes_label",
+                "ui.preview_prev_page",
+                "ui.preview_next_page",
+                "ui.preview_side_by_side",
+                "ui.preview_split_view",
+                "ui.preview_zoom_fit",
+                "ui.preview_reset_crop",
+                "ui.preview_crop_hint",
+                "ui.preview_toc",
+                "ui.preview_extract_selected",
             ] {
                 assert!(
                     backend.translate(code, key).is_some(),
