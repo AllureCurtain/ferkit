@@ -837,3 +837,189 @@ fn codex_config_and_concurrent_mcp_keep_request_ids() {
     }
     assert_eq!(ids.len(), 13);
 }
+
+#[test]
+fn mcp_router_mode_and_profile_isolation_work_end_to_end() {
+    // Conflicting --profile and --categories must be rejected
+    let conflict = ferkit_bin()
+        .args(["mcp", "--profile", "minimal", "--categories", "json-data"])
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success());
+
+    // `print-config --client cursor --mode router --profile web` emits exact args
+    let cfg_cursor = ferkit_bin()
+        .args([
+            "mcp",
+            "print-config",
+            "--client",
+            "cursor",
+            "--mode",
+            "router",
+            "--profile",
+            "web",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cfg_cursor.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&cfg_cursor.stderr)
+    );
+    let cursor_json: Value = serde_json::from_slice(&cfg_cursor.stdout).unwrap();
+    assert_eq!(
+        cursor_json["mcpServers"]["ferkit"]["args"],
+        json!(["mcp", "--mode", "router", "--profile", "web"])
+    );
+
+    // Router mode with `--profile minimal` (json-data + codec only)
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })
+        .to_string(),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string(),
+        // Search for json tools within minimal profile
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_search_tools",
+                "arguments": { "query": "json", "limit": 10 }
+            }
+        })
+        .to_string(),
+        // Search for out-of-profile crypto tool (`hash`) must return no crypto-auth tools
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_search_tools",
+                "arguments": { "query": "hash", "category": "crypto-auth" }
+            }
+        })
+        .to_string(),
+        // Describe an allowed tool (`json-format`)
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_describe_tool",
+                "arguments": { "tool": "json-format" }
+            }
+        })
+        .to_string(),
+        // Describe a disallowed tool (`hash`, crypto-auth) -> -32602
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_describe_tool",
+                "arguments": { "tool": "hash" }
+            }
+        })
+        .to_string(),
+        // Execute an allowed tool via `ferkit_run`
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_run",
+                "arguments": {
+                    "tool": "json-format",
+                    "input": "{\"b\":1,\"a\":2}",
+                    "options": { "sort_keys": true, "indent": 2 }
+                }
+            }
+        })
+        .to_string(),
+        // Execute a disallowed tool via `ferkit_run` -> -32602
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_run",
+                "arguments": {
+                    "tool": "hash",
+                    "input": "blocked"
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let out = run_with_stdin(
+        &["mcp", "--mode", "router", "--profile", "minimal"],
+        &format!("{}\n", requests.join("\n")),
+    );
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 8);
+
+    // tools/list returns ONLY 5 compact meta-tools
+    let tools = lines[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 5);
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "ferkit_search_tools",
+            "ferkit_describe_tool",
+            "ferkit_run",
+            "ferkit_pipeline",
+            "ferkit_detect",
+        ]
+    );
+
+    // Search results only contain minimal profile categories (`json-data` or `codec`)
+    let search_hits = lines[2]["result"]["structuredContent"]["result"]
+        .as_array()
+        .unwrap();
+    assert!(!search_hits.is_empty());
+    assert!(search_hits.iter().any(|t| t["id"] == "json-format"));
+    assert!(search_hits
+        .iter()
+        .all(|t| matches!(t["category"].as_str(), Some("json-data" | "codec"))));
+
+    // Out-of-profile search returns empty
+    let empty_hits = lines[3]["result"]["structuredContent"]["result"]
+        .as_array()
+        .unwrap();
+    assert!(empty_hits.is_empty());
+
+    // Describe allowed tool returns full schema
+    let described = &lines[4]["result"]["structuredContent"]["result"];
+    assert_eq!(described["id"], "json-format");
+    assert_eq!(described["is_two_pane"], false);
+    assert_eq!(described["accepts_empty_input"], false);
+    assert!(described["inputSchema"]["properties"]["sort_keys"].is_object());
+
+    // Describe disallowed tool fails with -32602
+    assert_eq!(lines[5]["error"]["code"], -32602);
+
+    // Run allowed tool succeeds with sorted JSON
+    assert_eq!(lines[6]["result"]["isError"], false);
+    let fmt_text = lines[6]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(fmt_text.find("\"a\"").unwrap() < fmt_text.find("\"b\"").unwrap());
+
+    // Run disallowed tool fails with -32602
+    assert_eq!(lines[7]["error"]["code"], -32602);
+}
