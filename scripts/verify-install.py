@@ -15,7 +15,29 @@ except ModuleNotFoundError:  # Python 3.10 (e.g. ubuntu-22.04)
 
 
 def run(*args, payload=None):
-    return subprocess.run(args, input=payload, check=True, text=True, stdout=subprocess.PIPE, timeout=60).stdout
+    proc = subprocess.Popen(
+        args,
+        stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        stdout, stderr = proc.communicate(input=payload, timeout=60)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            stdout, stderr = "", "<timed out waiting for pipes after kill>"
+        raise RuntimeError(
+            f"Command timed out after 60s: {args}\nstdout: {stdout}\nstderr: {stderr}"
+        ) from None
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Command exited with {proc.returncode}: {args}\nstdout: {stdout}\nstderr: {stderr}"
+        )
+    return stdout
 
 
 def main():
@@ -50,13 +72,14 @@ def main():
         assert report["meta"]["detected_type"] == "json-format"
         times.append(report["meta"]["duration_ms"])
     median = statistics.median(times)
-    print(f"FerKit {version} · 64 KiB detection median {median:.3f} ms")
+    print(f"FerKit {version} · 64 KiB detection median {median:.3f} ms", flush=True)
     assert median < 5, "Smart Detection exceeded 5 ms"
     if not args.cli_only:
         gui = args.launcher or args.bin_dir / ("ferkit-gui" + suffix)
+        print(f"Launching GUI smoke test: {gui.resolve()}", flush=True)
         output = run(gui.resolve(), "--smoke-test")
         assert "FerKit GUI ready" in output, output
-        print(output.strip())
+        print(output.strip(), flush=True)
 
 
 if __name__ == "__main__":
