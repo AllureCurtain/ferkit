@@ -1072,6 +1072,27 @@ impl Locale {
         self.ui_fmt_count("saved_recipes_label", count)
     }
 
+    pub fn project_recipes_label(self, count: usize) -> String {
+        self.ui_fmt_count("project_recipes_label", count)
+    }
+
+    pub fn history_section(self) -> &'static str {
+        self.ui("history_section")
+    }
+
+    pub fn clear_history(self) -> &'static str {
+        self.ui("clear_history")
+    }
+
+    #[allow(dead_code)]
+    pub fn replay_history_tip(self) -> &'static str {
+        self.ui("replay_history_tip")
+    }
+
+    pub fn add_to_pipeline_tip(self) -> &'static str {
+        self.ui("add_to_pipeline_tip")
+    }
+
     pub fn recipe_name_placeholder(self) -> &'static str {
         self.ui("recipe_name_placeholder")
     }
@@ -1302,6 +1323,11 @@ mod tests {
                 "ui.pipeline_toolbar_hint",
                 "ui.pipeline_summary",
                 "ui.key_capture",
+                "ui.history_section",
+                "ui.clear_history",
+                "ui.replay_history_tip",
+                "ui.add_to_pipeline_tip",
+                "ui.project_recipes_label",
             ] {
                 assert!(
                     backend.translate(code, key).is_some(),
@@ -1378,6 +1404,7 @@ mod tests {
                 locale.binary_placeholder("a.png", "4 KB", "/tmp/a.png"),
                 locale.wrap_tip("Alt+Z"),
                 locale.font_zoom_inc_tip("Cmd++"),
+                locale.project_recipes_label(2),
             ] {
                 assert!(
                     !rendered.contains("%{"),

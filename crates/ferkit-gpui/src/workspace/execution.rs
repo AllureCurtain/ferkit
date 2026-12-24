@@ -1,14 +1,16 @@
 //! Background execution engine for atomic tools and multi-step recipe pipelines,
 //! with generation gating, debounce, cancellation, diff parsing, and regex match decorations.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ferkit_core::{CancellationToken, Pipeline, ToolInput};
+use ferkit_core::{CancellationToken, OptionValue, Pipeline, ToolInput, ToolOptions};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::*;
 
+use crate::config::{format_step_arg_pair, ExecutionHistoryEntry, MAX_EXECUTION_HISTORY};
 use crate::theme::{AUTO_RUN_DEBOUNCE_MS, PIPELINE_TARGET_ID};
 use crate::views::editor_pane::DiffStats;
 use crate::views::preview::output_preview;
@@ -173,11 +175,13 @@ impl FerKitWorkspace {
             return;
         };
 
+        let exec_tool_id = tool.id();
         let options = self
             .option_values
             .get(self.active_tool_id)
             .cloned()
             .unwrap_or_else(|| default_options_for_tool(tool.as_ref()));
+        let recorded_options = options.clone();
 
         let files = if self.active_layout().is_two_pane() {
             (self.pending_binary_file.clone(), self.right_file.clone())
@@ -342,6 +346,11 @@ impl FerKitWorkspace {
                             }
 
                             replace_editor_text(&workspace.output_editor, output.text, window, cx);
+                            workspace.record_execution_history(
+                                exec_tool_id,
+                                &recorded_options,
+                                elapsed_ms,
+                            );
                         }
                         Err(err) if err.is_cancelled() => {}
                         Err(err) => {
@@ -446,6 +455,135 @@ impl FerKitWorkspace {
         if self.regex_match_count.is_some() {
             self.regex_match_count = None;
             self.regex_decorations.clear(cx);
+        }
+    }
+
+    /// Records a sanitized single-tool execution into `execution_history` (secrets & defaults stripped).
+    pub(crate) fn record_execution_history(
+        &mut self,
+        tool_id: &str,
+        options: &ToolOptions,
+        elapsed_ms: f64,
+    ) {
+        let Some(tool) = self.registry.get(tool_id) else {
+            return;
+        };
+        let schema = tool.options_schema();
+        let safe = options.without_secrets(&schema);
+        let defaults = ToolOptions::from_defaults(&schema).without_secrets(&schema);
+        let mut compact = BTreeMap::new();
+        for (k, v) in safe.iter() {
+            if schema.iter().any(|s| s.key == k && !s.secret) && defaults.get(k) != Some(v) {
+                let json_val = match v {
+                    OptionValue::Bool(b) => serde_json::Value::Bool(*b),
+                    OptionValue::Int(i) => serde_json::Value::from(*i),
+                    OptionValue::Text(t) => serde_json::Value::String(t.clone()),
+                };
+                compact.insert((*k).to_owned(), json_val);
+            }
+        }
+        let duration_ms = if elapsed_ms.is_finite() && elapsed_ms >= 0.0 {
+            elapsed_ms.round() as u64
+        } else {
+            0
+        };
+        let timestamp_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Some(head) = self.execution_history.first_mut() {
+            if head.tool_id == tool.id() && head.options == compact {
+                head.duration_ms = duration_ms;
+                head.timestamp_secs = timestamp_secs;
+                self.persist_config();
+                return;
+            }
+        }
+        self.execution_history.insert(
+            0,
+            ExecutionHistoryEntry {
+                tool_id: tool.id().to_owned(),
+                options: compact,
+                duration_ms,
+                timestamp_secs,
+            },
+        );
+        self.execution_history.truncate(MAX_EXECUTION_HISTORY);
+        self.persist_config();
+    }
+
+    /// Switches to the recorded tool, restores its sanitized non-default options on top of defaults,
+    /// and executes immediately.
+    pub fn replay_history_entry(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.execution_history.get(index).cloned() else {
+            return;
+        };
+        let Some(tool) = self.registry.get(&entry.tool_id) else {
+            return;
+        };
+        let tool_id = tool.id();
+        let schema = tool.options_schema();
+        self.select_tool(tool_id, false, window, cx);
+        let mut restored = ToolOptions::from_defaults(&schema);
+        for (k, v) in &entry.options {
+            if let Some(spec) = schema.iter().find(|s| s.key == k && !s.secret) {
+                if let Ok(parsed) = spec.parse_json(v) {
+                    restored.insert(spec.key, parsed);
+                }
+            }
+        }
+        self.option_values.insert(tool_id, restored.clone());
+        self.record_saved_tool_options(tool_id, &restored);
+        self.rebuild_option_inputs(window, cx);
+        self.sync_editor_highlighters(cx);
+        self.persist_config();
+        self.trigger_execute_immediate(window, cx);
+    }
+
+    /// Appends a sanitized history entry as a new step in the Visual Pipeline Composer and switches to it.
+    pub fn add_history_entry_to_pipeline(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.execution_history.get(index).cloned() else {
+            return;
+        };
+        let Some(tool) = self.registry.get(&entry.tool_id) else {
+            return;
+        };
+        let tool_id = tool.id();
+        let schema = tool.options_schema();
+        let mut arg_pairs = Vec::new();
+        for (k, v) in &entry.options {
+            if let Some(spec) = schema.iter().find(|s| s.key == k && !s.secret) {
+                if let Ok(parsed) = spec.parse_json(v) {
+                    let text = match parsed {
+                        OptionValue::Bool(b) => b.to_string(),
+                        OptionValue::Int(i) => i.to_string(),
+                        OptionValue::Text(t) => t,
+                    };
+                    arg_pairs.push(format_step_arg_pair(k, &text));
+                }
+            }
+        }
+        let sanitized_args = arg_pairs.join(" ");
+        self.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+        self.pipeline_add_step_with_args(tool_id, sanitized_args, window, cx);
+    }
+
+    /// Clears all persisted execution history entries.
+    pub fn clear_execution_history(&mut self, cx: &mut Context<Self>) {
+        if !self.execution_history.is_empty() {
+            self.execution_history.clear();
+            self.persist_config();
+            cx.notify();
         }
     }
 }

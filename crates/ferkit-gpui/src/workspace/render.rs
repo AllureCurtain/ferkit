@@ -95,6 +95,7 @@ impl Render for FerKitWorkspace {
             let steps_snapshot = self.pipeline_steps.clone();
             let arg_inputs_snapshot = self.pipeline_arg_inputs.clone();
             let saved_recipes_snapshot = self.saved_recipes.clone();
+            let project_recipes_snapshot = self.project_recipes.clone();
             render_pipeline_canvas(
                 PipelineCanvasProps {
                     registry: &self.registry,
@@ -102,6 +103,7 @@ impl Render for FerKitWorkspace {
                     arg_inputs: &arg_inputs_snapshot,
                     tool_picker: &self.pipeline_tool_picker,
                     saved_recipes: &saved_recipes_snapshot,
+                    project_recipes: &project_recipes_snapshot,
                     recipe_name_input: &self.pipeline_recipe_name_input,
                     traces: &self.pipeline_traces,
                     selected_step: self.pipeline_selected_step,

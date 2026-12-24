@@ -24,6 +24,34 @@ use crate::workspace::pipeline::build_pipeline_tool_choices;
 use crate::workspace::samples::sample_input_for_target;
 use crate::workspace::{replace_editor_text, FerKitWorkspace};
 
+/// Maximum number of inactive tabs allowed to retain heavy result caches simultaneously.
+pub(crate) const MAX_CACHED_INACTIVE_TABS: usize = 3;
+
+/// Heavy derived result caches owned by a tab (evicted in LRU order for older inactive tabs).
+#[derive(Default)]
+pub(crate) struct TabResultCache {
+    pub(super) json_tree: Option<std::sync::Arc<super::json_tree::JsonTree>>,
+    pub(super) data_grid: Option<std::sync::Arc<super::data_grid::DataGrid>>,
+    pub(crate) visual_preview: Option<VisualPreview>,
+    pub(crate) encoded_output: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl TabResultCache {
+    pub(crate) fn clear(&mut self) {
+        self.json_tree = None;
+        self.data_grid = None;
+        self.visual_preview = None;
+        self.encoded_output = None;
+    }
+
+    pub(crate) fn has_heavy_cache(&self) -> bool {
+        self.json_tree.is_some()
+            || self.data_grid.is_some()
+            || self.visual_preview.is_some()
+            || self.encoded_output.is_some()
+    }
+}
+
 pub(crate) struct TabSession {
     pub(crate) tab_id: u64,
     pub(crate) target_id: &'static str,
@@ -31,18 +59,17 @@ pub(crate) struct TabSession {
     pub(super) draft: Draft,
     pub(super) dirty: bool,
     pub(super) recipe: SavedPipelineRecipe,
+    pub(crate) cache: TabResultCache,
+    pub(crate) last_used_seq: u64,
+    pub(crate) cache_evicted: bool,
     traces: Vec<ferkit_core::StepTrace>,
     final_output: String,
     selected: Option<usize>,
     right_file: Option<AttachedBinaryFile>,
-    json_tree: Option<std::sync::Arc<super::json_tree::JsonTree>>,
-    data_grid: Option<std::sync::Arc<super::data_grid::DataGrid>>,
     change_ranges: Vec<super::execution::ChangeRange>,
-    encoded_output: Option<std::sync::Arc<Vec<u8>>>,
     matches: Option<usize>,
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
-    pub(crate) visual_preview: Option<VisualPreview>,
     pub(crate) last_error: Option<String>,
     pub(crate) last_diff_stats: Option<DiffStats>,
     pub(crate) last_duration_ms: Option<f64>,
@@ -82,22 +109,119 @@ impl TabSession {
                 steps: defaults.pipeline_steps,
                 step_args: defaults.pipeline_step_args,
             },
+            cache: TabResultCache::default(),
+            last_used_seq: 0,
+            cache_evicted: false,
             traces: Vec::new(),
             final_output: String::new(),
             selected: None,
             right_file: None,
-            json_tree: None,
-            data_grid: None,
             change_ranges: vec![],
-            encoded_output: None,
             matches: None,
             pending_binary_file: None,
             option_values,
-            visual_preview: None,
             last_error: None,
             last_diff_stats: None,
             last_duration_ms: None,
         }
+    }
+
+    /// Parks all active-tab fields from `ws` into this session atomically.
+    fn park_from(&mut self, ws: &mut FerKitWorkspace, recipe: SavedPipelineRecipe, seq: u64) {
+        self.editors = Some(TabEditors {
+            primary_input: ws.primary_input.clone(),
+            secondary_input: ws.secondary_input.clone(),
+            output_editor: ws.output_editor.clone(),
+            diff_state: ws.diff_state.clone(),
+            regex_decorations: ws.regex_decorations.clone(),
+            subscriptions: std::mem::take(&mut ws._editor_subs),
+        });
+        self.target_id = ws.active_tool_id;
+        self.dirty = ws.dirty;
+        self.recipe = recipe;
+        self.last_used_seq = seq;
+        self.cache_evicted = false;
+        self.cache = TabResultCache {
+            json_tree: ws.json_tree.take(),
+            data_grid: ws.data_grid.take(),
+            visual_preview: ws.visual_preview.take(),
+            encoded_output: ws.encoded_output.take(),
+        };
+        self.traces = std::mem::take(&mut ws.pipeline_traces);
+        self.final_output = std::mem::take(&mut ws.pipeline_final_output);
+        self.selected = ws.pipeline_selected_step;
+        self.change_ranges = std::mem::take(&mut ws.change_ranges);
+        self.matches = ws.regex_match_count;
+        self.pending_binary_file = ws.pending_binary_file.take();
+        self.right_file = ws.right_file.take();
+        self.option_values = std::mem::take(&mut ws.option_values);
+        self.last_error = ws.last_error.take();
+        self.last_diff_stats = ws.last_diff_stats;
+        self.last_duration_ms = ws.last_duration_ms;
+    }
+
+    /// Restores all parked fields from this session into `ws`. Returns `true` if heavy caches
+    /// were previously evicted while inactive and need a lightweight re-run when `auto_run` is on.
+    fn restore_into(
+        &mut self,
+        ws: &mut FerKitWorkspace,
+        seq: u64,
+        window: &mut Window,
+        cx: &mut Context<FerKitWorkspace>,
+    ) -> bool {
+        let was_evicted = std::mem::take(&mut self.cache_evicted);
+        self.last_used_seq = seq;
+        ws.active_tab_id = self.tab_id;
+        ws.active_tool_id = self.target_id;
+        ws.dirty = self.dirty;
+        ws.pipeline_recipe_name_input.update(cx, |state, cx| {
+            state.set_value(self.recipe.name.clone(), window, cx)
+        });
+        ws.pending_binary_file = self.pending_binary_file.take();
+        ws.right_file = self.right_file.take();
+        ws.option_values = std::mem::take(&mut self.option_values);
+        ws.json_tree = self.cache.json_tree.take();
+        ws.data_grid = self.cache.data_grid.take();
+        ws.visual_preview = self.cache.visual_preview.take();
+        ws.encoded_output = self.cache.encoded_output.take();
+        ws.last_error = self.last_error.take();
+        ws.last_diff_stats = self.last_diff_stats;
+        ws.last_duration_ms = self.last_duration_ms;
+        ws.change_ranges = std::mem::take(&mut self.change_ranges);
+        ws.regex_match_count = self.matches;
+        ws.pipeline_steps = self.recipe.steps.clone();
+        ws.pipeline_step_args = self.recipe.step_args.clone();
+        ws.pipeline_traces = std::mem::take(&mut self.traces);
+        ws.pipeline_final_output = std::mem::take(&mut self.final_output);
+        ws.pipeline_selected_step = self.selected;
+        ws.editing_step = None;
+        ws.options_expanded = false;
+        ws.pipeline_cli_copied = false;
+        ws.copied_feedback = false;
+        ws.saved_feedback = false;
+        let editors = self.editors.take().unwrap_or_else(|| {
+            let (input, output) = crate::theme::resolve_syntax_languages(
+                &ws.registry,
+                self.target_id,
+                ws.option_values.get(self.target_id),
+            );
+            TabEditors::new(
+                &self.draft,
+                input,
+                output,
+                ws.soft_wrap,
+                ws.locale,
+                window,
+                cx,
+            )
+        });
+        ws.primary_input = editors.primary_input;
+        ws.secondary_input = editors.secondary_input;
+        ws.output_editor = editors.output_editor;
+        ws.diff_state = editors.diff_state;
+        ws.regex_decorations = editors.regex_decorations;
+        ws._editor_subs = editors.subscriptions;
+        was_evicted
     }
 }
 
@@ -324,8 +448,10 @@ impl FerKitWorkspace {
             auto_detect_clipboard: self.auto_detect_clipboard,
             global_hotkey_enabled: self.global_hotkey_enabled,
             global_hotkey: self.global_hotkey.clone(),
+            execution_history: self.execution_history.clone(),
         };
         cfg.sanitize_pipeline_secrets(&self.registry);
+        cfg.sanitize_execution_history(&self.registry);
         cfg
     }
 
@@ -582,41 +708,42 @@ impl FerKitWorkspace {
         cx.notify();
     }
 
+    /// Evicts heavy result caches from older inactive tabs beyond [`MAX_CACHED_INACTIVE_TABS`].
+    pub(crate) fn evict_inactive_tab_caches(&mut self) {
+        let mut candidates: Vec<(usize, u64)> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| tab.tab_id != self.active_tab_id && tab.cache.has_heavy_cache())
+            .map(|(idx, tab)| (idx, tab.last_used_seq))
+            .collect();
+        if candidates.len() <= MAX_CACHED_INACTIVE_TABS {
+            return;
+        }
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.1));
+        for (idx, _) in candidates.into_iter().skip(MAX_CACHED_INACTIVE_TABS) {
+            self.tabs[idx].cache.clear();
+            self.tabs[idx].cache_evicted = true;
+        }
+    }
+
     fn park_current_tab(&mut self, cx: &App) {
         self.remember_input(cx);
         let mut recipe = self.current_recipe();
         recipe.name = self.pipeline_recipe_name_input.read(cx).value().to_string();
-        if let Some(tab) = self
+        let Some(idx) = self
             .tabs
-            .iter_mut()
-            .find(|t| t.tab_id == self.active_tab_id)
-        {
-            tab.editors = Some(TabEditors {
-                primary_input: self.primary_input.clone(),
-                secondary_input: self.secondary_input.clone(),
-                output_editor: self.output_editor.clone(),
-                diff_state: self.diff_state.clone(),
-                regex_decorations: self.regex_decorations.clone(),
-                subscriptions: std::mem::take(&mut self._editor_subs),
-            });
-            tab.target_id = self.active_tool_id;
-            tab.recipe = recipe;
-            tab.traces = std::mem::take(&mut self.pipeline_traces);
-            tab.final_output = std::mem::take(&mut self.pipeline_final_output);
-            tab.selected = self.pipeline_selected_step;
-            tab.json_tree = self.json_tree.take();
-            tab.data_grid = self.data_grid.take();
-            tab.change_ranges = std::mem::take(&mut self.change_ranges);
-            tab.encoded_output = self.encoded_output.take();
-            tab.matches = self.regex_match_count;
-            tab.pending_binary_file = self.pending_binary_file.take();
-            tab.right_file = self.right_file.take();
-            tab.option_values = std::mem::take(&mut self.option_values);
-            tab.visual_preview = self.visual_preview.take();
-            tab.last_error = self.last_error.take();
-            tab.last_diff_stats = self.last_diff_stats;
-            tab.last_duration_ms = self.last_duration_ms;
-        }
+            .iter()
+            .position(|t| t.tab_id == self.active_tab_id)
+        else {
+            return;
+        };
+        self.tab_lru_seq = self.tab_lru_seq.wrapping_add(1);
+        let seq = self.tab_lru_seq;
+        let mut tabs = std::mem::take(&mut self.tabs);
+        tabs[idx].park_from(self, recipe, seq);
+        self.tabs = tabs;
+        self.evict_inactive_tab_caches();
     }
 
     pub fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -641,57 +768,12 @@ impl FerKitWorkspace {
         self.cancel_execution(cx);
         self.edit_revision = self.edit_revision.wrapping_add(1);
         self.park_current_tab(cx);
-        let tab = &mut self.tabs[idx];
-        self.active_tab_id = tab_id;
-        self.active_tool_id = tab.target_id;
-        self.dirty = tab.dirty;
-        self.pipeline_recipe_name_input.update(cx, |state, cx| {
-            state.set_value(tab.recipe.name.clone(), window, cx)
-        });
-        self.pending_binary_file = tab.pending_binary_file.take();
-        self.right_file = tab.right_file.take();
-        self.option_values = std::mem::take(&mut tab.option_values);
-        self.visual_preview = tab.visual_preview.take();
-        self.last_error = tab.last_error.take();
-        self.last_diff_stats = tab.last_diff_stats;
-        self.last_duration_ms = tab.last_duration_ms;
-        self.json_tree = tab.json_tree.take();
-        self.data_grid = tab.data_grid.take();
-        self.change_ranges = std::mem::take(&mut tab.change_ranges);
-        self.encoded_output = tab.encoded_output.take();
-        self.regex_match_count = tab.matches;
-        self.pipeline_steps = tab.recipe.steps.clone();
-        self.pipeline_step_args = tab.recipe.step_args.clone();
-        self.pipeline_traces = std::mem::take(&mut tab.traces);
-        self.pipeline_final_output = std::mem::take(&mut tab.final_output);
-        self.pipeline_selected_step = tab.selected;
-        self.editing_step = None;
-        self.options_expanded = false;
-        self.pipeline_cli_copied = false;
-        self.copied_feedback = false;
-        self.saved_feedback = false;
-        let editors = tab.editors.take().unwrap_or_else(|| {
-            let (input, output) = crate::theme::resolve_syntax_languages(
-                &self.registry,
-                tab.target_id,
-                self.option_values.get(tab.target_id),
-            );
-            TabEditors::new(
-                &tab.draft,
-                input,
-                output,
-                self.soft_wrap,
-                self.locale,
-                window,
-                cx,
-            )
-        });
-        self.primary_input = editors.primary_input;
-        self.secondary_input = editors.secondary_input;
-        self.output_editor = editors.output_editor;
-        self.diff_state = editors.diff_state;
-        self.regex_decorations = editors.regex_decorations;
-        self._editor_subs = editors.subscriptions;
+        self.tab_lru_seq = self.tab_lru_seq.wrapping_add(1);
+        let seq = self.tab_lru_seq;
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let was_evicted = tabs[idx].restore_into(self, seq, window, cx);
+        self.tabs = tabs;
+        self.evict_inactive_tab_caches();
         self.diff_state
             .update(cx, |state, cx| state.set_mode(self.diff_mode, cx));
         for editor in [
@@ -708,7 +790,7 @@ impl FerKitWorkspace {
         self.sync_editor_highlighters(cx);
         self.focus_handle.focus(window, cx);
         self.persist_config();
-        if self.auto_run && self.last_duration_ms.is_none() {
+        if self.auto_run && (self.last_duration_ms.is_none() || was_evicted) {
             self.trigger_execute_immediate(window, cx);
         } else {
             cx.notify();
