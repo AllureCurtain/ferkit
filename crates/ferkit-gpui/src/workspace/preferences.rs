@@ -26,20 +26,35 @@ impl UpdateState {
 
 /// Only requested explicitly or on startup after opting in. No workspace data is sent.
 fn latest_release() -> Result<UpdateState, Box<dyn std::error::Error>> {
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    let config = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
         .user_agent("FerKit")
-        .build()?
+        .build();
+    let agent: ureq::Agent = config.into();
+    let mut response = agent
         .get("https://api.github.com/repos/AllureCurtain/ferkit/releases/latest")
-        .send()?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        .call()?;
+    let status = response.status().as_u16();
+    if status == 404 {
         return Ok(UpdateState::Current);
+    }
+    if status == 403 {
+        return Err("HTTP 403 Forbidden (GitHub API rate limit may have been exceeded)".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status} from GitHub Releases API").into());
     }
     #[derive(serde::Deserialize)]
     struct Release {
         tag_name: String,
     }
-    let release: Release = response.error_for_status()?.json()?;
+    let release: Release = response.body_mut().read_json()?;
     let latest = Version::parse(release.tag_name.trim_start_matches('v'))?;
     if latest > Version::parse(env!("CARGO_PKG_VERSION"))? {
         Ok(UpdateState::Available(latest))
@@ -65,7 +80,15 @@ impl FerKitWorkspace {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async { latest_release().unwrap_or(UpdateState::Unavailable) })
+                .spawn(async {
+                    match latest_release() {
+                        Ok(state) => state,
+                        Err(err) => {
+                            tracing::warn!(?err, "failed to check latest GitHub release");
+                            UpdateState::Unavailable
+                        }
+                    }
+                })
                 .await;
             let _ = this.update(cx, |ws, cx| {
                 ws.update_state = result;
