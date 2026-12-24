@@ -6,7 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version = "1.100"
 authors.workspace = true
+documentation.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["desktop", "developer-tools", "gpui", "gui", "toolbox"]
+categories = ["gui", "development-tools"]
 
 [lints]
 workspace = true
@@ -34,11 +38,19 @@ tracing-subscriber.workspace = true
 rust-i18n.workspace = true
 sys-locale.workspace = true
 semver.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "json"] }
+ureq.workspace = true
+rustls.workspace = true
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-{ target }{ archive-suffix }"
 bin-dir = "ferkit-gui{ binary-ext }"
+
+# macOS GUI is packaged inside the Universal .dmg (`FerKit-{version}.dmg`) rather than the CLI-only tarball.
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+disabled-strategies = ["pkg-meta"]
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+disabled-strategies = ["pkg-meta"]
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-url = "{ repo }/releases/download/v{ version }/ferkit-{ version }-windows-x64.zip"

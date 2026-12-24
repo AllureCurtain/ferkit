@@ -13,6 +13,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 rust-version = "1.89"
 authors = ["FerKit Contributors"]
+documentation = "https://github.com/AllureCurtain/ferkit#readme"
 repository = "https://github.com/AllureCurtain/ferkit"
 
 [workspace.lints.rust]
@@ -74,14 +75,13 @@ globset = "0.4"
 markdown = "1.0"
 html5ever = "0.27"
 sqlglot-rust = "=0.13.2"
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 malva = "0.16.2"
 oxc_codegen = "=0.102.0"
 oxc_parser = "=0.102.0"
 oxc_allocator = "=0.102.0"
 oxc_span = "=0.102.0"
-oxc_ast = { version = "=0.102.0", features = ["serialize"] }
 xmloom = "=0.1.0"
 minijinja = { version = "=3.1.0", features = ["fuel", "serde", "json"] }
 regex-syntax = "0.8"
@@ -194,3 +194,5 @@ gpui-kit = { version = "1.0", features = [
 arboard = "3.7"
 global-hotkey = "0.11"
 sys-locale = "0.3"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

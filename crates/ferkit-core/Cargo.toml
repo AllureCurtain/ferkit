@@ -6,7 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 authors.workspace = true
+documentation.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["cli", "developer-tools", "json", "mcp", "offline"]
+categories = ["command-line-utilities", "development-tools", "encoding"]
 
 [lints]
 workspace = true
@@ -69,7 +73,6 @@ oxc_codegen = { workspace = true, optional = true }
 oxc_parser = { workspace = true, optional = true }
 oxc_allocator = { workspace = true, optional = true }
 oxc_span = { workspace = true, optional = true }
-oxc_ast = { workspace = true, optional = true }
 xmloom = { workspace = true, optional = true }
 minijinja = { workspace = true, optional = true }
 regex-syntax = { workspace = true, optional = true }
@@ -168,7 +171,6 @@ file-docs = [
     "dep:flate2",
     "dep:markdown",
     "dep:blake3",
-    "dep:quick-xml",
 ]
 image-design = [
     "dep:kamadak-exif",
@@ -292,7 +294,6 @@ text-diff = [
     "dep:oxc_parser",
     "dep:oxc_allocator",
     "dep:oxc_span",
-    "dep:oxc_ast",
     "dep:unicode-normalization",
     "dep:unicode-segmentation",
     "dep:globset",
