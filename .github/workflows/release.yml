@@ -47,7 +47,7 @@ jobs:
           cp THIRD_PARTY_NOTICES.md LICENSE-MIT LICENSE-APACHE dist/pkg/
           tar -czf "dist/ferkit-${VERSION}-macos-universal.tar.gz" -C dist/pkg .
           rm -rf dist/pkg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
@@ -104,7 +104,7 @@ jobs:
           if (Test-Path "$location\ferkit.exe") { throw "Uninstall left the CLI installed" }
           Expand-Archive -Path (Get-ChildItem dist\*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\portable"
           python scripts/verify-install.py "$env:RUNNER_TEMP\portable" --cli-only
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -179,7 +179,7 @@ jobs:
           mkdir "$RUNNER_TEMP/portable"
           tar -xzf dist/ferkit-*-linux-x64.tar.gz -C "$RUNNER_TEMP/portable"
           python3 scripts/verify-install.py "$RUNNER_TEMP/portable" --cli-only
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -211,7 +211,7 @@ jobs:
           cat SHA256SUMS.txt
       - name: Upload checksums artifact (dry-run / workflow_dispatch)
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-checksums
           path: artifacts/SHA256SUMS.txt
