@@ -50,6 +50,8 @@ if [[ "$BUILD_MODE" == "1" && "$build_universal" != "1" ]]; then
     exit 1
 fi
 
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+
 if [[ "$build_universal" == "1" ]]; then
     echo "==> Building Universal release binaries (aarch64-apple-darwin + x86_64-apple-darwin)..."
     cargo build --locked --release --target aarch64-apple-darwin -p ferkit-gpui -p ferkit-cli
@@ -76,6 +78,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$GUI_SRC" "$MACOS_DIR/ferkit-gui"
 cp "$CLI_SRC" "$MACOS_DIR/ferkit"
 chmod +x "$MACOS_DIR/ferkit-gui" "$MACOS_DIR/ferkit"
+rm -f "$DIST_DIR/ferkit-gui.universal" "$DIST_DIR/ferkit.universal"
 
 if [[ -f "$ICON_SRC" ]]; then
     cp "$ICON_SRC" "$RESOURCES_DIR/AppIcon.icns"

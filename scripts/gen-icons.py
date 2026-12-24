@@ -158,9 +158,6 @@ def main():
     for size in PNG_SIZES:
         rows = render_rgba(size)
         target = os.path.join(OUT_DIR, f"icon-{size}.png")
-        if size == 1024:
-            # Keep the canvas at 1024; copy alias for app bundlers expecting icon.png
-            pass
         write_png(target, size, rows)
         # Re-encode to bytes for ICO/ICNS embedding
         with open(target, "rb") as fh:
