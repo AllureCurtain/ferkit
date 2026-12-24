@@ -2,7 +2,7 @@
 
 ## Active Documentation
 
-- [README](../README.md) — Project overview, 162 offline tools across 11 categories, CLI/MCP/GPUI quickstart, and installation.
+- [README](../README.md) ([简体中文](../README.zh-CN.md)) — Project overview, 162 offline tools across 11 categories, CLI/MCP/GPUI quickstart, and installation.
 - [CONTRIBUTING](../CONTRIBUTING.md) — Adding a new tool in 3 steps, domain architecture, declarative `Tool` capability hooks, and verification commands.
 - [CHANGELOG](../CHANGELOG.md) — Version history and notable changes.
 - [SECURITY](../SECURITY.md) — Offline security boundaries, input isolation, and private vulnerability reporting.
