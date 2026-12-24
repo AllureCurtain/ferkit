@@ -2,6 +2,8 @@
 
 ui:
   "key_capture": "点击此处后按键"
+  "more_options": "更多参数 (+%{count})"
+  "less_options": "收起参数"
   "tree_select": "选中"
   "tree_copy": "复制值"
   "tree_apply": "应用编辑"

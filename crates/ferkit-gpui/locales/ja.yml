@@ -2,6 +2,8 @@
 
 ui:
   "key_capture": "ここをクリックしてキーを押す"
+  "more_options": "さらに表示 (+%{count})"
+  "less_options": "折りたたむ"
   "tree_select": "選択"
   "tree_copy": "値をコピー"
   "tree_apply": "編集を適用"

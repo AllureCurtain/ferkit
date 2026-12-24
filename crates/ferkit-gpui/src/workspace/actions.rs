@@ -40,11 +40,36 @@ impl FerKitWorkspace {
     }
 
     pub fn active_layout(&self) -> ToolViewLayout {
-        let is_two_pane = self
-            .registry
-            .get(self.active_tool_id)
-            .is_some_and(|t| t.is_two_pane());
-        ToolViewLayout::for_tool(self.active_tool_id, is_two_pane)
+        let tool = self.registry.get(self.active_tool_id);
+        let is_two_pane = tool.as_ref().is_some_and(|t| t.is_two_pane());
+        let supports_native_diff = tool.as_ref().is_some_and(|t| t.supports_native_diff());
+        ToolViewLayout::for_tool(self.active_tool_id, is_two_pane, supports_native_diff)
+    }
+
+    pub fn toggle_options_expanded(&mut self, cx: &mut Context<Self>) {
+        self.options_expanded = !self.options_expanded;
+        cx.notify();
+    }
+
+    pub(crate) fn handle_key_capture(
+        &mut self,
+        keystroke: &Keystroke,
+        is_down: bool,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(payload) = format_keystroke_event_json(keystroke, is_down, is_held) else {
+            return;
+        };
+        self.pending_binary_file = None;
+        self.suppress_editor_autorun = true;
+        crate::workspace::replace_editor_text(&self.primary_input, payload, window, cx);
+        self.suppress_editor_autorun = false;
+        self.inputs_changed(true, false, window, cx);
+        if !self.auto_run {
+            self.trigger_execute_immediate(window, cx);
+        }
     }
 
     fn default_palette_tools(&self) -> Vec<Arc<dyn Tool>> {
@@ -82,7 +107,7 @@ impl FerKitWorkspace {
         self.palette_selected = 0;
         self.palette_results = self.default_palette_tools();
         self.palette_highlights.clear();
-        self.palette_scroll.scroll_to_item(0);
+        self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -212,7 +237,8 @@ impl FerKitWorkspace {
     ) {
         if !self.palette_results.is_empty() {
             self.palette_selected = (self.palette_selected + 1) % self.palette_results.len();
-            self.palette_scroll.scroll_to_item(self.palette_selected);
+            self.palette_scroll
+                .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -229,7 +255,8 @@ impl FerKitWorkspace {
             } else {
                 self.palette_selected - 1
             };
-            self.palette_scroll.scroll_to_item(self.palette_selected);
+            self.palette_scroll
+                .scroll_to_item(self.palette_selected, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -244,4 +271,37 @@ impl FerKitWorkspace {
             self.select_tool(tool.id(), true, window, cx);
         }
     }
+}
+
+pub(crate) fn format_keystroke_event_json(
+    keystroke: &Keystroke,
+    is_down: bool,
+    is_held: bool,
+) -> Option<String> {
+    if keystroke.key.is_empty() {
+        return None;
+    }
+    let mut modifiers = Vec::with_capacity(5);
+    if keystroke.modifiers.control {
+        modifiers.push("ctrl");
+    }
+    if keystroke.modifiers.alt {
+        modifiers.push("alt");
+    }
+    if keystroke.modifiers.shift {
+        modifiers.push("shift");
+    }
+    if keystroke.modifiers.platform {
+        modifiers.push("meta");
+    }
+    if keystroke.modifiers.function {
+        modifiers.push("fn");
+    }
+    let payload = serde_json::json!({
+        "kind": if is_down { "down" } else { "up" },
+        "key": keystroke.key,
+        "modifiers": modifiers,
+        "repeat": is_down && is_held,
+    });
+    serde_json::to_string_pretty(&payload).ok()
 }

@@ -1310,3 +1310,32 @@ fn recipe_import_validates_and_redacts_sensitive_options() {
     assert!(super::io::parse_hotkey_combo("Ctrl+Shift+P").is_some());
     assert!(super::io::parse_hotkey_combo("Ctrl+K+F").is_none());
 }
+
+#[test]
+fn keystroke_capture_formats_json_and_executes_keycode_info() {
+    use ferkit_core::{CancellationToken, ToolInput, ToolOptions, ToolRegistry};
+    use gpui_kit::Keystroke;
+
+    let keystroke = Keystroke::parse("ctrl-shift-k").expect("valid keystroke");
+    let json = super::actions::format_keystroke_event_json(&keystroke, true, true)
+        .expect("non-empty keystroke must serialize");
+    let reg = ToolRegistry::with_builtin_tools();
+    let tool = reg.get("keycode-info").expect("keycode-info registered");
+    let out = tool
+        .execute(
+            &ToolInput::from_text(json),
+            &ToolOptions::new(),
+            &CancellationToken::new(),
+        )
+        .expect("keycode-info must accept captured keystroke JSON");
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out.text).expect("keycode-info output must be JSON");
+    assert_eq!(parsed["kind"], "down");
+    assert_eq!(parsed["key"], "K");
+    assert_eq!(parsed["repeat"], true);
+    assert_eq!(parsed["shortcut"], "Ctrl+Shift+K");
+
+    let mut empty = keystroke;
+    empty.key.clear();
+    assert!(super::actions::format_keystroke_event_json(&empty, true, false).is_none());
+}

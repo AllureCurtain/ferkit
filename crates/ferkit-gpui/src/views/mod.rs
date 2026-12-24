@@ -10,10 +10,6 @@ pub mod status_bar;
 pub mod tab_strip;
 pub mod toolbar;
 
-use std::sync::OnceLock;
-
-use ferkit_core::ToolRegistry;
-
 use crate::theme::PIPELINE_TARGET_ID;
 
 /// Selects which editor layout archetype a tab/tool should mount inside the workspace.
@@ -30,20 +26,11 @@ pub enum ToolViewLayout {
 }
 
 impl ToolViewLayout {
-    pub fn for_tool(target_id: &str, is_two_pane: bool) -> Self {
+    pub fn for_tool(target_id: &str, is_two_pane: bool, supports_native_diff: bool) -> Self {
         if target_id == PIPELINE_TARGET_ID {
             return Self::PipelineCanvas;
         }
-        static NATIVE_DIFF_TOOLS: OnceLock<Vec<&'static str>> = OnceLock::new();
-        let native_diff_tools = NATIVE_DIFF_TOOLS.get_or_init(|| {
-            ToolRegistry::with_builtin_tools()
-                .list()
-                .iter()
-                .filter(|tool| tool.supports_native_diff())
-                .map(|tool| tool.id())
-                .collect()
-        });
-        if native_diff_tools.contains(&target_id) {
+        if supports_native_diff {
             Self::SideBySideDiff
         } else if is_two_pane {
             Self::TwoPaneCompare

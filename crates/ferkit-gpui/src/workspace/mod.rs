@@ -132,8 +132,10 @@ pub struct FerKitWorkspace {
     pub(crate) editing_step: Option<usize>,
     pub(crate) step_options: ToolOptions,
 
-    // Focus root for workspace-scoped actions
+    // Focus roots for workspace-scoped actions & live key-capture panel
     focus_handle: FocusHandle,
+    pub(crate) key_capture_focus: FocusHandle,
+    pub(crate) options_expanded: bool,
 
     // Per-tab option state, workspace-level persisted overrides, & dynamic schema-driven widgets
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
@@ -174,7 +176,7 @@ pub struct FerKitWorkspace {
     // Cmd+K command palette state + scroll synchronization
     pub(crate) palette_open: bool,
     palette_input: Entity<InputState>,
-    palette_scroll: ScrollHandle,
+    palette_scroll: UniformListScrollHandle,
     palette_selected: usize,
     palette_results: Vec<Arc<dyn Tool>>,
     palette_highlights: Vec<(Vec<u32>, Vec<u32>)>,
@@ -333,6 +335,7 @@ impl FerKitWorkspace {
         let option_values = tabs[active_tab_idx].option_values.clone();
 
         let focus_handle = cx.focus_handle();
+        let key_capture_focus = cx.focus_handle();
         let (in_lang, out_lang) =
             resolve_syntax_languages(&registry, active_tool_id, option_values.get(active_tool_id));
         let editors = TabEditors::new(
@@ -400,7 +403,7 @@ impl FerKitWorkspace {
                     .map(|h| (h.name_indices, h.id_indices))
                     .collect();
                 this.palette_selected = 0;
-                this.palette_scroll.scroll_to_item(0);
+                this.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
             }
         });
@@ -502,6 +505,8 @@ impl FerKitWorkspace {
             pipeline_selected_step: None,
             pipeline_cli_copied: false,
             focus_handle,
+            key_capture_focus,
+            options_expanded: false,
             option_values,
             saved_tool_options,
             text_option_inputs: HashMap::new(),
@@ -532,7 +537,7 @@ impl FerKitWorkspace {
             _io_task: None,
             palette_open: false,
             palette_input,
-            palette_scroll: ScrollHandle::new(),
+            palette_scroll: UniformListScrollHandle::new(),
             palette_selected: 0,
             palette_results,
             palette_highlights: Vec::new(),

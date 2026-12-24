@@ -666,6 +666,7 @@ impl FerKitWorkspace {
         self.pipeline_final_output = std::mem::take(&mut tab.final_output);
         self.pipeline_selected_step = tab.selected;
         self.editing_step = None;
+        self.options_expanded = false;
         self.pipeline_cli_copied = false;
         self.copied_feedback = false;
         self.saved_feedback = false;
@@ -937,6 +938,7 @@ impl FerKitWorkspace {
         if changed {
             self.edit_revision = self.edit_revision.wrapping_add(1);
             self.editing_step = None;
+            self.options_expanded = false;
             self.invalidate_output(window, cx);
             self.json_tree = None;
             self.data_grid = None;

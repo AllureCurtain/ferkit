@@ -58,6 +58,20 @@ pub(crate) fn parse_hotkey_combo(combo: &str) -> Option<HotKey> {
     (!parsed.mods.is_empty()).then_some(parsed)
 }
 
+fn manifest_mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        _ => "application/octet-stream",
+    }
+}
+
 fn is_probably_binary_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -629,11 +643,12 @@ impl FerKitWorkspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    if accepts_multi_file_manifest
-                        && paths
-                            .iter()
-                            .all(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf")))
-                    {
+                    let should_build_manifest = accepts_multi_file_manifest
+                        && (paths.len() > 1
+                            || paths.iter().any(|p| {
+                                p.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
+                            }));
+                    if should_build_manifest {
                         use base64::{engine::general_purpose::STANDARD, Engine};
                         let mut files = Vec::new();
                         let mut remaining = 128 * 1024 * 1024;
@@ -645,13 +660,20 @@ impl FerKitWorkspace {
                             remaining = remaining
                                 .checked_sub(data.len() as u64)
                                 .ok_or_else(|| std::io::Error::other(locale.ui("file_error")))?;
+                            let mime = manifest_mime_for_path(&path);
                             files.push(serde_json::json!({
                                 "name": path.file_name().unwrap_or_default().to_string_lossy(),
-                                "data": format!("data:application/pdf;base64,{}", STANDARD.encode(data))
+                                "data": format!("data:{mime};base64,{}", STANDARD.encode(data))
                             }));
                         }
                         let text = serde_json::json!({ "files": files }).to_string();
-                        return Ok((LoadedFile { text, attachment: None }, None));
+                        return Ok((
+                            LoadedFile {
+                                text,
+                                attachment: None,
+                            },
+                            None,
+                        ));
                     }
                     let mut paths = paths.into_iter();
                     let path = paths

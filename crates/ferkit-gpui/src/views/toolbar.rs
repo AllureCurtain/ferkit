@@ -110,7 +110,10 @@ pub struct ToolbarProps<'a> {
     pub saved_feedback: bool,
     pub last_duration_ms: Option<f64>,
     pub last_error: Option<&'a str>,
+    pub options_expanded: bool,
 }
+
+const COLLAPSED_OPTION_LIMIT: usize = 5;
 
 pub fn render_toolbar(
     props: ToolbarProps<'_>,
@@ -138,6 +141,7 @@ pub fn render_toolbar(
         saved_feedback,
         last_duration_ms,
         last_error,
+        options_expanded,
     } = props;
     let theme = cx.theme().clone();
 
@@ -194,11 +198,20 @@ pub fn render_toolbar(
             );
         }
     } else if let Some(t) = tool {
+        let total_specs = specs.len();
+        let has_overflow = total_specs > COLLAPSED_OPTION_LIMIT;
+        let visible_limit = if has_overflow && !options_expanded {
+            COLLAPSED_OPTION_LIMIT
+        } else {
+            total_specs
+        };
+        let hidden_count = total_specs.saturating_sub(COLLAPSED_OPTION_LIMIT);
+
         let mut current_row: Vec<AnyElement> = Vec::new();
         let mut used_px = 0.0f32;
         const ITEM_GAP: f32 = 14.0;
 
-        for spec in specs {
+        for (idx, spec) in specs.into_iter().take(visible_limit).enumerate() {
             let localized_label = locale.option_label(spec.key, spec.label);
             let item_w = estimate_control_px(&spec, localized_label, locale);
             if !current_row.is_empty() && used_px + ITEM_GAP + item_w > row_budget {
@@ -215,6 +228,7 @@ pub fn render_toolbar(
             used_px += item_w;
             current_row.push(render_option_control(
                 OptionControlProps {
+                    index: idx,
                     tool_id: t.id(),
                     spec,
                     localized_label,
@@ -226,6 +240,32 @@ pub fn render_toolbar(
                 },
                 cx,
             ));
+        }
+
+        if has_overflow {
+            let toggle_label = if options_expanded {
+                locale.less_options().to_owned()
+            } else {
+                locale.more_options(hidden_count)
+            };
+            let toggle_w = estimate_label_px(&toggle_label) + 28.0;
+            if !current_row.is_empty() && used_px + ITEM_GAP + toggle_w > row_budget {
+                let mut row_el = h_flex().w_full().flex_shrink_0().items_center().gap_3();
+                for child in current_row.drain(..) {
+                    row_el = row_el.child(child);
+                }
+                param_rows_container = param_rows_container.child(row_el);
+            }
+            current_row.push(
+                Button::new("toolbar-toggle-options")
+                    .ghost()
+                    .xsmall()
+                    .label(toggle_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_options_expanded(cx);
+                    }))
+                    .into_any_element(),
+            );
         }
 
         if !current_row.is_empty() {
@@ -552,6 +592,7 @@ pub fn render_toolbar(
 }
 
 struct OptionControlProps<'a> {
+    index: usize,
     tool_id: &'static str,
     spec: OptionSpec,
     localized_label: &'static str,
@@ -563,16 +604,22 @@ struct OptionControlProps<'a> {
 }
 
 fn render_option_label(
-    tool_id: &'static str,
-    key: &'static str,
+    index: usize,
     localized_label: &'static str,
     description: &'static str,
+    muted_foreground: Hsla,
 ) -> impl IntoElement {
-    Button::new(SharedString::from(format!("opt-label-{tool_id}-{key}")))
-        .ghost()
-        .xsmall()
-        .label(localized_label)
-        .tooltip(description)
+    div()
+        .id(("opt-label", index))
+        .flex_shrink_0()
+        .cursor_default()
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(muted_foreground)
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(description).build(window, cx)
+        })
+        .child(localized_label)
 }
 
 fn render_option_control(
@@ -580,6 +627,7 @@ fn render_option_control(
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
     let OptionControlProps {
+        index,
         tool_id,
         spec,
         localized_label,
@@ -616,10 +664,10 @@ fn render_option_control(
                 .items_center()
                 .gap_1p5()
                 .child(render_option_label(
-                    tool_id,
-                    key,
+                    index,
                     localized_label,
                     description,
+                    theme.muted_foreground,
                 ))
                 .child(match int_inputs.get(key) {
                     Some(int_state) => div()
@@ -642,10 +690,10 @@ fn render_option_control(
                 .items_center()
                 .gap_1p5()
                 .child(render_option_label(
-                    tool_id,
-                    key,
+                    index,
                     localized_label,
                     description,
+                    theme.muted_foreground,
                 ))
                 .child(match select_states.get(key) {
                     Some(select_state) => div()
@@ -701,10 +749,10 @@ fn render_option_control(
                 .items_center()
                 .gap_1p5()
                 .child(render_option_label(
-                    tool_id,
-                    key,
+                    index,
                     localized_label,
                     description,
+                    theme.muted_foreground,
                 ))
                 .child(seg)
                 .into_any_element()
@@ -716,10 +764,10 @@ fn render_option_control(
                 .items_center()
                 .gap_1p5()
                 .child(render_option_label(
-                    tool_id,
-                    key,
+                    index,
                     localized_label,
                     description,
+                    theme.muted_foreground,
                 ))
                 .child(match text_inputs.get(key) {
                     Some(input_state) => {
