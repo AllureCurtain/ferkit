@@ -104,10 +104,38 @@ impl Locale {
     }
 
     pub(crate) fn ui(self, key: &str) -> &'static str {
-        let full = format!("ui.{key}");
-        lookup_locale_static(self, &full)
-            .or_else(|| lookup_static_exact(Self::En.code(), &full))
+        lookup_prefixed(self, "ui", key)
+            .or_else(|| lookup_prefixed_exact(Self::En.code(), "ui", key))
             .unwrap_or("")
+    }
+
+    fn ui_fmt(self, key: &str, args: &[(&str, &str)]) -> String {
+        let template = self.ui(key);
+        let mut out = String::with_capacity(template.len() + 16);
+        let mut rest = template;
+        while let Some(start) = rest.find("%{") {
+            out.push_str(&rest[..start]);
+            let after_open = &rest[start + 2..];
+            if let Some(end) = after_open.find('}') {
+                let placeholder = &after_open[..end];
+                if let Some((_, val)) = args.iter().find(|(k, _)| *k == placeholder) {
+                    out.push_str(val);
+                } else {
+                    out.push_str(&rest[start..start + 2 + end + 1]);
+                }
+                rest = &after_open[end + 1..];
+            } else {
+                out.push_str("%{");
+                rest = after_open;
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    fn ui_fmt_count(self, key: &str, count: usize) -> String {
+        let c = count.to_string();
+        self.ui_fmt(key, &[("count", &c)])
     }
 
     // -------------------------------------------------------------------------
@@ -123,77 +151,14 @@ impl Locale {
     }
 
     pub fn offline_tools_mcp(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} offline tools + MCP"),
-            Self::ZhCn => format!("{count} 个离线工具 + MCP"),
-            Self::ZhTw => format!("{count} 個離線工具 + MCP"),
-            Self::Ja => format!("{count} オフラインツール + MCP"),
-            Self::Ko => format!("{count}개 오프라인 도구 + MCP"),
-        }
+        self.ui_fmt_count("offline_tools_mcp", count)
     }
 
-    pub const fn category_name(self, category: ToolCategory) -> &'static str {
-        match (self, category) {
-            (Self::En, ToolCategory::JsonData) => "JSON & Data",
-            (Self::En, ToolCategory::CryptoAuth) => "Crypto & Auth",
-            (Self::En, ToolCategory::Codec) => "Encoders & Codecs",
-            (Self::En, ToolCategory::NetworkWeb) => "Network & Web",
-            (Self::En, ToolCategory::TextDiff) => "Text & Diff",
-            (Self::En, ToolCategory::FormatDev) => "Format & Dev",
-            (Self::En, ToolCategory::TimeSchedule) => "Time & Schedule",
-            (Self::En, ToolCategory::TableData) => "Tables & Analysis",
-            (Self::En, ToolCategory::FileDocs) => "Files & Documents",
-            (Self::En, ToolCategory::ImageDesign) => "Images & Design",
-            (Self::En, ToolCategory::Generator) => "Generators & Media",
-
-            (Self::ZhCn, ToolCategory::JsonData) => "JSON 与数据",
-            (Self::ZhCn, ToolCategory::CryptoAuth) => "加密与认证",
-            (Self::ZhCn, ToolCategory::Codec) => "编码与解码",
-            (Self::ZhCn, ToolCategory::NetworkWeb) => "网络与 Web",
-            (Self::ZhCn, ToolCategory::TextDiff) => "文本与对比",
-            (Self::ZhCn, ToolCategory::FormatDev) => "格式化与开发",
-            (Self::ZhCn, ToolCategory::TimeSchedule) => "时间与调度",
-            (Self::ZhCn, ToolCategory::TableData) => "表格与数据分析",
-            (Self::ZhCn, ToolCategory::FileDocs) => "文件与文档",
-            (Self::ZhCn, ToolCategory::ImageDesign) => "图片与设计",
-            (Self::ZhCn, ToolCategory::Generator) => "生成与媒体",
-
-            (Self::ZhTw, ToolCategory::JsonData) => "JSON 與資料",
-            (Self::ZhTw, ToolCategory::CryptoAuth) => "加密與驗證",
-            (Self::ZhTw, ToolCategory::Codec) => "編碼與解碼",
-            (Self::ZhTw, ToolCategory::NetworkWeb) => "網路與 Web",
-            (Self::ZhTw, ToolCategory::TextDiff) => "文字與比對",
-            (Self::ZhTw, ToolCategory::FormatDev) => "格式化與開發",
-            (Self::ZhTw, ToolCategory::TimeSchedule) => "時間與排程",
-            (Self::ZhTw, ToolCategory::TableData) => "表格與資料分析",
-            (Self::ZhTw, ToolCategory::FileDocs) => "檔案與文件",
-            (Self::ZhTw, ToolCategory::ImageDesign) => "圖片與設計",
-            (Self::ZhTw, ToolCategory::Generator) => "產生與媒體",
-
-            (Self::Ja, ToolCategory::JsonData) => "JSON・データ",
-            (Self::Ja, ToolCategory::CryptoAuth) => "暗号・認証",
-            (Self::Ja, ToolCategory::Codec) => "エンコード・変換",
-            (Self::Ja, ToolCategory::NetworkWeb) => "ネットワーク・Web",
-            (Self::Ja, ToolCategory::TextDiff) => "テキスト・差分",
-            (Self::Ja, ToolCategory::FormatDev) => "整形・開発",
-            (Self::Ja, ToolCategory::TimeSchedule) => "日時・スケジュール",
-            (Self::Ja, ToolCategory::TableData) => "表とデータ分析",
-            (Self::Ja, ToolCategory::FileDocs) => "ファイルと文書",
-            (Self::Ja, ToolCategory::ImageDesign) => "画像とデザイン",
-            (Self::Ja, ToolCategory::Generator) => "生成・メディア",
-
-            (Self::Ko, ToolCategory::JsonData) => "JSON 및 데이터",
-            (Self::Ko, ToolCategory::CryptoAuth) => "암호화 및 인증",
-            (Self::Ko, ToolCategory::Codec) => "인코딩 및 코덱",
-            (Self::Ko, ToolCategory::NetworkWeb) => "네트워크 및 웹",
-            (Self::Ko, ToolCategory::TextDiff) => "텍스트 및 비교",
-            (Self::Ko, ToolCategory::FormatDev) => "포맷 및 개발",
-            (Self::Ko, ToolCategory::TimeSchedule) => "시간 및 스케줄",
-            (Self::Ko, ToolCategory::TableData) => "표 및 데이터 분석",
-            (Self::Ko, ToolCategory::FileDocs) => "파일 및 문서",
-            (Self::Ko, ToolCategory::ImageDesign) => "이미지 및 디자인",
-            (Self::Ko, ToolCategory::Generator) => "생성 및 미디어",
-        }
+    pub fn category_name(self, category: ToolCategory) -> &'static str {
+        let slug = category.slug();
+        lookup_prefixed(self, "category", slug)
+            .or_else(|| lookup_prefixed_exact(Self::En.code(), "category", slug))
+            .unwrap_or_else(|| category.display_name())
     }
 
     // -------------------------------------------------------------------------
@@ -221,23 +186,11 @@ impl Locale {
     }
 
     pub fn favorites_label(self, count: usize) -> String {
-        match self {
-            Self::En => format!("Favorites ({count})"),
-            Self::ZhCn => format!("收藏 ({count})"),
-            Self::ZhTw => format!("收藏 ({count})"),
-            Self::Ja => format!("お気に入り ({count})"),
-            Self::Ko => format!("즐겨찾기 ({count})"),
-        }
+        self.ui_fmt_count("favorites_label", count)
     }
 
     pub fn search_tools_hint(self, count: usize) -> String {
-        match self {
-            Self::En => format!("Search {count} tools..."),
-            Self::ZhCn => format!("搜索 {count} 个工具..."),
-            Self::ZhTw => format!("搜尋 {count} 個工具..."),
-            Self::Ja => format!("{count} ツールを検索..."),
-            Self::Ko => format!("{count}개 도구 검색..."),
-        }
+        self.ui_fmt_count("search_tools_hint", count)
     }
 
     pub fn pin_favorite_tip(self) -> &'static str {
@@ -273,13 +226,7 @@ impl Locale {
     }
 
     pub fn patch_bytes(self, formatted_bytes: &str) -> String {
-        match self {
-            Self::En => format!("patch {formatted_bytes}"),
-            Self::ZhCn => format!("补丁 {formatted_bytes}"),
-            Self::ZhTw => format!("補丁 {formatted_bytes}"),
-            Self::Ja => format!("パッチ {formatted_bytes}"),
-            Self::Ko => format!("패치 {formatted_bytes}"),
-        }
+        self.ui_fmt("patch_bytes", &[("bytes", formatted_bytes)])
     }
 
     pub fn no_parameters(self) -> &'static str {
@@ -287,13 +234,7 @@ impl Locale {
     }
 
     pub fn options_key_val_hint(self, keys: &str) -> String {
-        match self {
-            Self::En => format!("Options (key=val): {keys}"),
-            Self::ZhCn => format!("参数 (key=val): {keys}"),
-            Self::ZhTw => format!("參數 (key=val): {keys}"),
-            Self::Ja => format!("オプション (key=val): {keys}"),
-            Self::Ko => format!("옵션 (key=val): {keys}"),
-        }
+        self.ui_fmt("options_key_val_hint", &[("keys", keys)])
     }
 
     pub fn add_pipeline_step_a11y(self) -> &'static str {
@@ -301,68 +242,9 @@ impl Locale {
     }
 
     pub fn quick_step_label(self, tool_id: &str) -> &'static str {
-        match (self, tool_id) {
-            (Self::ZhCn, "url-decode") => "+ URL 解码",
-            (Self::ZhCn, "base64-decode") => "+ Base64 解码",
-            (Self::ZhCn, "gzip-decompress") => "+ Gzip 解压",
-            (Self::ZhCn, "json-format") => "+ JSON 美化",
-            (Self::ZhCn, "json-query") => "+ jq 查询",
-            (Self::ZhCn, "json-schema-gen") => "+ JSON→代码",
-            (Self::ZhCn, "html-decode") => "+ HTML 解码",
-            (Self::ZhCn, "unicode-unescape") => "+ Unicode 反转义",
-            (Self::ZhCn, "line-tools") => "+ 行去重",
-            (Self::ZhCn, "hash") => "+ SHA-256",
-            (Self::ZhCn, "base64-encode") => "+ Base64 编码",
-
-            (Self::ZhTw, "url-decode") => "+ URL 解碼",
-            (Self::ZhTw, "base64-decode") => "+ Base64 解碼",
-            (Self::ZhTw, "gzip-decompress") => "+ Gzip 解壓",
-            (Self::ZhTw, "json-format") => "+ JSON 美化",
-            (Self::ZhTw, "json-query") => "+ jq 查詢",
-            (Self::ZhTw, "json-schema-gen") => "+ JSON→程式碼",
-            (Self::ZhTw, "html-decode") => "+ HTML 解碼",
-            (Self::ZhTw, "unicode-unescape") => "+ Unicode 反跳脫",
-            (Self::ZhTw, "line-tools") => "+ 行去重",
-            (Self::ZhTw, "hash") => "+ SHA-256",
-            (Self::ZhTw, "base64-encode") => "+ Base64 編碼",
-
-            (Self::Ja, "url-decode") => "+ URL デコード",
-            (Self::Ja, "base64-decode") => "+ Base64 デコード",
-            (Self::Ja, "gzip-decompress") => "+ Gzip 展開",
-            (Self::Ja, "json-format") => "+ JSON 整形",
-            (Self::Ja, "json-query") => "+ jq クエリ",
-            (Self::Ja, "json-schema-gen") => "+ JSON→コード",
-            (Self::Ja, "html-decode") => "+ HTML デコード",
-            (Self::Ja, "unicode-unescape") => "+ Unicode 復元",
-            (Self::Ja, "line-tools") => "+ 行重複削除",
-            (Self::Ja, "hash") => "+ SHA-256",
-            (Self::Ja, "base64-encode") => "+ Base64 エンコード",
-
-            (Self::Ko, "url-decode") => "+ URL 디코드",
-            (Self::Ko, "base64-decode") => "+ Base64 디코드",
-            (Self::Ko, "gzip-decompress") => "+ Gzip 해제",
-            (Self::Ko, "json-format") => "+ JSON 정렬",
-            (Self::Ko, "json-query") => "+ jq 쿼리",
-            (Self::Ko, "json-schema-gen") => "+ JSON→코드",
-            (Self::Ko, "html-decode") => "+ HTML 디코드",
-            (Self::Ko, "unicode-unescape") => "+ Unicode 복원",
-            (Self::Ko, "line-tools") => "+ 줄 중복 제거",
-            (Self::Ko, "hash") => "+ SHA-256",
-            (Self::Ko, "base64-encode") => "+ Base64 인코드",
-
-            (_, "url-decode") => "+ URL Decode",
-            (_, "base64-decode") => "+ Base64 Decode",
-            (_, "gzip-decompress") => "+ Gzip Decompress",
-            (_, "json-format") => "+ JSON Format",
-            (_, "json-query") => "+ jq Query",
-            (_, "json-schema-gen") => "+ JSON→Rust/TS",
-            (_, "html-decode") => "+ HTML Decode",
-            (_, "unicode-unescape") => "+ Unicode Unescape",
-            (_, "line-tools") => "+ Line Dedupe",
-            (_, "hash") => "+ SHA-256",
-            (_, "base64-encode") => "+ Base64 Encode",
-            _ => "+ Step",
-        }
+        lookup_prefixed(self, "quick_step", tool_id)
+            .or_else(|| lookup_prefixed_exact(Self::En.code(), "quick_step", tool_id))
+            .unwrap_or("+ Step")
     }
 
     // -------------------------------------------------------------------------
@@ -370,23 +252,11 @@ impl Locale {
     // -------------------------------------------------------------------------
 
     pub fn new_tab_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Open new tool tab ({shortcut})"),
-            Self::ZhCn => format!("新建工具标签页 ({shortcut})"),
-            Self::ZhTw => format!("開啟新工具分頁 ({shortcut})"),
-            Self::Ja => format!("新しいタブを開く ({shortcut})"),
-            Self::Ko => format!("새 도구 탭 열기 ({shortcut})"),
-        }
+        self.ui_fmt("new_tab_tip", &[("shortcut", shortcut)])
     }
 
     pub fn theme_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Toggle Dark / Light theme ({shortcut})"),
-            Self::ZhCn => format!("切换深色 / 浅色主题 ({shortcut})"),
-            Self::ZhTw => format!("切換深色 / 淺色主題 ({shortcut})"),
-            Self::Ja => format!("ダーク / ライトテーマ切替 ({shortcut})"),
-            Self::Ko => format!("다크 / 라이트 테마 전환 ({shortcut})"),
-        }
+        self.ui_fmt("theme_tip", &[("shortcut", shortcut)])
     }
 
     pub fn dark_label(self) -> &'static str {
@@ -410,17 +280,7 @@ impl Locale {
     }
 
     pub fn open_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => {
-                format!("Load local text or binary file ({shortcut}) — or drag & drop anywhere")
-            }
-            Self::ZhCn => format!("打开本地文本或二进制文件 ({shortcut})，或直接拖拽到窗口"),
-            Self::ZhTw => format!("開啟本機文字或二進位檔案 ({shortcut})，或直接拖曳到視窗"),
-            Self::Ja => {
-                format!("テキスト/バイナリファイルを開く ({shortcut}) またはドラッグ＆ドロップ")
-            }
-            Self::Ko => format!("로컬 텍스트/바이너리 파일 열기 ({shortcut}) 또는 드래그 앤 드롭"),
-        }
+        self.ui_fmt("open_tip", &[("shortcut", shortcut)])
     }
 
     pub fn clear_label(self) -> &'static str {
@@ -428,13 +288,7 @@ impl Locale {
     }
 
     pub fn clear_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Clear input buffer ({shortcut})"),
-            Self::ZhCn => format!("清空输入内容 ({shortcut})"),
-            Self::ZhTw => format!("清空輸入內容 ({shortcut})"),
-            Self::Ja => format!("入力バッファをクリア ({shortcut})"),
-            Self::Ko => format!("입력 내용 지우기 ({shortcut})"),
-        }
+        self.ui_fmt("clear_tip", &[("shortcut", shortcut)])
     }
 
     pub fn swap_label(self) -> &'static str {
@@ -450,13 +304,7 @@ impl Locale {
     }
 
     pub fn swap_flip_tool_tip(self, inv_id: &str) -> String {
-        match self {
-            Self::En => format!("Move Output → Input and flip to `{inv_id}`"),
-            Self::ZhCn => format!("将输出移至输入并切换到反向工具 `{inv_id}`"),
-            Self::ZhTw => format!("將輸出移至輸入並切換至反向工具 `{inv_id}`"),
-            Self::Ja => format!("出力を入力へ移し `{inv_id}` へ切り替え"),
-            Self::Ko => format!("출력을 입력으로 옮기고 `{inv_id}`로 전환"),
-        }
+        self.ui_fmt("swap_flip_tool_tip", &[("inv_id", inv_id)])
     }
 
     pub fn swap_flip_dir_tip(self) -> &'static str {
@@ -480,13 +328,7 @@ impl Locale {
     }
 
     pub fn save_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Export output buffer to file ({shortcut})"),
-            Self::ZhCn => format!("将输出结果保存到文件 ({shortcut})"),
-            Self::ZhTw => format!("將輸出結果儲存到檔案 ({shortcut})"),
-            Self::Ja => format!("出力結果をファイルに保存 ({shortcut})"),
-            Self::Ko => format!("출력 결과를 파일로 저장 ({shortcut})"),
-        }
+        self.ui_fmt("save_tip", &[("shortcut", shortcut)])
     }
 
     pub fn copy_label(self) -> &'static str {
@@ -498,13 +340,7 @@ impl Locale {
     }
 
     pub fn copy_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Copy output buffer ({shortcut})"),
-            Self::ZhCn => format!("复制输出结果 ({shortcut})"),
-            Self::ZhTw => format!("複製輸出結果 ({shortcut})"),
-            Self::Ja => format!("出力結果をコピー ({shortcut})"),
-            Self::Ko => format!("출력 결과 복사 ({shortcut})"),
-        }
+        self.ui_fmt("copy_tip", &[("shortcut", shortcut)])
     }
 
     pub fn run_label(self) -> &'static str {
@@ -512,13 +348,7 @@ impl Locale {
     }
 
     pub fn run_tip(self, shortcut: &str) -> String {
-        match self {
-            Self::En => format!("Execute tool immediately ({shortcut})"),
-            Self::ZhCn => format!("立即执行当前工具 ({shortcut})"),
-            Self::ZhTw => format!("立即執行目前工具 ({shortcut})"),
-            Self::Ja => format!("ツールを今すぐ実行 ({shortcut})"),
-            Self::Ko => format!("도구 즉시 실행 ({shortcut})"),
-        }
+        self.ui_fmt("run_tip", &[("shortcut", shortcut)])
     }
 
     pub fn running_status(self) -> &'static str {
@@ -530,23 +360,12 @@ impl Locale {
     }
 
     pub fn completed_in(self, ms: f64) -> String {
-        match self {
-            Self::En => format!("Completed in {ms:.2} ms"),
-            Self::ZhCn => format!("耗时 {ms:.2} ms"),
-            Self::ZhTw => format!("耗時 {ms:.2} ms"),
-            Self::Ja => format!("{ms:.2} ms で完了"),
-            Self::Ko => format!("{ms:.2} ms 완료"),
-        }
+        let formatted = format!("{ms:.2}");
+        self.ui_fmt("completed_in", &[("ms", &formatted)])
     }
 
     pub fn error_prefix(self, err: &str) -> String {
-        match self {
-            Self::En => format!("Error: {err}"),
-            Self::ZhCn => format!("错误：{err}"),
-            Self::ZhTw => format!("錯誤：{err}"),
-            Self::Ja => format!("エラー: {err}"),
-            Self::Ko => format!("오류: {err}"),
-        }
+        self.ui_fmt("error_prefix", &[("err", err)])
     }
 
     pub fn no_configurable_params(self) -> &'static str {
@@ -634,19 +453,11 @@ impl Locale {
     }
 
     pub fn smart_banner_msg(self, tool_name: &str, pct: f32) -> String {
-        match self {
-            Self::En => {
-                format!("Smart Detection: Clipboard looks like {tool_name} ({pct:.0}% confidence)")
-            }
-            Self::ZhCn => format!("智能识别：剪贴板内容匹配「{tool_name}」（置信度 {pct:.0}%）"),
-            Self::ZhTw => format!("智慧識別：剪貼簿內容符合「{tool_name}」（信心度 {pct:.0}%）"),
-            Self::Ja => {
-                format!("スマート検出: クリップボードは「{tool_name}」と一致（信頼度 {pct:.0}%）")
-            }
-            Self::Ko => {
-                format!("스마트 감지: 클립보드가 '{tool_name}'과(와) 일치합니다 ({pct:.0}%)")
-            }
-        }
+        let pct_str = format!("{pct:.0}");
+        self.ui_fmt(
+            "smart_banner_msg",
+            &[("tool_name", tool_name), ("pct", &pct_str)],
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -677,36 +488,28 @@ impl Locale {
         if self == Self::En {
             return core_default;
         }
-        let left = lookup_locale_static(self, &format!("two_pane.{tool_id}.left"))
+        let left = lookup_compound(self, "two_pane", tool_id, ".", "left")
             .or_else(|| lookup_locale_static(self, "two_pane.default.left"))
             .unwrap_or(core_default.0);
-        let right = lookup_locale_static(self, &format!("two_pane.{tool_id}.right"))
+        let right = lookup_compound(self, "two_pane", tool_id, ".", "right")
             .or_else(|| lookup_locale_static(self, "two_pane.default.right"))
             .unwrap_or(core_default.1);
-        let output = lookup_locale_static(self, &format!("two_pane.{tool_id}.output"))
+        let output = lookup_compound(self, "two_pane", tool_id, ".", "output")
             .or_else(|| lookup_locale_static(self, "two_pane.default.output"))
             .unwrap_or(core_default.2);
         (left, right, output)
     }
 
     pub fn lines_and_bytes(self, lines: usize, formatted_bytes: &str) -> String {
-        match self {
-            Self::En => format!("{lines} lines · {formatted_bytes}"),
-            Self::ZhCn => format!("{lines} 行 · {formatted_bytes}"),
-            Self::ZhTw => format!("{lines} 行 · {formatted_bytes}"),
-            Self::Ja => format!("{lines} 行 · {formatted_bytes}"),
-            Self::Ko => format!("{lines}줄 · {formatted_bytes}"),
-        }
+        let lines_str = lines.to_string();
+        self.ui_fmt(
+            "lines_and_bytes",
+            &[("lines", &lines_str), ("bytes", formatted_bytes)],
+        )
     }
 
     pub fn binary_badge(self, name: &str, size: &str) -> String {
-        match self {
-            Self::En => format!("Binary: {name} ({size})"),
-            Self::ZhCn => format!("二进制文件：{name} ({size})"),
-            Self::ZhTw => format!("二進位檔案：{name} ({size})"),
-            Self::Ja => format!("バイナリ: {name} ({size})"),
-            Self::Ko => format!("바이너리: {name} ({size})"),
-        }
+        self.ui_fmt("binary_badge", &[("name", name), ("size", size)])
     }
 
     pub fn detach_binary_tip(self) -> &'static str {
@@ -714,23 +517,11 @@ impl Locale {
     }
 
     pub fn highlighted_matches(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} highlighted matches"),
-            Self::ZhCn => format!("{count} 处高亮匹配"),
-            Self::ZhTw => format!("{count} 處高亮符合"),
-            Self::Ja => format!("{count} 件一致"),
-            Self::Ko => format!("{count}개 일치"),
-        }
+        self.ui_fmt_count("highlighted_matches", count)
     }
 
     pub fn hunks_label(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} hunks"),
-            Self::ZhCn => format!("{count} 处差异块"),
-            Self::ZhTw => format!("{count} 處差異塊"),
-            Self::Ja => format!("{count} ハンク"),
-            Self::Ko => format!("{count}개 변경 블록"),
-        }
+        self.ui_fmt_count("hunks_label", count)
     }
 
     pub fn virtualized_diff_view(self) -> &'static str {
@@ -750,13 +541,7 @@ impl Locale {
     }
 
     pub fn diff_error(self, err: &str) -> String {
-        match self {
-            Self::En => format!("Diff error: {err}"),
-            Self::ZhCn => format!("对比错误：{err}"),
-            Self::ZhTw => format!("比對錯誤：{err}"),
-            Self::Ja => format!("差分エラー: {err}"),
-            Self::Ko => format!("비교 오류: {err}"),
-        }
+        self.ui_fmt("diff_error", &[("err", err)])
     }
 
     pub fn buffers_identical(self) -> &'static str {
@@ -768,13 +553,7 @@ impl Locale {
     }
 
     pub fn input_placeholder(self, open_hint: &str) -> String {
-        match self {
-            Self::En => format!("Paste, type, or press {open_hint} to open a file..."),
-            Self::ZhCn => format!("粘贴、输入内容，或按 {open_hint} 打开文件（支持拖拽）..."),
-            Self::ZhTw => format!("貼上、輸入內容，或按 {open_hint} 開啟檔案（支援拖曳）..."),
-            Self::Ja => format!("入力・貼り付け、または {open_hint} でファイルを開く..."),
-            Self::Ko => format!("붙여넣기, 입력 또는 {open_hint}로 파일 열기..."),
-        }
+        self.ui_fmt("input_placeholder", &[("open_hint", open_hint)])
     }
 
     pub fn right_placeholder(self) -> &'static str {
@@ -790,13 +569,7 @@ impl Locale {
     // -------------------------------------------------------------------------
 
     pub fn palette_placeholder(self, count: usize) -> String {
-        match self {
-            Self::En => format!("Search {count} tools, aliases, or keywords..."),
-            Self::ZhCn => format!("搜索 {count} 个工具（支持中英文名称、ID、别名）..."),
-            Self::ZhTw => format!("搜尋 {count} 個工具（支援中英文名稱、ID、別名）..."),
-            Self::Ja => format!("{count} ツールを検索（日本語・英語・ID・エイリアス対応）..."),
-            Self::Ko => format!("{count}개 도구 검색 (한국어·영어·ID·별칭 지원)..."),
-        }
+        self.ui_fmt_count("palette_placeholder", count)
     }
 
     pub fn no_matching_tools(self) -> &'static str {
@@ -816,13 +589,7 @@ impl Locale {
     }
 
     pub fn palette_results(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} results"),
-            Self::ZhCn => format!("{count} 个结果"),
-            Self::ZhTw => format!("{count} 個結果"),
-            Self::Ja => format!("{count} 件"),
-            Self::Ko => format!("{count}개 결과"),
-        }
+        self.ui_fmt_count("palette_results", count)
     }
 
     // -------------------------------------------------------------------------
@@ -830,23 +597,11 @@ impl Locale {
     // -------------------------------------------------------------------------
 
     pub fn recipe_steps(self, count: usize) -> String {
-        match self {
-            Self::En => format!("Recipe Steps ({count})"),
-            Self::ZhCn => format!("流水线步骤 ({count})"),
-            Self::ZhTw => format!("流水線步驟 ({count})"),
-            Self::Ja => format!("ステップ ({count})"),
-            Self::Ko => format!("파이프라인 단계 ({count})"),
-        }
+        self.ui_fmt_count("recipe_steps", count)
     }
 
     pub fn pipeline_add_placeholder(self, count: usize) -> String {
-        match self {
-            Self::En => format!("+ Add any of {count} tools..."),
-            Self::ZhCn => format!("+ 添加任意工具（共 {count} 个）..."),
-            Self::ZhTw => format!("+ 新增任意工具（共 {count} 個）..."),
-            Self::Ja => format!("+ ツールを追加（全 {count} 種）..."),
-            Self::Ko => format!("+ 도구 추가 (총 {count}개)..."),
-        }
+        self.ui_fmt_count("pipeline_add_placeholder", count)
     }
 
     pub fn pipeline_search_placeholder(self) -> &'static str {
@@ -882,13 +637,11 @@ impl Locale {
     }
 
     pub fn pipeline_step_output(self, step_num: usize, tool_id: &str) -> String {
-        match self {
-            Self::En => format!("Step #{step_num} Intermediate Output ({tool_id})"),
-            Self::ZhCn => format!("步骤 #{step_num} 中间输出 ({tool_id})"),
-            Self::ZhTw => format!("步驟 #{step_num} 中間輸出 ({tool_id})"),
-            Self::Ja => format!("ステップ #{step_num} 中間出力 ({tool_id})"),
-            Self::Ko => format!("단계 #{step_num} 중간 출력 ({tool_id})"),
-        }
+        let step_str = step_num.to_string();
+        self.ui_fmt(
+            "pipeline_step_output",
+            &[("step_num", &step_str), ("tool_id", tool_id)],
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -924,23 +677,11 @@ impl Locale {
     }
 
     pub fn pinned_count(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} pinned"),
-            Self::ZhCn => format!("{count} 收藏"),
-            Self::ZhTw => format!("{count} 收藏"),
-            Self::Ja => format!("{count} 固定"),
-            Self::Ko => format!("{count} 고정"),
-        }
+        self.ui_fmt_count("pinned_count", count)
     }
 
     pub fn tools_mcp_count(self, count: usize) -> String {
-        match self {
-            Self::En => format!("{count} tools · MCP"),
-            Self::ZhCn => format!("{count} 工具 · MCP"),
-            Self::ZhTw => format!("{count} 工具 · MCP"),
-            Self::Ja => format!("{count} ツール · MCP"),
-            Self::Ko => format!("{count} 도구 · MCP"),
-        }
+        self.ui_fmt_count("tools_mcp_count", count)
     }
 
     pub fn idle_label(self) -> &'static str {
@@ -952,13 +693,7 @@ impl Locale {
     }
 
     pub fn in_out_bytes(self, in_b: &str, out_b: &str) -> String {
-        match self {
-            Self::En => format!("in {in_b} · out {out_b}"),
-            Self::ZhCn => format!("输入 {in_b} · 输出 {out_b}"),
-            Self::ZhTw => format!("輸入 {in_b} · 輸出 {out_b}"),
-            Self::Ja => format!("入力 {in_b} · 出力 {out_b}"),
-            Self::Ko => format!("입력 {in_b} · 출력 {out_b}"),
-        }
+        self.ui_fmt("in_out_bytes", &[("in_b", in_b), ("out_b", out_b)])
     }
 
     // -------------------------------------------------------------------------
@@ -969,30 +704,24 @@ impl Locale {
         if self == Self::En {
             return fallback;
         }
-        let key = format!("tool_name.{tool_id}");
-        lookup_locale_static(self, &key).unwrap_or(fallback)
+        lookup_prefixed(self, "tool_name", tool_id).unwrap_or(fallback)
     }
 
     pub fn tool_summary(self, tool_id: &str, fallback: &'static str) -> &'static str {
         if self == Self::En {
             return fallback;
         }
-        let key = format!("tool_summary.{tool_id}");
-        lookup_locale_static(self, &key).unwrap_or(fallback)
+        lookup_prefixed(self, "tool_summary", tool_id).unwrap_or(fallback)
     }
 
     pub fn option_label(self, key: &str, fallback: &'static str) -> &'static str {
         if self == Self::En {
             return fallback;
         }
-        {
-            let ctx_key = format!("option_label_ctx.{key}::{fallback}");
-            if let Some(v) = lookup_static_exact(self.code(), &ctx_key) {
-                return v;
-            }
+        if let Some(v) = lookup_compound(self, "option_label_ctx", key, "::", fallback) {
+            return v;
         }
-        let k = format!("option_label.{key}");
-        lookup_locale_static(self, &k).unwrap_or(fallback)
+        lookup_prefixed(self, "option_label", key).unwrap_or(fallback)
     }
 
     /// Returns a localized tooltip / placeholder description for a tool parameter option.
@@ -1000,12 +729,10 @@ impl Locale {
         if self == Self::En {
             return fallback;
         }
-        let ctx_key = format!("option_description_ctx.{key}::{fallback}");
-        if let Some(v) = lookup_static_exact(self.code(), &ctx_key) {
+        if let Some(v) = lookup_compound(self, "option_description_ctx", key, "::", fallback) {
             return v;
         }
-        let k = format!("option_description.{key}");
-        lookup_locale_static(self, &k).unwrap_or(fallback)
+        lookup_prefixed(self, "option_description", key).unwrap_or(fallback)
     }
 
     pub fn option_search_placeholder(self) -> &'static str {
@@ -1018,8 +745,7 @@ impl Locale {
         if self == Self::En {
             return choice;
         }
-        let k = format!("option_choice.{choice}");
-        lookup_locale_static(self, &k).unwrap_or(choice)
+        lookup_prefixed(self, "option_choice", choice).unwrap_or(choice)
     }
 
     /// Localizes common `ferkit-core` error prefixes / phrases for non-English desktop users
@@ -1302,13 +1028,7 @@ impl Locale {
     }
 
     pub fn wrap_tip(self, key: &str) -> String {
-        match self {
-            Self::En => format!("Toggle Soft Wrap ({key})"),
-            Self::ZhCn => format!("切换自动换行 ({key})"),
-            Self::ZhTw => format!("切換自動換行 ({key})"),
-            Self::Ja => format!("自動折り返し切替 ({key})"),
-            Self::Ko => format!("자동 줄 바꿈 전환 ({key})"),
-        }
+        self.ui_fmt("wrap_tip", &[("key", key)])
     }
 
     pub fn preview_label(self) -> &'static str {
@@ -1336,23 +1056,11 @@ impl Locale {
     }
 
     pub fn recents_label(self, count: usize) -> String {
-        match self {
-            Self::En => format!("RECENT ({count})"),
-            Self::ZhCn => format!("最近使用 ({count})"),
-            Self::ZhTw => format!("最近使用 ({count})"),
-            Self::Ja => format!("最近使用 ({count})"),
-            Self::Ko => format!("최근 사용 ({count})"),
-        }
+        self.ui_fmt_count("recents_label", count)
     }
 
     pub fn saved_recipes_label(self, count: usize) -> String {
-        match self {
-            Self::En => format!("Saved Recipes ({count})"),
-            Self::ZhCn => format!("已保存配方 ({count})"),
-            Self::ZhTw => format!("已儲存配方 ({count})"),
-            Self::Ja => format!("保存済みレシピ ({count})"),
-            Self::Ko => format!("저장된 레시피 ({count})"),
-        }
+        self.ui_fmt_count("saved_recipes_label", count)
     }
 
     pub fn recipe_name_placeholder(self) -> &'static str {
@@ -1368,58 +1076,25 @@ impl Locale {
     }
 
     pub fn binary_placeholder(self, name: &str, size: &str, path_display: &str) -> String {
-        match self {
-            Self::En => format!(
-                "[Binary file attached: {name} ({size})]\nPath: {path_display}\n\nFerKit passes raw bytes directly to the active tool (QR Decode, Image Inspect, Hash, Base64/Hex Encode, Gzip/Zstd, Hexdump).\nEdit or clear this buffer to detach and return to text input."
-            ),
-            Self::ZhCn => format!(
-                "[已附加二进制文件：{name} ({size})]\n路径：{path_display}\n\nFerKit 会将原始字节流直接传给当前工具（二维码解析、图片检查、哈希、Base64/Hex 编码、Gzip/Zstd 压缩、Hexdump）。\n编辑或清空此区域即可解除附加并恢复文本输入。"
-            ),
-            Self::ZhTw => format!(
-                "[已附加二進位檔案：{name} ({size})]\n路徑：{path_display}\n\nFerKit 會將原始位元組直接傳給目前工具（QR 解析、圖片檢查、雜湊、Base64/Hex 編碼、Gzip/Zstd 壓縮、Hexdump）。\n編輯或清空此區域即可解除附加並恢復文字輸入。"
-            ),
-            Self::Ja => format!(
-                "[バイナリファイルを添付済み: {name} ({size})]\nパス: {path_display}\n\nFerKit は生バイト列をそのまま現在のツール（QR デコード、画像検査、ハッシュ、Base64/Hex、Gzip/Zstd、Hexdump）に渡します。\n編集またはクリアすると添付を解除してテキスト入力に戻ります。"
-            ),
-            Self::Ko => format!(
-                "[바이너리 파일 첨부됨: {name} ({size})]\n경로: {path_display}\n\nFerKit이 원본 바이트를 현재 도구(QR 디코드, 이미지 검사, 해시, Base64/Hex, Gzip/Zstd, Hexdump)에 직접 전달합니다.\n이 영역을 편집하거나 지우면 첨부가 해제되고 텍스트 입력으로 돌아갑니다."
-            ),
-        }
+        self.ui_fmt(
+            "binary_placeholder",
+            &[("name", name), ("size", size), ("path", path_display)],
+        )
     }
 
     pub fn font_zoom_dec_tip(self, key: &str) -> String {
-        match self {
-            Self::En => format!("Decrease Font Size ({key})"),
-            Self::ZhCn => format!("缩小字号 ({key})"),
-            Self::ZhTw => format!("縮小字級 ({key})"),
-            Self::Ja => format!("文字を小さく ({key})"),
-            Self::Ko => format!("글꼴 축소 ({key})"),
-        }
+        self.ui_fmt("font_zoom_dec_tip", &[("key", key)])
     }
 
     pub fn font_zoom_reset_tip(self, key: &str) -> String {
-        match self {
-            Self::En => format!("Reset Font Size ({key})"),
-            Self::ZhCn => format!("重置默认字号 ({key})"),
-            Self::ZhTw => format!("重設預設字級 ({key})"),
-            Self::Ja => format!("文字サイズをリセット ({key})"),
-            Self::Ko => format!("글꼴 크기 초기화 ({key})"),
-        }
+        self.ui_fmt("font_zoom_reset_tip", &[("key", key)])
     }
 
     pub fn font_zoom_inc_tip(self, key: &str) -> String {
-        match self {
-            Self::En => format!("Increase Font Size ({key})"),
-            Self::ZhCn => format!("放大字号 ({key})"),
-            Self::ZhTw => format!("放大字級 ({key})"),
-            Self::Ja => format!("文字を大きく ({key})"),
-            Self::Ko => format!("글꼴 확대 ({key})"),
-        }
+        self.ui_fmt("font_zoom_inc_tip", &[("key", key)])
     }
 }
 
-/// Checks if a search query matches ANY localized name or summary of `tool_id`
-/// (enables typing Chinese/Japanese/Korean keywords in `Cmd+K` regardless of active locale).
 fn lookup_static_exact(locale_code: &str, key: &str) -> Option<&'static str> {
     match crate::_rust_i18n_backend().translate(locale_code, key)? {
         std::borrow::Cow::Borrowed(s) => Some(s),
@@ -1437,16 +1112,71 @@ fn lookup_locale_static(locale: Locale, key: &str) -> Option<&'static str> {
     None
 }
 
+/// Zero-heap-allocation lookup for `"{prefix}.{key}"` using a 128-byte stack buffer,
+/// falling back to a heap `String` only when the combined key exceeds 128 bytes.
+fn lookup_prefixed_exact(locale_code: &str, prefix: &str, key: &str) -> Option<&'static str> {
+    let total = prefix.len() + 1 + key.len();
+    if total <= 128 {
+        let mut buf = [0u8; 128];
+        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        buf[prefix.len()] = b'.';
+        buf[prefix.len() + 1..total].copy_from_slice(key.as_bytes());
+        if let Ok(full) = std::str::from_utf8(&buf[..total]) {
+            return lookup_static_exact(locale_code, full);
+        }
+    }
+    let full = format!("{prefix}.{key}");
+    lookup_static_exact(locale_code, &full)
+}
+
+fn lookup_prefixed(locale: Locale, prefix: &str, key: &str) -> Option<&'static str> {
+    if let Some(v) = lookup_prefixed_exact(locale.code(), prefix, key) {
+        return Some(v);
+    }
+    if locale == Locale::ZhTw {
+        return lookup_prefixed_exact(Locale::ZhCn.code(), prefix, key);
+    }
+    None
+}
+
+/// Zero-heap-allocation lookup for `"{prefix}.{part1}{sep}{part2}"` using a 192-byte stack buffer,
+/// falling back to a heap `String` only when the combined key exceeds 192 bytes.
+fn lookup_compound(
+    locale: Locale,
+    prefix: &str,
+    part1: &str,
+    sep: &str,
+    part2: &str,
+) -> Option<&'static str> {
+    let total = prefix.len() + 1 + part1.len() + sep.len() + part2.len();
+    if total <= 192 {
+        let mut buf = [0u8; 192];
+        let mut pos = 0;
+        buf[pos..pos + prefix.len()].copy_from_slice(prefix.as_bytes());
+        pos += prefix.len();
+        buf[pos] = b'.';
+        pos += 1;
+        buf[pos..pos + part1.len()].copy_from_slice(part1.as_bytes());
+        pos += part1.len();
+        buf[pos..pos + sep.len()].copy_from_slice(sep.as_bytes());
+        pos += sep.len();
+        buf[pos..pos + part2.len()].copy_from_slice(part2.as_bytes());
+        if let Ok(full) = std::str::from_utf8(&buf[..total]) {
+            return lookup_locale_static(locale, full);
+        }
+    }
+    let full = format!("{prefix}.{part1}{sep}{part2}");
+    lookup_locale_static(locale, &full)
+}
+
 /// Returns all localized names and summaries for `tool_id` across non-English locales.
 pub fn localized_search_texts(tool_id: &str) -> Vec<&'static str> {
-    let name_key = format!("tool_name.{tool_id}");
-    let summary_key = format!("tool_summary.{tool_id}");
     let mut out = Vec::with_capacity(8);
     for locale in [Locale::ZhCn, Locale::ZhTw, Locale::Ja, Locale::Ko] {
-        if let Some(v) = lookup_static_exact(locale.code(), &name_key) {
+        if let Some(v) = lookup_prefixed(locale, "tool_name", tool_id) {
             out.push(v);
         }
-        if let Some(v) = lookup_static_exact(locale.code(), &summary_key) {
+        if let Some(v) = lookup_prefixed(locale, "tool_summary", tool_id) {
             out.push(v);
         }
     }
@@ -1465,6 +1195,48 @@ pub fn tool_matches_localized_query(tool_id: &str, query_lower: &str) -> bool {
 mod tests {
     use super::*;
     use ferkit_core::ToolRegistry;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn parse_locale_yaml_sections(
+        raw: &str,
+        locale_name: &str,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut sections: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut current_section: Option<String> = None;
+        for (line_idx, line) in raw.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if !line.starts_with(' ') && trimmed.ends_with(':') {
+                let sec = trimmed.trim_end_matches(':').to_owned();
+                let prev = sections.insert(sec.clone(), BTreeSet::new());
+                assert!(
+                    prev.is_none(),
+                    "duplicate top-level section `{sec}` in locales/{locale_name}.yml at line {}",
+                    line_idx + 1
+                );
+                current_section = Some(sec);
+                continue;
+            }
+            if let Some(sec) = current_section.as_deref() {
+                if let Some(rest) = trimmed.strip_prefix('"') {
+                    if let Some((key, _)) = rest.split_once("\":") {
+                        let inserted = sections
+                            .get_mut(sec)
+                            .expect("section exists")
+                            .insert(key.to_owned());
+                        assert!(
+                            inserted,
+                            "duplicate key `{sec}.{key}` in locales/{locale_name}.yml at line {}",
+                            line_idx + 1
+                        );
+                    }
+                }
+            }
+        }
+        sections
+    }
 
     #[test]
     fn i18n_coverage_all_tools_and_options() {
@@ -1520,10 +1292,88 @@ mod tests {
                 "ui.settings_clipboard_auto",
                 "ui.pipeline_toolbar_hint",
                 "ui.pipeline_summary",
+                "ui.key_capture",
             ] {
                 assert!(
                     backend.translate(code, key).is_some(),
                     "missing `{key}` in locales/{code}.yml"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn locale_yaml_key_sets_aligned() {
+        let locale_files = [
+            ("en", include_str!("../locales/en.yml")),
+            ("zh-CN", include_str!("../locales/zh-CN.yml")),
+            ("zh-TW", include_str!("../locales/zh-TW.yml")),
+            ("ja", include_str!("../locales/ja.yml")),
+            ("ko", include_str!("../locales/ko.yml")),
+        ];
+        let parsed: Vec<(&str, BTreeMap<String, BTreeSet<String>>)> = locale_files
+            .into_iter()
+            .map(|(code, raw)| (code, parse_locale_yaml_sections(raw, code)))
+            .collect();
+
+        let en_sections = &parsed[0].1;
+        for section in [
+            "ui",
+            "category",
+            "quick_step",
+            "two_pane",
+            "option_label_ctx",
+        ] {
+            let expected = en_sections
+                .get(section)
+                .unwrap_or_else(|| panic!("missing section `{section}` in locales/en.yml"));
+            assert!(
+                !expected.is_empty(),
+                "section `{section}` should not be empty"
+            );
+            for (code, sections) in &parsed[1..] {
+                let actual = sections
+                    .get(section)
+                    .unwrap_or_else(|| panic!("missing section `{section}` in locales/{code}.yml"));
+                assert_eq!(
+                    actual, expected,
+                    "section `{section}` key set mismatch between en.yml and {code}.yml"
+                );
+            }
+        }
+
+        for (code, sections) in &parsed {
+            let ui = &sections["ui"];
+            assert!(
+                ui.contains("key_capture"),
+                "missing ui.key_capture in {code}.yml"
+            );
+            for dead in ["code", "native_name", "short_badge"] {
+                assert!(
+                    !ui.contains(dead),
+                    "dead key ui.{dead} should be removed from {code}.yml"
+                );
+            }
+        }
+
+        for locale in Locale::ALL {
+            for cat in ToolCategory::ALL {
+                assert!(!locale.category_name(cat).is_empty());
+            }
+            for rendered in [
+                locale.offline_tools_mcp(162),
+                locale.favorites_label(3),
+                locale.search_tools_hint(162),
+                locale.smart_banner_msg("JSON", 95.0),
+                locale.completed_in(1.25),
+                locale.binary_placeholder("a.png", "4 KB", "/tmp/a.png"),
+                locale.wrap_tip("Alt+Z"),
+                locale.font_zoom_inc_tip("Cmd++"),
+            ] {
+                assert!(
+                    !rendered.contains("%{"),
+                    "unreplaced placeholder in `{rendered}` for locale {}",
+                    locale.code()
                 );
             }
         }
