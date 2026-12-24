@@ -74,7 +74,7 @@ impl Tool for HarSanitizeTool {
     fn detect(&self, sample: &str) -> Confidence {
         let s = sample.trim();
         if s.starts_with('{') && s.contains("\"log\"") && s.contains("\"entries\"") {
-            return Confidence::new(0.92);
+            return Confidence::new(0.95);
         }
         Confidence::NONE
     }

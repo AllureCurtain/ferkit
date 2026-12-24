@@ -43,12 +43,15 @@ impl Tool for JsonRepairTool {
         if s.len() < 4 {
             return Confidence::NONE;
         }
-        // If already strict valid JSON, let `json-format` win
-        if serde_json::from_str::<Value>(s).is_ok() {
-            return Confidence::NONE;
-        }
         let looks_fenced = s.contains("```json") || s.contains("```JSON");
         let starts_jsonish = s.starts_with('{') || s.starts_with('[');
+        if !looks_fenced && !starts_jsonish {
+            return Confidence::NONE;
+        }
+        // If already strict valid JSON, let `json-format` win without building a Value DOM.
+        if starts_jsonish && serde_json::from_str::<serde::de::IgnoredAny>(s).is_ok() {
+            return Confidence::NONE;
+        }
         if looks_fenced
             || (starts_jsonish
                 && (s.contains("//")
@@ -59,7 +62,7 @@ impl Tool for JsonRepairTool {
                     || s.contains("None")
                     || s.ends_with(",}")
                     || s.ends_with(",]")
-                    || !s.ends_with('}') && !s.ends_with(']')))
+                    || (!s.ends_with('}') && !s.ends_with(']'))))
         {
             return Confidence::new(0.84);
         }

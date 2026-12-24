@@ -43,6 +43,9 @@ impl Tool for YamlDiffTool {
     fn is_two_pane(&self) -> bool {
         true
     }
+    fn supports_change_jump(&self) -> bool {
+        true
+    }
     fn sample_input(&self) -> Option<ToolSample> {
         Some(ToolSample::pair("a: 1", "a: '1'"))
     }

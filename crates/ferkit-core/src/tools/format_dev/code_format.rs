@@ -160,23 +160,13 @@ impl Tool for CodeFormatTool {
                     .build(&parsed.program)
                     .code
             }
-            ("scss", "pretty" | "minify") => {
+            ("scss", "pretty") => {
                 let mut opts = malva::config::FormatOptions::default();
                 opts.layout.indent_width = indent;
-                let pretty = malva::format_text(&raw, malva::Syntax::Scss, &opts)
-                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
-                if mode == "minify" {
-                    // Keep newlines terminating SCSS line comments and spaces around operators.
-                    pretty
-                        .lines()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                } else {
-                    pretty
-                }
+                malva::format_text(&raw, malva::Syntax::Scss, &opts)
+                    .map_err(|e| ToolError::InvalidInput(e.to_string()))?
             }
+            ("scss", "minify") => minify_scss(&raw, cancel)?,
             ("css", "pretty") => format_css(&raw, indent, cancel)?,
             ("css", "minify") => minify_css(&raw, cancel)?,
             ("html", "pretty") => format_html(&raw, indent, cancel)?,
@@ -197,13 +187,14 @@ impl Tool for CodeFormatTool {
             }
         };
 
+        let output_bytes = result.len();
         Ok(ToolOutput::with_structured(
-            result.clone(),
+            result,
             json!({
                 "language": lang,
                 "mode": mode,
                 "input_bytes": raw.len(),
-                "output_bytes": result.len(),
+                "output_bytes": output_bytes,
             }),
         ))
     }
@@ -331,10 +322,10 @@ fn format_css(src: &str, indent_size: usize, cancel: &CancellationToken) -> Tool
                 push_indent(&mut out, depth);
             }
             ':' if depth > 0 && paren_depth == 0 => {
-                // Keep pseudo-selectors (`::before`, `:hover`) compact if not inside declaration
+                // Keep pseudo-selectors (`::before`, `:hover`) compact inside nested rules (e.g. `@media`).
                 out.push(':');
                 let next_is_colon = char_at(src, i + 1) == Some(':');
-                if !next_is_colon {
+                if !next_is_colon && !css_colon_is_selector(src, i + 1) {
                     out.push(' ');
                 }
             }
@@ -361,10 +352,67 @@ fn format_css(src: &str, indent_size: usize, cancel: &CancellationToken) -> Tool
         .to_owned())
 }
 
+/// Looks ahead from just after `:` to distinguish nested selectors (`a:hover { ... }`) from
+/// property declarations (`color: red;`). Returns `true` when the next top-level delimiter is `{`.
+fn css_colon_is_selector(src: &str, after_colon: usize) -> bool {
+    let mut j = after_colon;
+    let mut in_quote: Option<char> = None;
+    let mut paren_depth = 0usize;
+    while let Some(c) = char_at(src, j) {
+        if let Some(q) = in_quote {
+            j += c.len_utf8();
+            if c == '\\' {
+                if let Some(esc) = char_at(src, j) {
+                    j += esc.len_utf8();
+                }
+            } else if c == q {
+                in_quote = None;
+            }
+            continue;
+        }
+        if c == '/' && src.get(j..).is_some_and(|s| s.starts_with("/*")) {
+            j += 2;
+            if let Some(end_rel) = src[j..].find("*/") {
+                j += end_rel + 2;
+            } else {
+                return false;
+            }
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            in_quote = Some(c);
+            j += 1;
+            continue;
+        }
+        match c {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '{' if paren_depth == 0 => return true,
+            ';' | '}' if paren_depth == 0 => return false,
+            _ => {}
+        }
+        j += c.len_utf8();
+    }
+    false
+}
+
 fn minify_css(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
+    minify_stylesheet(src, false, cancel)
+}
+
+fn minify_scss(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
+    minify_stylesheet(src, true, cancel)
+}
+
+fn minify_stylesheet(
+    src: &str,
+    strip_line_comments: bool,
+    cancel: &CancellationToken,
+) -> ToolResult<String> {
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
     let mut in_quote: Option<char> = None;
+    let mut paren_depth = 0usize;
     let mut steps = 0usize;
 
     while let Some(c) = char_at(src, i) {
@@ -395,6 +443,21 @@ fn minify_css(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
             }
             continue;
         }
+        // SCSS `//` single-line comments (avoid stripping `https://` inside `url(...)`).
+        if strip_line_comments
+            && c == '/'
+            && src.get(i..).is_some_and(|s| s.starts_with("//"))
+            && !(paren_depth > 0 && out.ends_with(':'))
+        {
+            i += 2;
+            while let Some(ch) = char_at(src, i) {
+                if ch == '\n' || ch == '\r' {
+                    break;
+                }
+                i += ch.len_utf8();
+            }
+            continue;
+        }
         if c == '"' || c == '\'' {
             in_quote = Some(c);
             out.push(c);
@@ -403,20 +466,35 @@ fn minify_css(src: &str, cancel: &CancellationToken) -> ToolResult<String> {
         }
         if c.is_ascii_whitespace() {
             let prev = out.chars().last().unwrap_or(' ');
-            if !matches!(
-                prev,
-                ' ' | '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | '('
-            ) {
+            let skip_after_prev = if paren_depth > 0 {
+                matches!(prev, ' ' | '(' | ',')
+            } else {
+                matches!(
+                    prev,
+                    ' ' | '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | '('
+                )
+            };
+            if !skip_after_prev {
                 out.push(' ');
             }
             i += 1;
             continue;
         }
-        if matches!(c, '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | ')') && out.ends_with(' ') {
+        let strip_before_c = if paren_depth > 0 {
+            matches!(c, ',' | ')')
+        } else {
+            matches!(c, '{' | '}' | ':' | ';' | ',' | '>' | '+' | '~' | ')')
+        };
+        if strip_before_c && out.ends_with(' ') {
             out.pop();
         }
         if c == '}' && out.ends_with(';') {
             out.pop();
+        }
+        if c == '(' {
+            paren_depth += 1;
+        } else if c == ')' {
+            paren_depth = paren_depth.saturating_sub(1);
         }
         out.push(c);
         i += c.len_utf8();

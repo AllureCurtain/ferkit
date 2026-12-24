@@ -74,6 +74,9 @@ impl Tool for FileCompareTool {
     fn accepts_binary_pair(&self) -> bool {
         true
     }
+    fn supports_change_jump(&self) -> bool {
+        true
+    }
     fn two_pane_labels(&self) -> (&'static str, &'static str, &'static str) {
         ("Left file", "Right file", "Byte differences")
     }

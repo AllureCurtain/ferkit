@@ -181,8 +181,17 @@ impl Tool for Base64DecodeTool {
         if !valid_chars {
             return Confidence::NONE;
         }
-        if let Ok(bytes) = decode_base64_auto(s) {
-            if let Ok(decoded) = std::str::from_utf8(&bytes) {
+        let prefix_len = if s.len() > 512 { 512 & !3 } else { s.len() };
+        let prefix = &s[..prefix_len];
+        if let Ok(bytes) = decode_base64_auto(prefix) {
+            let valid_prefix = match std::str::from_utf8(&bytes) {
+                Ok(valid) => Some(valid),
+                Err(err) if err.error_len().is_none() && prefix_len < s.len() => {
+                    std::str::from_utf8(&bytes[..err.valid_up_to()]).ok()
+                }
+                Err(_) => None,
+            };
+            if let Some(decoded) = valid_prefix {
                 if !decoded.is_empty()
                     && decoded
                         .chars()
@@ -438,7 +447,20 @@ impl Tool for UrlDecodeTool {
 
     fn detect(&self, sample: &str) -> Confidence {
         let s = sample.trim();
-        let bytes = s.as_bytes();
+        let mut limit = s.len().min(1024);
+        while limit > 0 && !s.is_char_boundary(limit) {
+            limit -= 1;
+        }
+        if limit < s.len() {
+            let raw = s.as_bytes();
+            if limit >= 1 && raw[limit - 1] == b'%' {
+                limit -= 1;
+            } else if limit >= 2 && raw[limit - 2] == b'%' {
+                limit -= 2;
+            }
+        }
+        let prefix = &s[..limit];
+        let bytes = prefix.as_bytes();
         let mut pct_hits = 0usize;
         let mut i = 0;
         while i + 2 < bytes.len() {
@@ -452,12 +474,35 @@ impl Tool for UrlDecodeTool {
                 i += 1;
             }
         }
-        let has_single_pct = pct_hits == 1 && !s.contains(' ') && s.len() >= 12;
-        if (pct_hits >= 2 || has_single_pct) && urlencoding::decode(s).is_ok() {
-            Confidence::new(0.80)
-        } else {
-            Confidence::NONE
+        let has_single_pct = pct_hits == 1 && !prefix.contains(' ') && s.len() >= 12;
+        if pct_hits >= 2 || has_single_pct {
+            let decode_ok = if limit < s.len() {
+                let mut end = prefix.len();
+                let mut ok = urlencoding::decode(&prefix[..end]).is_ok();
+                for _ in 0..3 {
+                    if ok || end < 3 {
+                        break;
+                    }
+                    let pb = prefix.as_bytes();
+                    if pb[end - 3] == b'%'
+                        && pb[end - 2].is_ascii_hexdigit()
+                        && pb[end - 1].is_ascii_hexdigit()
+                    {
+                        end -= 3;
+                        ok = urlencoding::decode(&prefix[..end]).is_ok();
+                    } else {
+                        break;
+                    }
+                }
+                ok
+            } else {
+                urlencoding::decode(prefix).is_ok()
+            };
+            if decode_ok {
+                return Confidence::new(0.80);
+            }
         }
+        Confidence::NONE
     }
 
     fn sample_input(&self) -> Option<ToolSample> {

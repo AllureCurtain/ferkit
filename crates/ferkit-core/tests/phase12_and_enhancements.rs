@@ -1077,8 +1077,10 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
         &[("language", "scss"), ("mode", "minify")],
     )
     .unwrap();
-    assert!(scss_min.text.contains("// brand comment\n"));
-    assert!(scss_min.text.len() <= scss_pretty.text.len());
+    assert!(!scss_min.text.contains("// brand comment"));
+    assert!(scss_min.text.contains("$accent:#2563eb;"));
+    assert!(scss_min.text.contains("&:hover"));
+    assert!(scss_min.text.len() < scss_pretty.text.len());
 }
 
 #[test]

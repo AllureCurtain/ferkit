@@ -31,6 +31,9 @@ impl Tool for OpenApiDiffTool {
     fn is_two_pane(&self) -> bool {
         true
     }
+    fn supports_change_jump(&self) -> bool {
+        true
+    }
     fn options_schema(&self) -> Vec<OptionSpec> {
         vec![OptionSpec::select_opt(
             "output",
@@ -64,24 +67,85 @@ impl Tool for OpenApiDiffTool {
             visited: 0,
             bytes: 0,
         };
-        for path in keys(&old["paths"], &new["paths"]).filter(|p| p.starts_with('/')) {
+
+        let old_paths = indexed_paths(&old["paths"]);
+        let new_paths = indexed_paths(&new["paths"]);
+        let templates: BTreeSet<&str> = old_paths
+            .keys()
+            .chain(new_paths.keys())
+            .map(String::as_str)
+            .collect();
+
+        for template in templates {
             cancel.check()?;
-            diff.path = path;
-            let a = resolve(&old, &old["paths"][path])?;
-            let b = resolve(&new, &new["paths"][path])?;
-            for method in METHODS {
-                diff.method = method;
-                let pointer = format!("/paths/{}/{method}", escape(path));
-                match (a.get(method), b.get(method)) {
-                    (Some(before), Some(after)) => diff.operation(a, b, before, after, &pointer)?,
-                    (Some(before), None) => {
-                        diff.record("operation-removed", true, &pointer, before, &Value::Null)?
+            match (old_paths.get(template), new_paths.get(template)) {
+                (Some((old_path, old_params)), Some((new_path, new_params))) => {
+                    diff.path = new_path;
+                    let mut param_renames: BTreeMap<String, String> = BTreeMap::new();
+                    for (old_p, new_p) in old_params.iter().zip(new_params.iter()) {
+                        if old_p != new_p {
+                            param_renames.insert(old_p.clone(), new_p.clone());
+                            diff.method = "";
+                            let path_ptr = format!("/paths/{}", escape(new_path));
+                            diff.record(
+                                "path-parameter-renamed",
+                                false,
+                                &path_ptr,
+                                &json!(old_p),
+                                &json!(new_p),
+                            )?;
+                        }
                     }
-                    (None, Some(after)) => {
-                        diff.record("operation-added", false, &pointer, &Value::Null, after)?
+                    let a = resolve(&old, &old["paths"][*old_path])?;
+                    let b = resolve(&new, &new["paths"][*new_path])?;
+                    for method in METHODS {
+                        diff.method = method;
+                        let pointer = format!("/paths/{}/{method}", escape(new_path));
+                        match (a.get(method), b.get(method)) {
+                            (Some(before), Some(after)) => {
+                                diff.operation(a, b, before, after, &pointer, &param_renames)?
+                            }
+                            (Some(before), None) => diff.record(
+                                "operation-removed",
+                                true,
+                                &pointer,
+                                before,
+                                &Value::Null,
+                            )?,
+                            (None, Some(after)) => diff.record(
+                                "operation-added",
+                                false,
+                                &pointer,
+                                &Value::Null,
+                                after,
+                            )?,
+                            _ => {}
+                        }
                     }
-                    _ => {}
                 }
+                (Some((old_path, _)), None) => {
+                    diff.path = old_path;
+                    let a = resolve(&old, &old["paths"][*old_path])?;
+                    for method in METHODS {
+                        if let Some(before) = a.get(method) {
+                            diff.method = method;
+                            let pointer = format!("/paths/{}/{method}", escape(old_path));
+                            diff.record("operation-removed", true, &pointer, before, &Value::Null)?;
+                        }
+                    }
+                }
+                (None, Some((new_path, _))) => {
+                    diff.path = new_path;
+                    let b = resolve(&new, &new["paths"][*new_path])?;
+                    for method in METHODS {
+                        if let Some(after) = b.get(method) {
+                            diff.method = method;
+                            let pointer = format!("/paths/{}/{method}", escape(new_path));
+                            diff.record("operation-added", false, &pointer, &Value::Null, after)?;
+                        }
+                    }
+                }
+                (None, None) => {}
             }
         }
         let breaking = diff
@@ -126,6 +190,43 @@ fn parse(text: &str) -> ToolResult<Value> {
     }
     Ok(doc)
 }
+
+/// Normalizes OpenAPI path template parameter names (`/pets/{id}` -> `("/pets/{}", ["id"])`)
+/// so renaming a path variable does not look like removing and adding an endpoint.
+fn normalize_path_template(path: &str) -> (String, Vec<String>) {
+    let mut norm = String::with_capacity(path.len());
+    let mut params = Vec::new();
+    let mut rest = path;
+    while let Some(open) = rest.find('{') {
+        norm.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        if let Some(close) = after_open.find('}') {
+            params.push(after_open[..close].to_owned());
+            norm.push_str("{}");
+            rest = &after_open[close + 1..];
+        } else {
+            norm.push_str(&rest[open..]);
+            rest = "";
+            break;
+        }
+    }
+    norm.push_str(rest);
+    (norm, params)
+}
+
+fn indexed_paths(paths: &Value) -> BTreeMap<String, (&str, Vec<String>)> {
+    let mut map = BTreeMap::new();
+    if let Some(obj) = paths.as_object() {
+        for key in obj.keys() {
+            if key.starts_with('/') {
+                let (norm, params) = normalize_path_template(key);
+                map.insert(norm, (key.as_str(), params));
+            }
+        }
+    }
+    map
+}
+
 fn keys<'a>(a: &'a Value, b: &'a Value) -> impl Iterator<Item = &'a str> {
     [a, b]
         .into_iter()
@@ -193,6 +294,18 @@ fn parameters<'a>(
     Ok(result)
 }
 
+fn effective_security<'a>(doc: &'a Value, op: &'a Value) -> Option<&'a Value> {
+    op.get("security").or_else(|| doc.get("security"))
+}
+
+fn security_requirements(sec: Option<&Value>) -> BTreeSet<String> {
+    sec.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(Value::to_string)
+        .collect()
+}
+
 struct Comparison<'a> {
     old: &'a Value,
     new: &'a Value,
@@ -230,12 +343,55 @@ impl<'a> Comparison<'a> {
         a: &'a Value,
         b: &'a Value,
         ptr: &str,
+        param_renames: &BTreeMap<String, String>,
     ) -> ToolResult<()> {
+        let old_dep = a["deprecated"] == true;
+        let new_dep = b["deprecated"] == true;
+        if old_dep != new_dep {
+            self.record(
+                "deprecated-changed",
+                false,
+                &format!("{ptr}/deprecated"),
+                &json!(old_dep),
+                &json!(new_dep),
+            )?;
+        }
+
+        let old_sec_val = effective_security(self.old, a);
+        let new_sec_val = effective_security(self.new, b);
+        let old_sec = security_requirements(old_sec_val);
+        let new_sec = security_requirements(new_sec_val);
+        if old_sec != new_sec {
+            let old_open = old_sec.is_empty() || old_sec.contains("{}");
+            let new_open = new_sec.is_empty() || new_sec.contains("{}");
+            let breaking = !new_open && (old_open || !old_sec.is_subset(&new_sec));
+            self.record(
+                "security-changed",
+                breaking,
+                &format!("{ptr}/security"),
+                old_sec_val.unwrap_or(&Value::Null),
+                new_sec_val.unwrap_or(&Value::Null),
+            )?;
+        }
+
         let left = parameters(self.old, old_path, a, ptr)?;
         let right = parameters(self.new, new_path, b, ptr)?;
+        let mut matched_right: BTreeSet<(&str, String)> = BTreeSet::new();
         for (key, (before, path)) in &left {
             self.cancel.check()?;
-            if let Some((after, target)) = right.get(key) {
+            let mapped_key = if key.0 == "path" {
+                (
+                    key.0,
+                    param_renames
+                        .get(&key.1)
+                        .cloned()
+                        .unwrap_or_else(|| key.1.clone()),
+                )
+            } else {
+                key.clone()
+            };
+            if let Some((after, target)) = right.get(&mapped_key) {
+                matched_right.insert(mapped_key);
                 self.required(before, after, target, "parameter-required-changed")?;
                 self.schema(
                     &before["schema"],
@@ -250,7 +406,7 @@ impl<'a> Comparison<'a> {
             }
         }
         for (key, (after, path)) in &right {
-            if !left.contains_key(key) {
+            if !matched_right.contains(key) {
                 self.record(
                     "parameter-added",
                     after["required"] == true || key.0 == "path",
@@ -391,6 +547,33 @@ impl<'a> Comparison<'a> {
                 &json!(new_null),
             )?;
         }
+        let old_fmt = a["format"].as_str();
+        let new_fmt = b["format"].as_str();
+        if old_fmt != new_fmt {
+            let breaking = if request {
+                new_fmt.is_some()
+            } else {
+                old_fmt.is_some()
+            };
+            self.record(
+                "format-changed",
+                breaking,
+                &format!("{ptr}/format"),
+                &a["format"],
+                &b["format"],
+            )?;
+        }
+        let old_dep = a["deprecated"] == true;
+        let new_dep = b["deprecated"] == true;
+        if old_dep != new_dep {
+            self.record(
+                "deprecated-changed",
+                false,
+                &format!("{ptr}/deprecated"),
+                &json!(old_dep),
+                &json!(new_dep),
+            )?;
+        }
         let values = |schema: &Value| {
             schema["enum"]
                 .as_array()
@@ -418,6 +601,7 @@ impl<'a> Comparison<'a> {
         let new_required = required_names(b);
         for name in old_required.symmetric_difference(&new_required) {
             let added = new_required.contains(name);
+            let field_val = json!(name);
             self.record(
                 if added {
                     "required-added"
@@ -425,9 +609,9 @@ impl<'a> Comparison<'a> {
                     "required-removed"
                 },
                 request == added,
-                &format!("{ptr}/required"),
-                &a["required"],
-                &b["required"],
+                &format!("{ptr}/required/{}", escape(name)),
+                if added { &Value::Null } else { &field_val },
+                if added { &field_val } else { &Value::Null },
             )?;
         }
         for name in keys(&a["properties"], &b["properties"]) {
@@ -459,6 +643,36 @@ impl<'a> Comparison<'a> {
                 request,
                 stack,
             )?;
+        }
+        for kw in ["allOf", "oneOf", "anyOf"] {
+            let old_arr = a.get(kw).and_then(Value::as_array);
+            let new_arr = b.get(kw).and_then(Value::as_array);
+            if old_arr.is_some() || new_arr.is_some() {
+                let old_slice = old_arr.map(Vec::as_slice).unwrap_or(&[]);
+                let new_slice = new_arr.map(Vec::as_slice).unwrap_or(&[]);
+                if old_slice.len() != new_slice.len() {
+                    let restricts_input = if kw == "allOf" {
+                        new_slice.len() > old_slice.len()
+                    } else {
+                        new_slice.len() < old_slice.len()
+                    };
+                    let breaking = if request {
+                        restricts_input
+                    } else {
+                        !restricts_input
+                    };
+                    self.record(
+                        &format!("{kw}-changed"),
+                        breaking,
+                        &format!("{ptr}/{kw}"),
+                        &a[kw],
+                        &b[kw],
+                    )?;
+                }
+                for (i, (oa, nb)) in old_slice.iter().zip(new_slice.iter()).enumerate() {
+                    self.schema(oa, nb, &format!("{ptr}/{kw}/{i}"), request, stack)?;
+                }
+            }
         }
         stack.pop();
         Ok(())
