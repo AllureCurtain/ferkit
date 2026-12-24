@@ -1197,3 +1197,173 @@ fn mcp_router_directory_tools_describe_and_run_end_to_end() {
         ])
     );
 }
+
+#[test]
+fn mcp_docx_markdown_returns_embedded_resource() {
+    use base64::Engine as _;
+
+    let requests = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        })
+        .to_string(),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_docx_markdown",
+                "arguments": {
+                    "input": "# FerKit\n\nHello **DOCX**!",
+                    "direction": "markdown-to-docx"
+                }
+            }
+        })
+        .to_string(),
+    ];
+
+    let out = run_with_stdin(&["mcp"], &format!("{}\n", requests.join("\n")));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let lines: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+
+    let res = &lines[1]["result"];
+    assert_eq!(res["isError"], false);
+    let content = res["content"].as_array().unwrap();
+    assert!(content.len() >= 2);
+    assert_eq!(content[0]["type"], "resource");
+    assert_eq!(
+        content[0]["resource"]["mimeType"],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    let uri = content[0]["resource"]["uri"].as_str().unwrap();
+    assert!(
+        uri.ends_with(".docx"),
+        "expected .docx resource URI, got: {uri}"
+    );
+    let blob = content[0]["resource"]["blob"].as_str().unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(blob)
+        .expect("valid base64 DOCX blob");
+    assert!(
+        decoded.starts_with(b"PK"),
+        "expected ZIP/DOCX magic header PK, got {:?}",
+        &decoded[..decoded.len().min(4)]
+    );
+    assert_eq!(content[1]["type"], "text");
+    assert!(!content[1]["text"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn cli_recipes_list_and_run_end_to_end() {
+    let tmp_root =
+        std::env::temp_dir().join(format!("ferkit-cli-recipes-test-{}", std::process::id()));
+    let recipes_dir = tmp_root.join(".ferkit").join("recipes");
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    std::fs::create_dir_all(&recipes_dir).expect("create .ferkit/recipes dir");
+
+    let recipe_path = recipes_dir.join("clean-json.json");
+    std::fs::write(
+        &recipe_path,
+        json!({
+            "name": "clean-json",
+            "steps": ["json-format"],
+            "step_args": ["sort_keys=true indent=2"]
+        })
+        .to_string(),
+    )
+    .expect("write clean-json.json");
+
+    let dir_arg = tmp_root.to_str().unwrap();
+
+    // 1. `ferkit recipes list --dir <tmp> --output json`
+    let list_out = ferkit_bin()
+        .args(["recipes", "list", "--dir", dir_arg, "--output", "json"])
+        .output()
+        .unwrap();
+    assert!(
+        list_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let listed: Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let arr = listed.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["name"], "clean-json");
+    assert_eq!(arr[0]["steps"], json!(["json-format"]));
+    assert!(arr[0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("clean-json.json"));
+    assert!(arr[0]["recipe_expr"]
+        .as_str()
+        .unwrap()
+        .contains("json-format"));
+
+    // 2. `ferkit recipes run clean-json --dir <tmp> '{"b":1,"a":2}'`
+    let run_out = ferkit_bin()
+        .args([
+            "recipes",
+            "run",
+            "clean-json",
+            "--dir",
+            dir_arg,
+            r#"{"b":1,"a":2}"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    let rendered = String::from_utf8(run_out.stdout).unwrap();
+    assert!(rendered.find("\"a\"").unwrap() < rendered.find("\"b\"").unwrap());
+
+    // 3. `.json` suffix & case-insensitive lookup + `--output json`
+    let run_json = ferkit_bin()
+        .args([
+            "recipes",
+            "run",
+            "CLEAN-JSON.json",
+            "--dir",
+            dir_arg,
+            r#"{"b":1,"a":2}"#,
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run_json.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&run_json.stderr)
+    );
+    let rjv: Value = serde_json::from_slice(&run_json.stdout).unwrap();
+    assert_eq!(rjv["ok"], true);
+    assert_eq!(rjv["data"]["a"], 2);
+    assert_eq!(rjv["meta"]["steps"].as_array().unwrap().len(), 1);
+
+    // 4. Unknown recipe lists available recipe names in error output
+    let missing = ferkit_bin()
+        .args(["recipes", "run", "does-not-exist", "--dir", dir_arg, "{}"])
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("clean-json"));
+
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

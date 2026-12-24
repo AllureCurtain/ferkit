@@ -1360,6 +1360,18 @@ fn handle_router_run(
     }
 }
 
+fn mime_to_extension(mime: &str) -> &'static str {
+    let base = mime.split(';').next().unwrap_or(mime).trim();
+    match base {
+        "application/pdf" => "pdf",
+        "application/zip" => "zip",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.oasis.opendocument.spreadsheet" => "ods",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        _ => "bin",
+    }
+}
+
 fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Value {
     let resolved_image = out
         .resolved_binary()
@@ -1373,10 +1385,22 @@ fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Val
         if file.bytes.len() > MAX_MCP_PAYLOAD_BYTES {
             return tool_result_err(req_id, "File exceeds the 6 MiB MCP attachment limit".into());
         }
-        json!([{
-            "type": "text",
-            "text": format!("data:{};base64,{}", file.mime, STANDARD.encode(&file.bytes))
-        }])
+        let ext = mime_to_extension(&file.mime);
+        let mut items = vec![json!({
+            "type": "resource",
+            "resource": {
+                "uri": format!("ferkit://output/result.{ext}"),
+                "mimeType": file.mime,
+                "blob": STANDARD.encode(&file.bytes),
+            }
+        })];
+        if !out.text.is_empty() && out.text.len() <= MAX_MCP_PAYLOAD_BYTES {
+            items.push(json!({
+                "type": "text",
+                "text": out.text,
+            }));
+        }
+        Value::Array(items)
     } else if let Some((bytes, mime)) = &resolved_image {
         if bytes.len() > MAX_MCP_PAYLOAD_BYTES {
             return tool_result_err(
@@ -1871,15 +1895,36 @@ mod tests {
             .unwrap()
             .contains("6 MiB"));
 
-        // Generalized non-image binary attachment (arbitrary MIME type)
+        // Generalized non-image binary attachment (arbitrary MIME type) -> MCP EmbeddedResource
         let custom_bin = ToolOutput::text("summary")
             .with_binary(b"hello-bin".to_vec(), "application/octet-stream");
         let bin_resp = tool_result_ok(json!(2), &custom_bin, false);
         assert_eq!(bin_resp["result"]["isError"], false);
-        assert!(bin_resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:application/octet-stream;base64,"));
+        assert_eq!(bin_resp["result"]["content"][0]["type"], "resource");
+        assert_eq!(
+            bin_resp["result"]["content"][0]["resource"]["uri"],
+            "ferkit://output/result.bin"
+        );
+        assert_eq!(
+            bin_resp["result"]["content"][0]["resource"]["mimeType"],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            bin_resp["result"]["content"][0]["resource"]["blob"],
+            STANDARD.encode(b"hello-bin")
+        );
+        assert_eq!(bin_resp["result"]["content"][1]["type"], "text");
+        assert_eq!(bin_resp["result"]["content"][1]["text"], "summary");
+
+        // Empty summary text omits the trailing text item and maps known MIME extensions
+        let pdf_bin = ToolOutput::text("").with_binary(b"%PDF-1.7".to_vec(), "application/pdf");
+        let pdf_resp = tool_result_ok(json!(3), &pdf_bin, false);
+        assert_eq!(pdf_resp["result"]["isError"], false);
+        assert_eq!(pdf_resp["result"]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            pdf_resp["result"]["content"][0]["resource"]["uri"],
+            "ferkit://output/result.pdf"
+        );
     }
 
     #[test]
