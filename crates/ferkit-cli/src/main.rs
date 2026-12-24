@@ -14,8 +14,8 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use ferkit_core::{
-    CancellationToken, Pipeline, SmartDetector, ToolCategory, ToolError, ToolInput, ToolOptions,
-    ToolRegistry,
+    discover_project_recipes, CancellationToken, Pipeline, ProjectRecipe, SmartDetector,
+    ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
 
@@ -113,6 +113,12 @@ enum Commands {
         apply: bool,
     },
 
+    /// Discover and execute project-level recipes in `.ferkit/recipes/`
+    Recipes {
+        #[command(subcommand)]
+        action: RecipesAction,
+    },
+
     /// Inspect registered tools and export JSON Schemas
     Tools {
         #[command(subcommand)]
@@ -167,6 +173,33 @@ enum McpAction {
         /// Tool exposure mode to embed in the generated MCP args
         #[arg(long = "mode", value_enum)]
         mode: Option<mcp::McpMode>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecipesAction {
+    /// List project-level recipes discovered from `.ferkit/recipes/`
+    List {
+        /// Root directory to search for `.ferkit/recipes/` (defaults to current working directory)
+        #[arg(long = "dir")]
+        dir: Option<PathBuf>,
+    },
+    /// Run a named project-level recipe from `.ferkit/recipes/`
+    Run {
+        /// Recipe name (exact match, case-insensitive fallback, with or without `.json`)
+        name: String,
+
+        /// Root directory to search for `.ferkit/recipes/` (defaults to current working directory)
+        #[arg(long = "dir")]
+        dir: Option<PathBuf>,
+
+        /// Read input from a file path
+        #[arg(short = 'f', long = "file", conflicts_with = "input")]
+        file: Option<PathBuf>,
+
+        /// Inline input text (omit to read from `--file` or `stdin`)
+        #[arg(conflicts_with = "file")]
+        input: Option<String>,
     },
 }
 
@@ -241,12 +274,12 @@ fn main() -> ExitCode {
 fn reject_unsupported_output_flags(cli: &Cli, context_label: &str) -> Result<()> {
     if cli.out_file.is_some() {
         anyhow::bail!(
-            "`--out` / `-O` is only supported with `run`, `pipe`, or `detect --apply` (not `{context_label}`)"
+            "`--out` / `-O` is only supported with `run`, `pipe`, `recipes run`, or `detect --apply` (not `{context_label}`)"
         );
     }
     if cli.raw_binary {
         anyhow::bail!(
-            "`--raw-binary` is only supported with `run`, `pipe`, or `detect --apply` (not `{context_label}`)"
+            "`--raw-binary` is only supported with `run`, `pipe`, `recipes run`, or `detect --apply` (not `{context_label}`)"
         );
     }
     Ok(())
@@ -399,76 +432,44 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             input,
             file,
         } => {
-            reject_conflicting_raw_binary(cli)?;
             let pipeline = Pipeline::parse(recipe)?;
-            let first = pipeline
-                .steps()
-                .first()
-                .and_then(|s| registry.get(&s.tool_id));
-            let first_accepts_empty = first.as_ref().is_some_and(|t| t.accepts_empty_input());
-            let tool_input = if let Some(p) = file.as_deref() {
-                ToolInput::from_file(p)
-            } else if input.is_none()
-                && !io::stdin().is_terminal()
-                && cli.output == OutputFormat::Text
-                && first.as_ref().is_some_and(|t| can_stream(t.id()))
-            {
-                use std::io::BufRead;
-                if !first_accepts_empty && io::stdin().lock().fill_buf()?.is_empty() {
-                    anyhow::bail!("no input provided (pass an inline argument, --file <path>, or pipe via stdin)");
-                }
-                ToolInput::Stdin
-            } else if first_accepts_empty {
-                read_tool_input_optional(input.as_deref())?
-            } else {
-                read_tool_input_required(input.as_deref())?
-            };
-
-            let want_json = cli.output == OutputFormat::Json;
-            let detected = if want_json {
-                match &tool_input {
-                    ToolInput::File(_) | ToolInput::Bytes(_) => None,
-                    other => other
-                        .try_borrow_text()
-                        .ok()
-                        .and_then(|s| SmartDetector::detect_best(registry, &s).map(|m| m.tool_id)),
-                }
-            } else {
-                None
-            };
-
-            let report = pipeline.execute_with_trace(
-                registry,
-                &tool_input,
-                &CancellationToken::new(),
-                want_json,
-            )?;
-
-            if want_json {
-                let envelope = json!({
-                    "ok": true,
-                    "data": report.final_output.to_agent_data(),
-                    "meta": {
-                        "duration_ms": (report.total_duration_us as f64) / 1000.0,
-                        "detected_type": detected,
-                        "steps": report.steps,
-                    }
-                });
-                let rendered = serde_json::to_string_pretty(&envelope)?;
-                if let Some(path) = cli.out_file.as_deref() {
-                    write_output_file(path, rendered.as_bytes())?;
-                } else {
-                    writeln!(io::stdout().lock(), "{rendered}")?;
-                }
-            } else {
-                emit_binary_or_text(
-                    &report.final_output,
-                    cli.no_newline,
-                    cli.out_file.as_deref(),
-                    cli.raw_binary,
-                )?;
-            }
+            execute_pipeline(cli, registry, &pipeline, input.as_deref(), file.as_deref())?;
         }
+
+        Commands::Recipes { action } => match action {
+            RecipesAction::List { dir } => {
+                reject_unsupported_output_flags(cli, "recipes list")?;
+                let root = resolve_recipe_root(dir.as_deref())?;
+                let recipes = discover_project_recipes(&root, registry);
+                print_recipes_list(&root, &recipes, cli.output)?;
+            }
+            RecipesAction::Run {
+                name,
+                dir,
+                file,
+                input,
+            } => {
+                let root = resolve_recipe_root(dir.as_deref())?;
+                let recipes = discover_project_recipes(&root, registry);
+                let recipe = find_project_recipe(&recipes, name).ok_or_else(|| {
+                    if recipes.is_empty() {
+                        anyhow::anyhow!(
+                            "recipe `{name}` not found (no project recipes discovered under `{}`)",
+                            root.display()
+                        )
+                    } else {
+                        let available = recipes
+                            .iter()
+                            .map(|r| r.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        anyhow::anyhow!("recipe `{name}` not found (available: {available})")
+                    }
+                })?;
+                let pipeline = Pipeline::parse(&recipe.recipe_expr)?;
+                execute_pipeline(cli, registry, &pipeline, input.as_deref(), file.as_deref())?;
+            }
+        },
 
         Commands::Detect { input, file, apply } => {
             if !*apply {
@@ -635,6 +636,170 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn execute_pipeline(
+    cli: &Cli,
+    registry: &ToolRegistry,
+    pipeline: &Pipeline,
+    input: Option<&str>,
+    file: Option<&Path>,
+) -> Result<()> {
+    reject_conflicting_raw_binary(cli)?;
+    let first = pipeline
+        .steps()
+        .first()
+        .and_then(|s| registry.get(&s.tool_id));
+    let first_accepts_empty = first.as_ref().is_some_and(|t| t.accepts_empty_input());
+    let tool_input = if let Some(p) = file {
+        ToolInput::from_file(p)
+    } else if input.is_none()
+        && !io::stdin().is_terminal()
+        && cli.output == OutputFormat::Text
+        && first.as_ref().is_some_and(|t| can_stream(t.id()))
+    {
+        use std::io::BufRead;
+        if !first_accepts_empty && io::stdin().lock().fill_buf()?.is_empty() {
+            anyhow::bail!(
+                "no input provided (pass an inline argument, --file <path>, or pipe via stdin)"
+            );
+        }
+        ToolInput::Stdin
+    } else if first_accepts_empty {
+        read_tool_input_optional(input)?
+    } else {
+        read_tool_input_required(input)?
+    };
+
+    let want_json = cli.output == OutputFormat::Json;
+    let detected = if want_json {
+        match &tool_input {
+            ToolInput::File(_) | ToolInput::Bytes(_) => None,
+            other => other
+                .try_borrow_text()
+                .ok()
+                .and_then(|s| SmartDetector::detect_best(registry, &s).map(|m| m.tool_id)),
+        }
+    } else {
+        None
+    };
+
+    let report =
+        pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), want_json)?;
+
+    if want_json {
+        let envelope = json!({
+            "ok": true,
+            "data": report.final_output.to_agent_data(),
+            "meta": {
+                "duration_ms": (report.total_duration_us as f64) / 1000.0,
+                "detected_type": detected,
+                "steps": report.steps,
+            }
+        });
+        let rendered = serde_json::to_string_pretty(&envelope)?;
+        if let Some(path) = cli.out_file.as_deref() {
+            write_output_file(path, rendered.as_bytes())?;
+        } else {
+            writeln!(io::stdout().lock(), "{rendered}")?;
+        }
+    } else {
+        emit_binary_or_text(
+            &report.final_output,
+            cli.no_newline,
+            cli.out_file.as_deref(),
+            cli.raw_binary,
+        )?;
+    }
+    Ok(())
+}
+
+fn resolve_recipe_root(dir: Option<&Path>) -> Result<PathBuf> {
+    match dir {
+        Some(path) => Ok(path.to_path_buf()),
+        None => std::env::current_dir().context("failed to determine current working directory"),
+    }
+}
+
+fn strip_json_suffix(s: &str) -> &str {
+    if s.len() >= 5 {
+        let split = s.len() - 5;
+        if s.is_char_boundary(split) && s[split..].eq_ignore_ascii_case(".json") {
+            return &s[..split];
+        }
+    }
+    s
+}
+
+fn find_project_recipe<'a>(recipes: &'a [ProjectRecipe], query: &str) -> Option<&'a ProjectRecipe> {
+    let normalized = strip_json_suffix(query);
+    recipes
+        .iter()
+        .find(|r| r.name == query || r.name == normalized)
+        .or_else(|| {
+            recipes.iter().find(|r| {
+                r.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| stem == normalized)
+            })
+        })
+        .or_else(|| {
+            recipes.iter().find(|r| {
+                r.name.eq_ignore_ascii_case(query) || r.name.eq_ignore_ascii_case(normalized)
+            })
+        })
+        .or_else(|| {
+            recipes.iter().find(|r| {
+                r.path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case(normalized))
+            })
+        })
+}
+
+fn print_recipes_list(root: &Path, recipes: &[ProjectRecipe], mode: OutputFormat) -> Result<()> {
+    if mode == OutputFormat::Json {
+        let payload: Vec<_> = recipes
+            .iter()
+            .map(|r| {
+                json!({
+                    "name": r.name,
+                    "path": r.path,
+                    "steps": r.steps,
+                    "recipe_expr": r.recipe_expr,
+                })
+            })
+            .collect();
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::to_string_pretty(&payload)?
+        )?;
+        return Ok(());
+    }
+
+    if recipes.is_empty() {
+        writeln!(
+            io::stdout().lock(),
+            "No project recipes found under `{}` (create `.ferkit/recipes/*.json` to add one).",
+            root.display()
+        )?;
+        return Ok(());
+    }
+
+    writeln!(io::stdout().lock(), "{:<24} {:<7} RECIPE", "NAME", "STEPS")?;
+    for r in recipes {
+        writeln!(
+            io::stdout().lock(),
+            "{:<24} {:<7} {}",
+            r.name,
+            r.steps.len(),
+            r.recipe_expr
+        )?;
+    }
     Ok(())
 }
 
