@@ -14,8 +14,9 @@ pub mod generate_media;
 #[cfg(feature = "json-data")]
 pub mod json_data;
 #[cfg(any(feature = "format-dev", feature = "file-docs"))]
-#[path = "format_dev/markdown.rs"]
-pub mod markdown;
+pub(crate) mod markdown_shared;
+#[cfg(feature = "format-dev")]
+pub use format_dev::markdown;
 #[cfg(feature = "network-web")]
 pub mod network_web;
 #[cfg(feature = "text-diff")]

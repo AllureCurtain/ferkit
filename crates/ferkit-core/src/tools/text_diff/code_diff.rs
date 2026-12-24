@@ -217,7 +217,8 @@ fn parse_fragments(
             }
         }
         comment_ranges.sort_unstable_by_key(|r| r.start);
-        collect_js_leaves(source, &comment_ranges, cancel, &mut spans)?;
+        let is_jsx = matches!(language, "tsx" | "jsx");
+        collect_js_leaves(source, &comment_ranges, is_jsx, cancel, &mut spans)?;
     }
     spans.sort_unstable_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
     let mut result = Vec::new();
@@ -444,11 +445,58 @@ fn scan_number_literal(src: &str, start: usize) -> usize {
     i
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsxCtx {
+    OpenTag,
+    Children,
+    Expr { brace_depth: usize },
+}
+
+fn looks_like_jsx_open_tag(src: &str, lt_pos: usize) -> bool {
+    let mut i = lt_pos + 1;
+    let Some(first) = char_at(src, i) else {
+        return false;
+    };
+    if !is_js_ident_start(first) {
+        return false;
+    }
+    i += first.len_utf8();
+    while let Some(c) = char_at(src, i) {
+        if is_js_ident_part(c) || c == '.' || c == '-' || c == ':' {
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    while let Some(c) = char_at(src, i) {
+        if c.is_whitespace() {
+            i += c.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let rest = src.get(i..).unwrap_or("");
+    if rest.starts_with(',') {
+        return false;
+    }
+    if let Some(after_extends) = rest.strip_prefix("extends") {
+        if after_extends
+            .chars()
+            .next()
+            .is_some_and(|c| !is_js_ident_part(c))
+        {
+            return false;
+        }
+    }
+    true
+}
+
 /// Directly scans validated JS/TS/TSX/JSON source into leaf token spans (strings, templates,
 /// regexes, numbers, and identifiers) without serializing the AST through ESTree JSON.
 fn collect_js_leaves(
     src: &str,
     comments: &[Range<usize>],
+    is_jsx: bool,
     cancel: &CancellationToken,
     out: &mut Vec<(Range<usize>, bool)>,
 ) -> ToolResult<()> {
@@ -458,6 +506,7 @@ fn collect_js_leaves(
     let mut prev_word: Option<&str> = None;
     let mut paren_stack: Vec<bool> = Vec::new();
     let mut template_braces: Vec<usize> = Vec::new();
+    let mut jsx_stack: Vec<JsxCtx> = Vec::new();
     let mut steps = 0usize;
 
     while i < src.len() {
@@ -484,6 +533,98 @@ fn collect_js_leaves(
             continue;
         }
 
+        // Inside JSX element children (`>...<`), apostrophes and quotes are plain text.
+        if is_jsx && jsx_stack.last() == Some(&JsxCtx::Children) {
+            if src.get(i..).is_some_and(|s| s.starts_with("</")) {
+                i += 2;
+                while let Some(ch) = char_at(src, i) {
+                    if ch == '>' {
+                        i += 1;
+                        break;
+                    }
+                    if is_js_ident_start(ch) {
+                        let start = i;
+                        i += ch.len_utf8();
+                        while let Some(part) = char_at(src, i) {
+                            if is_js_ident_part(part) {
+                                i += part.len_utf8();
+                            } else {
+                                break;
+                            }
+                        }
+                        out.push((start..i, false));
+                    } else {
+                        i += ch.len_utf8();
+                    }
+                }
+                jsx_stack.pop();
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
+            if src.get(i..).is_some_and(|s| s.starts_with("<>")) {
+                jsx_stack.push(JsxCtx::Children);
+                i += 2;
+                continue;
+            }
+            if c == '<' && char_at(src, i + 1).is_some_and(is_js_ident_start) {
+                jsx_stack.push(JsxCtx::OpenTag);
+                i += 1;
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
+            if c == '{' {
+                jsx_stack.push(JsxCtx::Expr { brace_depth: 0 });
+                i += 1;
+                regex_allowed = true;
+                prev_word = None;
+                continue;
+            }
+            if c.is_alphanumeric() || c == '_' || c == '$' {
+                let start = i;
+                i += c.len_utf8();
+                while let Some(ch) = char_at(src, i) {
+                    if ch.is_alphanumeric() || ch == '_' || ch == '$' {
+                        i += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                out.push((start..i, false));
+            } else {
+                i += c.len_utf8();
+            }
+            continue;
+        }
+
+        // Inside an opening JSX tag (`<Tag attr="val">` or `<Tag />`).
+        if is_jsx && jsx_stack.last() == Some(&JsxCtx::OpenTag) {
+            if src.get(i..).is_some_and(|s| s.starts_with("/>")) {
+                jsx_stack.pop();
+                i += 2;
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
+            if c == '>' {
+                if let Some(top) = jsx_stack.last_mut() {
+                    *top = JsxCtx::Children;
+                }
+                i += 1;
+                regex_allowed = true;
+                prev_word = None;
+                continue;
+            }
+            if c == '{' {
+                jsx_stack.push(JsxCtx::Expr { brace_depth: 0 });
+                i += 1;
+                regex_allowed = true;
+                prev_word = None;
+                continue;
+            }
+        }
+
         // Resuming a template literal after a closing `}` of `${ ... }`.
         if c == '}' && template_braces.last() == Some(&0) {
             template_braces.pop();
@@ -492,6 +633,28 @@ fn collect_js_leaves(
             regex_allowed = false;
             prev_word = None;
             continue;
+        }
+
+        // Entering a JSX tag or fragment from JS expression context.
+        if is_jsx
+            && c == '<'
+            && regex_allowed
+            && matches!(jsx_stack.last(), None | Some(JsxCtx::Expr { .. }))
+        {
+            if src.get(i..).is_some_and(|s| s.starts_with("<>")) {
+                jsx_stack.push(JsxCtx::Children);
+                i += 2;
+                regex_allowed = true;
+                prev_word = None;
+                continue;
+            }
+            if looks_like_jsx_open_tag(src, i) {
+                jsx_stack.push(JsxCtx::OpenTag);
+                i += 1;
+                regex_allowed = false;
+                prev_word = None;
+                continue;
+            }
         }
 
         // String literal.
@@ -515,8 +678,8 @@ fn collect_js_leaves(
             continue;
         }
 
-        // Regex literal (only when grammar expects an expression).
-        if c == '/' && regex_allowed {
+        // Regex literal (only when grammar expects an expression and not in a JSX tag).
+        if c == '/' && regex_allowed && jsx_stack.last() != Some(&JsxCtx::OpenTag) {
             if let Some(end) = scan_regex_literal(src, i) {
                 out.push((i..end, false));
                 i = end;
@@ -557,7 +720,7 @@ fn collect_js_leaves(
             continue;
         }
 
-        // Track punctuation context for regex disambiguation and nested template braces.
+        // Track punctuation context for regex disambiguation and nested template/JSX braces.
         if src
             .get(i..)
             .is_some_and(|s| s.starts_with("++") || s.starts_with("--"))
@@ -583,11 +746,24 @@ fn collect_js_leaves(
                 if let Some(depth) = template_braces.last_mut() {
                     *depth += 1;
                 }
+                if let Some(JsxCtx::Expr { brace_depth }) = jsx_stack.last_mut() {
+                    *brace_depth += 1;
+                }
                 regex_allowed = true;
             }
             '}' => {
                 if let Some(depth) = template_braces.last_mut() {
                     *depth = depth.saturating_sub(1);
+                }
+                if let Some(JsxCtx::Expr { brace_depth }) = jsx_stack.last_mut() {
+                    if *brace_depth == 0 {
+                        jsx_stack.pop();
+                        regex_allowed = false;
+                        prev_word = None;
+                        i += 1;
+                        continue;
+                    }
+                    *brace_depth -= 1;
                 }
                 regex_allowed = true;
             }

@@ -44,9 +44,12 @@ pub(crate) fn decode_image_bounded(
 const MAX_IMAGE_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
 #[cfg(feature = "generate-media")]
-/// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, an image Data URI, or Base64 text.
+/// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, `ToolInput::Stdin`, an image Data URI, or Base64 text.
 pub(crate) fn load_image_input_bytes(input: &ToolInput) -> ToolResult<Vec<u8>> {
-    if matches!(input, ToolInput::File(_) | ToolInput::Bytes(_)) {
+    if matches!(
+        input,
+        ToolInput::File(_) | ToolInput::Bytes(_) | ToolInput::Stdin
+    ) {
         let mut data = Vec::new();
         input.for_each_chunk(|chunk| {
             if data.len().saturating_add(chunk.len()) > MAX_IMAGE_INPUT_BYTES {

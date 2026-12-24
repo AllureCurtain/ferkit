@@ -241,7 +241,10 @@ fn extract_subset(
             continue;
         };
         if let Object::Dictionary(dict) = obj {
-            if dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Pages".as_slice()) {
+            if matches!(
+                dict.get(b"Type").and_then(Object::as_name).ok(),
+                Some(t) if t == b"Pages" || t == b"Page"
+            ) {
                 continue;
             }
         }

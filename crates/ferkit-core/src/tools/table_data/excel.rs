@@ -1,6 +1,6 @@
 use super::*;
 use calamine::{Data, Reader, Sheets};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
 
 fn address(raw: &str) -> ToolResult<(u32, u32)> {
     let text = raw.trim().to_ascii_uppercase();
@@ -18,26 +18,56 @@ fn address(raw: &str) -> ToolResult<(u32, u32)> {
     }
     Ok((row - 1, col - 1))
 }
+fn validate_zip_bounds(
+    bytes: &[u8],
+    max_entries: usize,
+    max_bytes: u64,
+    cancel: &CancellationToken,
+) -> ToolResult<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+    if archive.len() > max_entries {
+        return Err(invalid(format!(
+            "Spreadsheet archive exceeds {max_entries} entries"
+        )));
+    }
+    let mut declared_total: u64 = 0;
+    for i in 0..archive.len() {
+        cancel.check()?;
+        let entry = archive.by_index_raw(i).map_err(invalid)?;
+        declared_total = declared_total
+            .checked_add(entry.size())
+            .ok_or_else(|| invalid("Spreadsheet uncompressed size overflow"))?;
+        if declared_total > max_bytes {
+            return Err(invalid("Spreadsheet uncompressed content exceeds limit"));
+        }
+    }
+    let mut actual_total: u64 = 0;
+    let mut buf = [0u8; 32 * 1024];
+    for i in 0..archive.len() {
+        cancel.check()?;
+        let mut entry = archive.by_index(i).map_err(invalid)?;
+        loop {
+            cancel.check()?;
+            let n = entry.read(&mut buf).map_err(invalid)?;
+            if n == 0 {
+                break;
+            }
+            actual_total = actual_total
+                .checked_add(n as u64)
+                .ok_or_else(|| invalid("Spreadsheet uncompressed size overflow"))?;
+            if actual_total > max_bytes {
+                return Err(invalid("Spreadsheet uncompressed content exceeds limit"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_zip_spreadsheet(bytes: &[u8], cancel: &CancellationToken) -> ToolResult<()> {
     if !bytes.starts_with(b"PK") {
         return Ok(());
     }
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
-    if archive.len() > 10_000 {
-        return Err(invalid("Spreadsheet archive exceeds 10000 entries"));
-    }
-    let mut total: u64 = 0;
-    for i in 0..archive.len() {
-        cancel.check()?;
-        let entry = archive.by_index_raw(i).map_err(invalid)?;
-        total = total
-            .checked_add(entry.size())
-            .ok_or_else(|| invalid("Spreadsheet uncompressed size overflow"))?;
-        if total > 128 * 1024 * 1024 {
-            return Err(invalid("Spreadsheet uncompressed content exceeds 128 MiB"));
-        }
-    }
-    Ok(())
+    validate_zip_bounds(bytes, 10_000, 128 * 1024 * 1024, cancel)
 }
 
 fn load(
@@ -262,4 +292,45 @@ pub(super) fn convert(
     };
     info["byte_length"] = json!(bytes.len());
     Ok(report(info)?.with_binary(bytes, mime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+    fn make_deflated_zip(payload: &[u8]) -> Vec<u8> {
+        let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        writer.start_file("sheet.xml", opts).unwrap();
+        writer.write_all(payload).unwrap();
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn spoof_declared_uncompressed_size(zip_bytes: &mut [u8], fake_size: u32) {
+        let le = fake_size.to_le_bytes();
+        if let Some(pos) = zip_bytes.windows(4).position(|w| w == b"PK\x03\x04") {
+            if pos + 26 <= zip_bytes.len() {
+                zip_bytes[pos + 22..pos + 26].copy_from_slice(&le);
+            }
+        }
+        if let Some(pos) = zip_bytes.windows(4).position(|w| w == b"PK\x01\x02") {
+            if pos + 28 <= zip_bytes.len() {
+                zip_bytes[pos + 24..pos + 28].copy_from_slice(&le);
+            }
+        }
+    }
+
+    #[test]
+    fn validate_zip_bounds_rejects_streaming_decompression_and_spoofed_headers() {
+        let ok_zip = make_deflated_zip(&vec![0u8; 2048]);
+        assert!(validate_zip_bounds(&ok_zip, 10, 4096, &CancellationToken::new()).is_ok());
+
+        let bomb_zip = make_deflated_zip(&vec![0u8; 64 * 1024]);
+        assert!(validate_zip_bounds(&bomb_zip, 10, 4096, &CancellationToken::new()).is_err());
+
+        let mut spoofed_zip = make_deflated_zip(&vec![0u8; 64 * 1024]);
+        spoof_declared_uncompressed_size(&mut spoofed_zip, 16);
+        assert!(validate_zip_bounds(&spoofed_zip, 10, 4096, &CancellationToken::new()).is_err());
+    }
 }

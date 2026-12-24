@@ -345,6 +345,12 @@ fn finish_codegen(target: &str, root_name: &str, code: String) -> ToolResult<Too
 }
 
 #[derive(Debug, Clone)]
+enum StringSample {
+    Single(String),
+    Mixed { max_len: usize },
+}
+
+#[derive(Debug, Clone)]
 enum InferredType {
     Any,
     Null,
@@ -353,7 +359,7 @@ enum InferredType {
     Uint,
     Float,
     String {
-        sample: Option<String>,
+        sample: StringSample,
     },
     Array {
         item: Box<InferredType>,
@@ -413,7 +419,7 @@ fn infer_type(
             }
         }
         Value::String(s) => InferredType::String {
-            sample: Some(s.clone()),
+            sample: StringSample::Single(s.clone()),
         },
         Value::Array(items) => {
             if items.is_empty() {
@@ -462,25 +468,34 @@ fn infer_type(
     })
 }
 
-fn merge_string_samples(a: Option<String>, b: Option<String>) -> Option<String> {
+fn merge_string_samples(a: StringSample, b: StringSample) -> StringSample {
     match (a, b) {
-        (Some(sa), Some(sb)) => {
+        (StringSample::Single(sa), StringSample::Single(sb)) => {
             let a_dt = chrono::DateTime::parse_from_rfc3339(&sa).is_ok();
             let b_dt = chrono::DateTime::parse_from_rfc3339(&sb).is_ok();
             let a_uuid = uuid::Uuid::parse_str(&sa).is_ok();
             let b_uuid = uuid::Uuid::parse_str(&sb).is_ok();
             if (a_dt && b_dt) || (a_uuid && b_uuid) {
-                Some(sa)
+                StringSample::Single(sa)
             } else if a_dt || b_dt || a_uuid || b_uuid {
-                None
+                StringSample::Mixed {
+                    max_len: sa.len().max(sb.len()),
+                }
             } else if sa.len() >= sb.len() {
-                Some(sa)
+                StringSample::Single(sa)
             } else {
-                Some(sb)
+                StringSample::Single(sb)
             }
         }
-        (Some(s), None) | (None, Some(s)) => Some(s),
-        (None, None) => None,
+        (StringSample::Mixed { max_len }, StringSample::Single(s))
+        | (StringSample::Single(s), StringSample::Mixed { max_len }) => StringSample::Mixed {
+            max_len: max_len.max(s.len()),
+        },
+        (StringSample::Mixed { max_len: a_len }, StringSample::Mixed { max_len: b_len }) => {
+            StringSample::Mixed {
+                max_len: a_len.max(b_len),
+            }
+        }
     }
 }
 
@@ -1051,10 +1066,13 @@ fn sql_column_type(ty: &InferredType) -> &'static str {
         InferredType::Bool => "BOOLEAN",
         InferredType::Int | InferredType::Uint => "BIGINT",
         InferredType::Float => "DOUBLE PRECISION",
-        InferredType::String { sample } => match sample.as_deref() {
-            Some(s) if chrono::DateTime::parse_from_rfc3339(s).is_ok() => "TIMESTAMPTZ",
-            Some(s) if uuid::Uuid::parse_str(s).is_ok() => "UUID",
-            Some(s) if s.len() <= 255 => "VARCHAR(255)",
+        InferredType::String { sample } => match sample {
+            StringSample::Single(s) if chrono::DateTime::parse_from_rfc3339(s).is_ok() => {
+                "TIMESTAMPTZ"
+            }
+            StringSample::Single(s) if uuid::Uuid::parse_str(s).is_ok() => "UUID",
+            StringSample::Single(s) if s.len() <= 255 => "VARCHAR(255)",
+            StringSample::Mixed { max_len } if *max_len <= 255 => "VARCHAR(255)",
             _ => "TEXT",
         },
         InferredType::Array { .. } | InferredType::Object(_) => "JSONB",
