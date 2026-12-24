@@ -2,10 +2,11 @@
 //! `ToolRegistry`, `ToolOptions` strict JSON validation, `SmartDetector`, `Pipeline`, and `CancellationToken`.
 
 use std::collections::HashSet;
+use std::fs;
 
 use ferkit_core::{
-    CancellationToken, OptionSpec, Pipeline, SmartDetector, ToolCategory, ToolInput, ToolOptions,
-    ToolRegistry,
+    discover_project_recipes, CancellationToken, OptionSpec, Pipeline, SmartDetector, ToolCategory,
+    ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
 
@@ -241,4 +242,115 @@ fn pipeline_executes_roundtrips_traces_and_propagates_cancellation() {
         .execute(&reg, &input, &cancel)
         .expect_err("cancelled pipeline must fail");
     assert!(err.is_cancelled());
+}
+
+#[test]
+fn discover_project_recipes_parses_formats_strips_secrets_and_skips_invalid_files() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let cancel = CancellationToken::new();
+    let root = std::env::temp_dir().join(format!(
+        "ferkit-project-recipes-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let recipes_dir = root.join(".ferkit").join("recipes");
+    fs::create_dir_all(&recipes_dir).expect("create recipes dir");
+
+    // Format A: steps + step_args (shorter step_args padded with "")
+    fs::write(
+        recipes_dir.join("01-format-a.json"),
+        r#"{"name": "Decode & Pretty", "steps": ["url-decode", "json-format"], "step_args": ["", "indent=2 sort_keys=true"]}"#,
+    )
+    .expect("write format A recipe");
+
+    // Format B: single-line pipe recipe without name (falls back to file stem)
+    fs::write(
+        recipes_dir.join("02-format-b.json"),
+        r#"{"recipe": "url-decode | json-format indent=2"}"#,
+    )
+    .expect("write format B recipe");
+
+    // Secret stripping: webhook-verify `secret` and aes-gcm `key` must be stripped
+    fs::write(
+        recipes_dir.join("03-secret-strip.json"),
+        r#"{"name": "Webhook Check", "steps": ["webhook-verify", "aes-gcm"], "step_args": ["provider=stripe mode=sign secret=whsec_super_secret_123", "cipher=aes-256-gcm key=my-top-secret-passphrase encoding=base64"]}"#,
+    )
+    .expect("write secret recipe");
+
+    // Unknown tool: skipped safely
+    fs::write(
+        recipes_dir.join("04-unknown-tool.json"),
+        r#"{"name": "Bad Tool", "steps": ["url-decode", "no-such-tool"]}"#,
+    )
+    .expect("write unknown tool recipe");
+
+    // Malformed JSON: skipped safely
+    fs::write(recipes_dir.join("05-malformed.json"), "{not valid json")
+        .expect("write malformed recipe");
+
+    // Oversized file (> 256 KiB): skipped safely
+    let padding = " ".repeat(256 * 1024 + 64);
+    fs::write(
+        recipes_dir.join("06-oversized.json"),
+        format!(r#"{{"name": "Too Big", "recipe": "url-decode"{padding}}}"#),
+    )
+    .expect("write oversized recipe");
+
+    // Non-JSON file: ignored
+    fs::write(recipes_dir.join("README.txt"), "ignored").expect("write non-json file");
+
+    let discovered = discover_project_recipes(&root, &reg);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(discovered.len(), 3);
+
+    // Verify Format A
+    let r_a = &discovered[0];
+    assert_eq!(r_a.name, "Decode & Pretty");
+    assert_eq!(r_a.steps, vec!["url-decode", "json-format"]);
+    assert_eq!(r_a.step_args, vec!["", "indent=2 sort_keys=true"]);
+    assert_eq!(
+        r_a.recipe_expr,
+        "url-decode | json-format indent=2 sort_keys=true"
+    );
+    let pipe_a = Pipeline::parse(&r_a.recipe_expr).expect("parse format A recipe_expr");
+    let out_a = pipe_a
+        .execute(
+            &reg,
+            &ToolInput::from_text("%7B%22b%22%3A1%2C%22a%22%3A2%7D"),
+            &cancel,
+        )
+        .expect("execute format A");
+    assert!(out_a.final_output.text.contains("\"a\": 2"));
+
+    // Verify Format B (fallback name = file stem)
+    let r_b = &discovered[1];
+    assert_eq!(r_b.name, "02-format-b");
+    assert_eq!(r_b.steps, vec!["url-decode", "json-format"]);
+    assert_eq!(r_b.step_args, vec!["", "indent=2"]);
+    assert_eq!(r_b.recipe_expr, "url-decode | json-format indent=2");
+    let pipe_b = Pipeline::parse(&r_b.recipe_expr).expect("parse format B recipe_expr");
+    let out_b = pipe_b
+        .execute(
+            &reg,
+            &ToolInput::from_text("%7B%22ok%22%3Atrue%7D"),
+            &cancel,
+        )
+        .expect("execute format B");
+    assert!(out_b.final_output.text.contains("\"ok\": true"));
+
+    // Verify secret stripping
+    let r_s = &discovered[2];
+    assert_eq!(r_s.name, "Webhook Check");
+    assert_eq!(r_s.steps, vec!["webhook-verify", "aes-gcm"]);
+    assert_eq!(r_s.step_args[0], "provider=stripe mode=sign");
+    assert_eq!(r_s.step_args[1], "cipher=aes-256-gcm encoding=base64");
+    assert!(!r_s.recipe_expr.contains("whsec_super_secret_123"));
+    assert!(!r_s.recipe_expr.contains("my-top-secret-passphrase"));
+    assert!(!r_s.recipe_expr.contains("secret="));
+    assert!(!r_s.recipe_expr.contains("key="));
+    assert_eq!(
+        r_s.recipe_expr,
+        "webhook-verify provider=stripe mode=sign | aes-gcm cipher=aes-256-gcm encoding=base64"
+    );
 }

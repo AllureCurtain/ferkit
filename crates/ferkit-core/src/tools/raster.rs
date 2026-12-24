@@ -1,7 +1,7 @@
 //! Shared, bounded raster decoding for generators and image editing.
-#[cfg(feature = "generate-media")]
+#[cfg(feature = "generate-media-core")]
 use super::util::{decode_base64_auto, strip_data_uri};
-#[cfg(feature = "generate-media")]
+#[cfg(feature = "generate-media-core")]
 use crate::ToolInput;
 use crate::{ToolError, ToolResult};
 use image::ImageDecoder;
@@ -40,10 +40,10 @@ pub(crate) fn decode_image_bounded(
         .map_err(|e| ToolError::InvalidInput(format!("failed to decode image: {e}")))
 }
 
-#[cfg(feature = "generate-media")]
+#[cfg(feature = "generate-media-core")]
 const MAX_IMAGE_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
-#[cfg(feature = "generate-media")]
+#[cfg(feature = "generate-media-core")]
 /// Resolves image bytes from `ToolInput::File`, `ToolInput::Bytes`, `ToolInput::Stdin`, an image Data URI, or Base64 text.
 pub(crate) fn load_image_input_bytes(input: &ToolInput) -> ToolResult<Vec<u8>> {
     if matches!(

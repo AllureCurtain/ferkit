@@ -183,7 +183,15 @@ impl Tool for ImageInspectTool {
             "strip-to-webp" => ImageFormat::WebP,
             "strip-to-gif" => ImageFormat::Gif,
             "strip-to-bmp" => ImageFormat::Bmp,
+            #[cfg(feature = "avif")]
             "strip-to-avif" => ImageFormat::Avif,
+            #[cfg(not(feature = "avif"))]
+            "strip-to-avif" => {
+                return Err(ToolError::InvalidOption {
+                    key: "mode".to_owned(),
+                    reason: "AVIF export requires the `avif` Cargo feature".to_owned(),
+                });
+            }
             other => {
                 return Err(ToolError::InvalidOption {
                     key: "mode".to_owned(),

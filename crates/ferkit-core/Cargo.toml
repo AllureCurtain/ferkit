@@ -158,10 +158,9 @@ full = [
     "file-docs",
     "tiktoken",
 ]
-file-docs = [
+file-docs-core = [
     "dep:urlencoding",
     "dep:lopdf",
-    "dep:hayro",
     "dep:image",
     "dep:same-file",
     "dep:tar",
@@ -172,6 +171,8 @@ file-docs = [
     "dep:markdown",
     "dep:blake3",
 ]
+pdf-render = ["file-docs-core", "dep:hayro"]
+file-docs = ["file-docs-core", "pdf-render"]
 image-design = [
     "dep:kamadak-exif",
     "dep:webp-rust",
@@ -184,7 +185,7 @@ image-design = [
     "dep:zip",
     "dep:quick-xml",
 ]
-table-data = [
+table-data-core = [
     "dep:csv",
     "dep:quick-xml",
     "dep:unicode-segmentation",
@@ -192,11 +193,15 @@ table-data = [
     "dep:rust_xlsxwriter",
     "dep:zip",
     "dep:unicode-width",
-    "dep:bytes",
+]
+parquet-viewer = [
+    "table-data-core",
     "dep:parquet",
     "dep:arrow-array",
     "dep:arrow-cast",
+    "dep:bytes",
 ]
+table-data = ["table-data-core", "parquet-viewer"]
 json-data = [
     "dep:rand",
     "dep:regex-syntax",
@@ -328,10 +333,9 @@ time-schedule = [
     "dep:rrule",
     "dep:uuid",
 ]
-generate-media = [
+generate-media-core = [
     "dep:datamatrix",
     "dep:csscolorparser",
-    "image/avif",
     "dep:chrono",
     "dep:image",
     "dep:kamadak-exif",
@@ -342,6 +346,8 @@ generate-media = [
     "dep:ulid",
     "dep:uuid",
 ]
+avif = ["generate-media-core", "image/avif"]
+generate-media = ["generate-media-core", "avif"]
 tiktoken = ["dep:tiktoken-rs"]
 [dev-dependencies]
 proptest.workspace = true

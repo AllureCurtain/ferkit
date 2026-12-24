@@ -17,7 +17,9 @@ pub mod tools;
 pub use cancel::CancellationToken;
 pub use detect::{DetectionMatch, SmartDetector};
 pub use error::{ToolError, ToolResult};
-pub use pipeline::{Pipeline, PipelineReport, PipelineStep, StepTrace};
+pub use pipeline::{
+    discover_project_recipes, Pipeline, PipelineReport, PipelineStep, ProjectRecipe, StepTrace,
+};
 pub use registry::{fuzzy_match_indices, SearchHit, ToolRegistry};
 pub use ropey::Rope;
 pub use schema::{OptionKind, OptionSpec, OptionValue, OptionWidthHint, ToolOptions};

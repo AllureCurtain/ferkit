@@ -2,6 +2,7 @@
 mod combine;
 mod excel;
 mod fixed;
+#[cfg(feature = "parquet-viewer")]
 mod parquet_file;
 mod query;
 mod rows;
@@ -340,6 +341,7 @@ pub fn register(registry: &mut ToolRegistry) {
         sample: || Some(ToolSample::single("id,name\n001,Ada\n002,Bob")),
         run: excel::convert,
     });
+    #[cfg(feature = "parquet-viewer")]
     registry.register(TableTool {
         id: "parquet-viewer",
         name: "Parquet Viewer",
