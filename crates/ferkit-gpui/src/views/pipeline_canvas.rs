@@ -42,6 +42,7 @@ pub struct PipelineCanvasProps<'a> {
     pub arg_inputs: &'a [Entity<InputState>],
     pub tool_picker: &'a Entity<SelectState<SearchableVec<PipelineToolOption>>>,
     pub saved_recipes: &'a [SavedPipelineRecipe],
+    pub project_recipes: &'a [ferkit_core::ProjectRecipe],
     pub recipe_name_input: &'a Entity<InputState>,
     pub traces: &'a [StepTrace],
     pub selected_step: Option<usize>,
@@ -66,6 +67,7 @@ pub fn render_pipeline_canvas(
         arg_inputs,
         tool_picker,
         saved_recipes,
+        project_recipes,
         recipe_name_input,
         traces,
         selected_step,
@@ -392,6 +394,23 @@ pub fn render_pipeline_canvas(
         );
     }
 
+    let mut project_recipe_badges = h_flex().w_full().flex_wrap().items_center().gap_1();
+    for (idx, recipe) in project_recipes.iter().enumerate() {
+        let label = format!("{} ({})", recipe.name, recipe.steps.len());
+        project_recipe_badges = project_recipe_badges.child(
+            Button::new(SharedString::from(format!(
+                "pipe-load-project-recipe-{idx}"
+            )))
+            .outline()
+            .xsmall()
+            .icon(IconName::FolderOpen)
+            .label(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.pipeline_load_project_recipe(idx, window, cx);
+            })),
+        );
+    }
+
     let saved_recipes_section = v_flex()
         .flex_shrink_0()
         .gap_1p5()
@@ -434,6 +453,26 @@ pub fn render_pipeline_canvas(
         )
         .when(!saved_recipes.is_empty(), |box_el| {
             box_el.child(saved_recipe_rows)
+        })
+        .when(!project_recipes.is_empty(), |box_el| {
+            box_el.child(
+                v_flex()
+                    .gap_1()
+                    .pt_1p5()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::new(IconName::FolderOpen).xsmall())
+                            .child(locale.project_recipes_label(project_recipes.len())),
+                    )
+                    .child(project_recipe_badges),
+            )
         });
 
     let recipe_column =

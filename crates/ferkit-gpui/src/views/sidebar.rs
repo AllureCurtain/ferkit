@@ -20,12 +20,15 @@ pub(crate) struct Sidebar {
     workspace: WeakEntity<FerKitWorkspace>,
     rendered: Option<SidebarState>,
     collapsed_categories: HashSet<ToolCategory>,
+    history_expanded: bool,
 }
 
 struct SidebarState {
     active: &'static str,
     favorites: Vec<&'static str>,
     recent: Vec<&'static str>,
+    history_len: usize,
+    history_head: Option<(String, u64, u64)>,
     detection: Option<(&'static str, f32)>,
     locale: Locale,
     dark: bool,
@@ -33,9 +36,15 @@ struct SidebarState {
 
 impl SidebarState {
     fn matches(&self, ws: &FerKitWorkspace) -> bool {
+        let head = ws
+            .execution_history
+            .first()
+            .map(|e| (e.tool_id.clone(), e.duration_ms, e.timestamp_secs));
         self.active == ws.active_tool_id
             && self.favorites == ws.favorite_tools
             && self.recent == ws.recent_tools
+            && self.history_len == ws.execution_history.len()
+            && self.history_head == head
             && self.detection
                 == ws
                     .clipboard_match
@@ -62,6 +71,7 @@ impl Sidebar {
             workspace: workspace.downgrade(),
             rendered: None,
             collapsed_categories: HashSet::new(),
+            history_expanded: false,
         }
     }
 }
@@ -69,12 +79,18 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sidebar_weak = cx.weak_entity();
+        let history_expanded = self.history_expanded;
         self.workspace
             .update(cx, |ws, cx| {
                 self.rendered = Some(SidebarState {
                     active: ws.active_tool_id,
                     favorites: ws.favorite_tools.clone(),
                     recent: ws.recent_tools.clone(),
+                    history_len: ws.execution_history.len(),
+                    history_head: ws
+                        .execution_history
+                        .first()
+                        .map(|e| (e.tool_id.clone(), e.duration_ms, e.timestamp_secs)),
                     detection: ws
                         .clipboard_match
                         .as_ref()
@@ -82,7 +98,14 @@ impl Render for Sidebar {
                     locale: ws.locale,
                     dark: ws.dark_mode,
                 });
-                render_sidebar(ws, &self.collapsed_categories, sidebar_weak, cx).into_any_element()
+                render_sidebar(
+                    ws,
+                    &self.collapsed_categories,
+                    history_expanded,
+                    sidebar_weak,
+                    cx,
+                )
+                .into_any_element()
             })
             .unwrap_or_else(|_| Empty.into_any_element())
     }
@@ -91,6 +114,7 @@ impl Render for Sidebar {
 fn render_sidebar(
     ws: &FerKitWorkspace,
     collapsed_categories: &HashSet<ToolCategory>,
+    history_expanded: bool,
     sidebar_weak: WeakEntity<Sidebar>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
@@ -196,6 +220,138 @@ fn render_sidebar(
                 )
                 .child(fav_items),
         );
+    }
+
+    // Collapsible Execution History section (collapsed by default)
+    {
+        let history_count = ws.execution_history.len();
+        let toggle_history_sidebar = sidebar_weak.clone();
+        let mut history_section = v_flex().gap_1().child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_1()
+                .px_2()
+                .py_0p5()
+                .child(
+                    div()
+                        .id("sidebar-history-header")
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1p5()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .hover(|h| h.text_color(theme.foreground))
+                        .on_click(move |_, _, cx| {
+                            let _ = toggle_history_sidebar.update(cx, |sidebar, cx| {
+                                sidebar.history_expanded = !sidebar.history_expanded;
+                                cx.notify();
+                            });
+                        })
+                        .child(
+                            Icon::new(if history_expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall(),
+                        )
+                        .child(div().truncate().child(locale.history_section()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(4.0))
+                                .bg(theme.muted)
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{history_count}")),
+                        ),
+                )
+                .when(history_count > 0, |row| {
+                    row.child(
+                        Button::new("sidebar-clear-history")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .tooltip(locale.clear_history())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clear_execution_history(cx);
+                            })),
+                    )
+                }),
+        );
+
+        if history_expanded && history_count > 0 {
+            let mut history_items = v_flex().gap_0p5();
+            for (idx, entry) in ws.execution_history.iter().take(8).enumerate() {
+                let display_name = registry
+                    .get(&entry.tool_id)
+                    .map(|t| locale.tool_name(t.id(), t.name()).to_owned())
+                    .unwrap_or_else(|| entry.tool_id.clone());
+                let duration_badge = format!("{} ms", entry.duration_ms);
+                history_items = history_items.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_1()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.0))
+                        .text_color(theme.sidebar_foreground)
+                        .hover(|h| h.bg(theme.list_hover))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("sidebar-history-replay-{idx}")))
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap_1p5()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.replay_history_entry(idx, window, cx);
+                                }))
+                                .child(div().min_w_0().truncate().text_xs().child(display_name))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1()
+                                        .rounded(px(3.0))
+                                        .bg(theme.secondary)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(duration_badge),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "sidebar-history-add-pipe-{idx}"
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip(locale.add_to_pipeline_tip())
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.add_history_entry_to_pipeline(idx, window, cx);
+                                },
+                            )),
+                        ),
+                );
+            }
+            history_section = history_section.child(history_items);
+        }
+
+        category_sections = category_sections.child(history_section);
     }
 
     // Recently Used tools section (MRU order, capped at 8)

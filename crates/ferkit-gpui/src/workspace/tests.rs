@@ -1339,3 +1339,225 @@ fn keystroke_capture_formats_json_and_executes_keycode_info() {
     empty.key.clear();
     assert!(super::actions::format_keystroke_event_json(&empty, true, false).is_none());
 }
+
+#[gpui_kit::test]
+fn inactive_tab_heavy_cache_lru_eviction_keeps_newest_three(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    // Create 6 tabs total and seed each tab with a heavy cache (`encoded_output`) before switching away.
+    let tab_ids: Vec<u64> = cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            let mut ids = vec![ws.active_tab_id];
+            ws.encoded_output = Some(Arc::new(vec![1u8; 64]));
+            ws.last_duration_ms = Some(1.0);
+            for i in 2u8..=6u8 {
+                ws.open_new_tab(window, cx);
+                ids.push(ws.active_tab_id);
+                ws.encoded_output = Some(Arc::new(vec![i; 64]));
+                ws.last_duration_ms = Some(1.0);
+            }
+            ids
+        })
+    });
+    assert_eq!(tab_ids.len(), 6);
+
+    // Tab 6 is active (retains heavy cache in `ws.encoded_output`).
+    // Tabs 5, 4, 3 are the 3 most recently parked inactive tabs (retain `tab.cache.has_heavy_cache()`).
+    // Tabs 1 and 2 are the oldest inactive tabs (evicted!).
+    cx.update(|_, cx| {
+        let ws = workspace.read(cx);
+        assert_eq!(ws.active_tab_id, tab_ids[5]);
+        assert!(ws.encoded_output.is_some());
+
+        let tab_by_id = |id: u64| ws.tabs.iter().find(|t| t.tab_id == id).expect("tab exists");
+        assert!(
+            !tab_by_id(tab_ids[0]).cache.has_heavy_cache(),
+            "oldest inactive tab #1 must have its heavy cache evicted"
+        );
+        assert!(tab_by_id(tab_ids[0]).cache_evicted);
+        assert!(
+            !tab_by_id(tab_ids[1]).cache.has_heavy_cache(),
+            "second oldest inactive tab #2 must have its heavy cache evicted"
+        );
+        assert!(tab_by_id(tab_ids[1]).cache_evicted);
+
+        for &recent_id in &tab_ids[2..5] {
+            assert!(
+                tab_by_id(recent_id).cache.has_heavy_cache(),
+                "recent inactive tab {recent_id} must retain its heavy cache"
+            );
+            assert!(!tab_by_id(recent_id).cache_evicted);
+        }
+    });
+
+    // Switching back to an evicted tab with `auto_run = true` re-runs automatically.
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.set_auto_run(true, window, cx);
+            ws.activate_tab(tab_ids[0], window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let ws = workspace.read(cx);
+        assert_eq!(ws.active_tab_id, tab_ids[0]);
+        assert!(ws.last_error.is_none());
+        assert!(ws.output_editor.read(cx).text().len() > 0);
+    });
+}
+
+#[gpui_kit::test]
+fn execution_history_redacts_secrets_replays_and_appends_to_pipeline(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    // 1. Run `webhook-verify` with both non-secret (`provider`) and secret (`secret`) options.
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.clear_execution_history(cx);
+            ws.select_tool("webhook-verify", false, window, cx);
+            ws.set_select_option("provider", "github".to_owned(), window, cx);
+            ws.set_text_option(
+                "secret",
+                "whsec_never_record_in_history".to_owned(),
+                window,
+                cx,
+            );
+            ws.trigger_execute_immediate(window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let ws = workspace.read(cx);
+        let head = ws
+            .execution_history
+            .first()
+            .expect("webhook-verify run should be recorded in execution history");
+        assert_eq!(head.tool_id, "webhook-verify");
+        assert_eq!(
+            head.options.get("provider"),
+            Some(&serde_json::json!("github"))
+        );
+        assert!(
+            !head.options.contains_key("secret"),
+            "secret option must be stripped from execution history"
+        );
+        let snapshot_json = serde_json::to_string(&ws.build_config_snapshot()).unwrap();
+        assert!(!snapshot_json.contains("whsec_never_record_in_history"));
+    });
+
+    // 2. Run `json-format` with non-default `indent=4`, then reset indent to 2 and replay from history.
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("json-format", false, window, cx);
+            ws.set_int_option("indent", 4, window, cx);
+            ws.trigger_execute_immediate(window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert_eq!(ws.execution_history[0].tool_id, "json-format");
+            assert_eq!(
+                ws.execution_history[0].options.get("indent"),
+                Some(&serde_json::json!(4))
+            );
+            ws.set_int_option("indent", 2, window, cx);
+            assert_eq!(
+                ws.option_values
+                    .get("json-format")
+                    .map(|o| o.get_i64("indent", -1)),
+                Some(2)
+            );
+
+            // Replay entry 0 (`json-format` with `indent=4`).
+            ws.replay_history_entry(0, window, cx);
+            assert_eq!(ws.active_tool_id, "json-format");
+            assert_eq!(
+                ws.option_values
+                    .get("json-format")
+                    .map(|o| o.get_i64("indent", -1)),
+                Some(4)
+            );
+
+            // Append entry 0 to Pipeline canvas and verify step + sanitized args.
+            let prev_len = ws.pipeline_steps.len();
+            ws.add_history_entry_to_pipeline(0, window, cx);
+            assert_eq!(ws.active_tool_id, PIPELINE_TARGET_ID);
+            assert_eq!(ws.pipeline_steps.len(), prev_len + 1);
+            assert_eq!(
+                ws.pipeline_steps.last().map(String::as_str),
+                Some("json-format")
+            );
+            assert!(ws
+                .pipeline_step_args
+                .last()
+                .is_some_and(|args| args.contains("indent=4")));
+
+            ws.clear_execution_history(cx);
+            assert!(ws.execution_history.is_empty());
+        });
+        let _ = window.draw(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn project_recipes_auto_discovery_and_load(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let recipes_dir = tmp.path().join(".ferkit").join("recipes");
+    std::fs::create_dir_all(&recipes_dir).expect("create .ferkit/recipes");
+    std::fs::write(
+        recipes_dir.join("decode-json.json"),
+        r#"{
+            "name": "Project Decode JSON",
+            "steps": ["base64-decode", "json-format"],
+            "step_args": ["", "indent=4 sort_keys=true"]
+        }"#,
+    )
+    .expect("write project recipe");
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
+            ws.reload_project_recipes_from(tmp.path(), cx);
+            assert_eq!(ws.project_recipes.len(), 1);
+            assert_eq!(ws.project_recipes[0].name, "Project Decode JSON");
+
+            ws.pipeline_load_project_recipe(0, window, cx);
+            assert_eq!(
+                ws.pipeline_steps,
+                vec!["base64-decode".to_owned(), "json-format".to_owned()]
+            );
+            assert_eq!(
+                ws.pipeline_step_args,
+                vec![String::new(), "indent=4 sort_keys=true".to_owned()]
+            );
+        });
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+}

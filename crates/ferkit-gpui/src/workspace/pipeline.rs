@@ -268,9 +268,21 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pipeline_add_step_with_args(tool_id, String::new(), window, cx);
+    }
+
+    pub fn pipeline_add_step_with_args(
+        &mut self,
+        tool_id: &str,
+        raw_args: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(tool) = self.registry.get(tool_id) {
+            let sanitized =
+                crate::config::sanitize_pipeline_step_arg(&self.registry, tool.id(), &raw_args);
             self.pipeline_steps.push(tool.id().to_owned());
-            self.pipeline_step_args.push(String::new());
+            self.pipeline_step_args.push(sanitized);
             self.recipe_changed(window, cx);
         }
     }
@@ -492,6 +504,39 @@ impl FerKitWorkspace {
             self.persist_config();
             cx.notify();
         }
+    }
+
+    /// Discovers project-local recipes from `<root>/.ferkit/recipes/`.
+    #[allow(dead_code)]
+    pub fn reload_project_recipes_from(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        self.project_recipes = ferkit_core::discover_project_recipes(root, &self.registry);
+        cx.notify();
+    }
+
+    /// Loads a discovered project recipe into the active Pipeline canvas (read-only on disk).
+    pub fn pipeline_load_project_recipe(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(recipe) = self.project_recipes.get(index).cloned() else {
+            return;
+        };
+        let loaded = SavedPipelineRecipe {
+            name: recipe.name,
+            steps: recipe.steps,
+            step_args: recipe.step_args,
+        }
+        .known_steps(&self.registry)
+        .sanitized(&self.registry);
+        if loaded.steps.is_empty() {
+            return;
+        }
+        self.pipeline_steps = loaded.steps;
+        self.pipeline_step_args = loaded.step_args;
+        self.pipeline_selected_step = None;
+        self.recipe_changed(window, cx);
     }
 }
 

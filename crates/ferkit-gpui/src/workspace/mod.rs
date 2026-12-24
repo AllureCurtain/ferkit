@@ -36,8 +36,8 @@ use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 
 use crate::config::{
-    default_global_hotkey, SavedPipelineRecipe, WindowBoundsState, WorkspaceConfig,
-    WorkspaceOptions,
+    default_global_hotkey, ExecutionHistoryEntry, SavedPipelineRecipe, WindowBoundsState,
+    WorkspaceConfig, WorkspaceOptions,
 };
 use crate::i18n::Locale;
 use crate::theme::{resolve_syntax_languages, PIPELINE_TARGET_ID, SIDEBAR_WIDTH};
@@ -89,6 +89,7 @@ pub struct FerKitWorkspace {
     pub(crate) _clipboard_task: Option<Task<()>>,
     pub(crate) favorite_tools: Vec<&'static str>,
     pub(crate) recent_tools: Vec<&'static str>,
+    pub(crate) execution_history: Vec<ExecutionHistoryEntry>,
     pub(crate) soft_wrap: bool,
     pub(crate) editor_font_size: u16,
     pub(crate) window_bounds: Option<WindowBoundsState>,
@@ -111,11 +112,13 @@ pub struct FerKitWorkspace {
     pub(crate) tabs: Vec<TabSession>,
     pub(crate) active_tab_id: u64,
     pub(crate) next_tab_id: u64,
+    pub(crate) tab_lru_seq: u64,
 
     // Visual Recipe Pipeline state (steps, full tool picker, saved recipes, per-step args, intermediate preview)
     pub(crate) pipeline_steps: Vec<String>,
     pub(crate) pipeline_step_args: Vec<String>,
     pub(crate) saved_recipes: Vec<SavedPipelineRecipe>,
+    pub(crate) project_recipes: Vec<ferkit_core::ProjectRecipe>,
     pub(crate) pipeline_recipe_name_input: Entity<InputState>,
     pub(crate) pipeline_arg_inputs: Vec<Entity<InputState>>,
     pub(crate) _pipeline_arg_subs: Vec<Subscription>,
@@ -269,6 +272,14 @@ impl FerKitWorkspace {
             .into_iter()
             .filter(|r| !r.name.trim().is_empty() && !r.steps.is_empty())
             .collect();
+        let execution_history = cfg.execution_history;
+        let project_recipes = if options.persist_config {
+            std::env::current_dir()
+                .map(|cwd| ferkit_core::discover_project_recipes(&cwd, &registry))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
 
         let apply_saved_tool_options = |opt_map: &mut HashMap<&'static str, ToolOptions>| {
             for (tool_id, saved_opts) in &saved_tool_options_raw {
@@ -326,6 +337,7 @@ impl FerKitWorkspace {
             .filter(|&i| tabs.get(i).is_some_and(|t| t.target_id == desired_target))
             .or_else(|| tabs.iter().position(|t| t.target_id == desired_target))
             .unwrap_or(0);
+        tabs[active_tab_idx].last_used_seq = 1;
         let current = &tabs[active_tab_idx];
         let pipeline_steps = current.recipe.steps.clone();
         let pipeline_step_args = current.recipe.step_args.clone();
@@ -468,6 +480,7 @@ impl FerKitWorkspace {
             right_file: None,
             favorite_tools,
             recent_tools,
+            execution_history,
             soft_wrap,
             editor_font_size,
             window_bounds,
@@ -488,9 +501,11 @@ impl FerKitWorkspace {
             tabs,
             active_tab_id,
             next_tab_id,
+            tab_lru_seq: 1,
             pipeline_steps,
             pipeline_step_args,
             saved_recipes,
+            project_recipes,
             pipeline_recipe_name_input,
             pipeline_arg_inputs: Vec::new(),
             _pipeline_arg_subs: Vec::new(),

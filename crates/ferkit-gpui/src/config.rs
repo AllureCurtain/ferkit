@@ -371,6 +371,19 @@ impl WorkspaceOptions {
     }
 }
 
+/// Maximum number of sanitized execution history entries retained in `state.json`.
+pub const MAX_EXECUTION_HISTORY: usize = 30;
+
+/// A sanitized, replayable single-tool execution record (secrets stripped).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionHistoryEntry {
+    pub tool_id: String,
+    #[serde(default)]
+    pub options: BTreeMap<String, serde_json::Value>,
+    pub duration_ms: u64,
+    pub timestamp_secs: u64,
+}
+
 /// Maximum size in bytes of a single persisted editor draft (`left` or `right` buffer).
 /// Larger buffers are skipped during serialization so `state.json` stays bounded.
 pub const MAX_PERSISTED_DRAFT_BYTES: usize = 512 * 1024;
@@ -487,6 +500,9 @@ pub struct WorkspaceConfig {
     /// Custom global wakeup hotkey combo (e.g. `"Ctrl+Alt+Space"`). `None` uses the platform default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub global_hotkey: Option<String>,
+    /// Sanitized single-tool execution history (newest first, capped at 30, secrets stripped).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub execution_history: Vec<ExecutionHistoryEntry>,
 }
 
 impl Default for WorkspaceConfig {
@@ -525,6 +541,7 @@ impl Default for WorkspaceConfig {
             auto_detect_clipboard: true,
             global_hotkey_enabled: true,
             global_hotkey: None,
+            execution_history: Vec::new(),
         }
     }
 }
@@ -581,6 +598,37 @@ impl WorkspaceConfig {
         }
         self.tool_options = clean;
         self.sanitize_pipeline_secrets(registry);
+        self.sanitize_execution_history(registry);
+    }
+
+    /// Sanitizes `execution_history`: drops unknown tools, strips secret/unknown option keys,
+    /// and truncates to [`MAX_EXECUTION_HISTORY`].
+    pub fn sanitize_execution_history(&mut self, registry: &ToolRegistry) {
+        let mut clean = Vec::with_capacity(self.execution_history.len().min(MAX_EXECUTION_HISTORY));
+        for entry in &self.execution_history {
+            let Some(tool) = registry.get(&entry.tool_id) else {
+                continue;
+            };
+            let schema = tool.options_schema();
+            let mut options = BTreeMap::new();
+            for (k, v) in &entry.options {
+                if let Some(spec) = schema.iter().find(|s| s.key == k && !s.secret) {
+                    if spec.parse_json(v).is_ok() {
+                        options.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            clean.push(ExecutionHistoryEntry {
+                tool_id: tool.id().to_owned(),
+                options,
+                duration_ms: entry.duration_ms,
+                timestamp_secs: entry.timestamp_secs,
+            });
+            if clean.len() >= MAX_EXECUTION_HISTORY {
+                break;
+            }
+        }
+        self.execution_history = clean;
     }
 
     /// Strips any secret option keys from both `pipeline_step_args` and `saved_recipes`.
@@ -943,6 +991,69 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn execution_history_persists_caps_at_30_and_strips_secrets() {
+        use std::collections::BTreeMap;
+
+        use ferkit_core::ToolRegistry;
+
+        let registry = ToolRegistry::with_builtin_tools();
+        let tmp_dir =
+            std::env::temp_dir().join(format!("ferkit-history-cfg-test-{}", std::process::id()));
+        let cfg_path = tmp_dir.join("state.json");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let mut entries = Vec::new();
+        let mut wh_opts = BTreeMap::new();
+        wh_opts.insert("provider".to_owned(), serde_json::json!("stripe"));
+        wh_opts.insert("secret".to_owned(), serde_json::json!("whsec_top_secret"));
+        wh_opts.insert("unknown_key".to_owned(), serde_json::json!(true));
+        entries.push(super::ExecutionHistoryEntry {
+            tool_id: "webhook-verify".to_owned(),
+            options: wh_opts,
+            duration_ms: 4,
+            timestamp_secs: 1_700_000_100,
+        });
+        entries.push(super::ExecutionHistoryEntry {
+            tool_id: "nonexistent-tool".to_owned(),
+            options: BTreeMap::new(),
+            duration_ms: 1,
+            timestamp_secs: 1_700_000_099,
+        });
+        for i in 0..35u64 {
+            let mut opts = BTreeMap::new();
+            opts.insert("indent".to_owned(), serde_json::json!(4));
+            entries.push(super::ExecutionHistoryEntry {
+                tool_id: "json-format".to_owned(),
+                options: opts,
+                duration_ms: i,
+                timestamp_secs: 1_700_000_050 - i,
+            });
+        }
+
+        let mut cfg = WorkspaceConfig {
+            execution_history: entries,
+            ..WorkspaceConfig::default()
+        };
+        cfg.sanitize_tool_options(&registry);
+        assert_eq!(cfg.execution_history.len(), super::MAX_EXECUTION_HISTORY);
+        assert_eq!(cfg.execution_history[0].tool_id, "webhook-verify");
+        assert_eq!(
+            cfg.execution_history[0].options.get("provider"),
+            Some(&serde_json::json!("stripe"))
+        );
+        assert!(!cfg.execution_history[0].options.contains_key("secret"));
+        assert!(!cfg.execution_history[0].options.contains_key("unknown_key"));
+
+        cfg.save_to(&cfg_path).expect("save should succeed");
+        let raw = std::fs::read_to_string(&cfg_path).expect("read saved state");
+        assert!(!raw.contains("whsec_top_secret"));
+
+        let loaded = WorkspaceConfig::load_from(&cfg_path);
+        assert_eq!(loaded.execution_history, cfg.execution_history);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
