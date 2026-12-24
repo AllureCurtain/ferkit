@@ -199,7 +199,10 @@ impl FerKitWorkspace {
             }
         };
 
-        let tool_id = tool.id();
+        let supports_json_tree = tool.supports_json_tree();
+        let supports_native_diff = tool.supports_native_diff();
+        let supports_change_jump = tool.supports_change_jump();
+        let supports_range_highlights = tool.supports_range_highlights();
         let preview_kind = tool.preview_kind(&options);
         let svg_renderer = cx.svg_renderer();
         self._exec_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -219,7 +222,7 @@ impl FerKitWorkspace {
                         super::io::resolve_pair(input, files, tool.accepts_binary_pair(), &token)
                             .and_then(|input| {
                                 let output = tool.execute(&input, &options, &token)?;
-                                if tool_id == "json-tree"
+                                if supports_json_tree
                                     && options.get_str("action", "children") == "children"
                                     && options.get_str("pointer", "").is_empty()
                                 {
@@ -234,7 +237,7 @@ impl FerKitWorkspace {
                             });
                     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
                     // Parse diff files and visual previews on the background worker thread to avoid blocking UI frames.
-                    let parsed_diff_files = if tool_id == "text-diff" {
+                    let parsed_diff_files = if supports_native_diff {
                         res.as_ref()
                             .ok()
                             .map(|out| DiffFile::parse(&out.text).unwrap_or_default())
@@ -250,10 +253,7 @@ impl FerKitWorkspace {
                         .ok()
                         .and_then(|out| super::data_grid::DataGrid::parse(out, &token));
                     let mut ranges = Vec::new();
-                    if matches!(
-                        tool_id,
-                        "file-compare" | "code-diff" | "openapi-diff" | "yaml-diff"
-                    ) {
+                    if supports_change_jump {
                         if let Ok(out) = &res {
                             let mut offset = 0;
                             for line in out.text.split_inclusive('\n') {
@@ -310,7 +310,7 @@ impl FerKitWorkspace {
                             workspace.encoded_output = export_bytes(output.binary);
                             workspace.visual_preview = parsed_visual_preview;
 
-                            if tool_id == "text-diff" {
+                            if supports_native_diff {
                                 workspace.last_diff_stats =
                                     output.structured.as_ref().map(|v| DiffStats {
                                         additions: v
@@ -334,7 +334,7 @@ impl FerKitWorkspace {
                                 workspace.last_diff_stats = None;
                             }
 
-                            if matches!(tool_id, "regex-test" | "unicode-inspect") {
+                            if supports_range_highlights {
                                 let ranges = extract_regex_ranges(output.structured.as_ref());
                                 workspace.apply_regex_highlights(ranges, cx);
                             } else {
@@ -349,12 +349,12 @@ impl FerKitWorkspace {
                             workspace.last_error = Some(err.to_string());
                             workspace.last_diff_stats = None;
                             workspace.visual_preview = None;
-                            if tool_id == "text-diff" {
+                            if supports_native_diff {
                                 workspace.diff_state.update(cx, |ds, cx| {
                                     ds.set_files(Vec::new(), cx);
                                 });
                             }
-                            if matches!(tool_id, "regex-test" | "unicode-inspect") {
+                            if supports_range_highlights {
                                 workspace.clear_regex_highlights(cx);
                             }
                         }

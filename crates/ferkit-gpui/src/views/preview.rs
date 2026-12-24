@@ -69,7 +69,7 @@ pub fn decode_data_uri_image(text: &str) -> Option<(ImageFormat, Vec<u8>)> {
         return None;
     }
     let format = ImageFormat::from_mime_type(mime)?;
-    let bytes = decode_base64_lenient(payload)?;
+    let bytes = decode_base64_payload(payload)?;
     if bytes.is_empty() {
         return None;
     }
@@ -243,28 +243,17 @@ fn parse_color_preview(json_text: &str) -> Option<ColorPreviewData> {
     })
 }
 
-fn decode_base64_lenient(input: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut buf = 0u32;
-    let mut bits = 0u32;
-    for b in input.bytes() {
-        let val = match b {
-            b'A'..=b'Z' => (b - b'A') as u32,
-            b'a'..=b'z' => (b - b'a' + 26) as u32,
-            b'0'..=b'9' => (b - b'0' + 52) as u32,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
-            _ => return None,
-        };
-        buf = (buf << 6) | val;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
-        }
-    }
-    Some(out)
+fn decode_base64_payload(input: &str) -> Option<Vec<u8>> {
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+    use base64::Engine as _;
+
+    let cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    STANDARD
+        .decode(&cleaned)
+        .or_else(|_| STANDARD_NO_PAD.decode(&cleaned))
+        .or_else(|_| URL_SAFE.decode(&cleaned))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(&cleaned))
+        .ok()
 }
 
 fn rgba_to_hsla(r: u8, g: u8, b: u8, a: f32) -> Hsla {
@@ -323,7 +312,7 @@ pub fn render_visual_preview(preview: &VisualPreview, locale: Locale, cx: &App) 
                         .rounded(px(12.0))
                         .border_1()
                         .border_color(theme.border)
-                        .bg(gpui_kit::white())
+                        .bg(hsla(0.0, 0.0, 0.50, 1.0))
                         .shadow_sm()
                         .child(
                             img(img_arc)

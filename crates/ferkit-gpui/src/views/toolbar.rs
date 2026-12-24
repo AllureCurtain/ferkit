@@ -88,31 +88,57 @@ fn estimate_control_px(spec: &OptionSpec, localized_label: &str, locale: Locale)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct ToolbarProps<'a> {
+    pub tool: Option<&'a Arc<dyn Tool>>,
+    pub layout: ToolViewLayout,
+    pub locale: Locale,
+    pub soft_wrap: bool,
+    pub editor_font_size: u16,
+    pub available_width: f32,
+    pub options: &'a ToolOptions,
+    pub text_inputs: &'a HashMap<String, Entity<InputState>>,
+    pub int_inputs: &'a HashMap<String, Entity<InputState>>,
+    pub select_states: &'a HashMap<String, Entity<SelectState<SearchableVec<OptionSelectChoice>>>>,
+    pub clipboard_banner: Option<&'a DetectionMatch>,
+    pub auto_run: bool,
+    pub is_running: bool,
+    pub can_export: bool,
+    pub elapsed: f32,
+    pub active_step: usize,
+    pub step_count: usize,
+    pub copied_feedback: bool,
+    pub saved_feedback: bool,
+    pub last_duration_ms: Option<f64>,
+    pub last_error: Option<&'a str>,
+}
+
 pub fn render_toolbar(
-    tool: Option<&Arc<dyn Tool>>,
-    layout: ToolViewLayout,
-    locale: Locale,
-    soft_wrap: bool,
-    editor_font_size: u16,
-    available_width: f32,
-    options: &ToolOptions,
-    text_inputs: &HashMap<String, Entity<InputState>>,
-    int_inputs: &HashMap<String, Entity<InputState>>,
-    select_states: &HashMap<String, Entity<SelectState<SearchableVec<OptionSelectChoice>>>>,
-    clipboard_banner: Option<&DetectionMatch>,
-    auto_run: bool,
-    is_running: bool,
-    can_export: bool,
-    elapsed: f32,
-    active_step: usize,
-    step_count: usize,
-    copied_feedback: bool,
-    saved_feedback: bool,
-    last_duration_ms: Option<f64>,
-    last_error: Option<&str>,
+    props: ToolbarProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let ToolbarProps {
+        tool,
+        layout,
+        locale,
+        soft_wrap,
+        editor_font_size,
+        available_width,
+        options,
+        text_inputs,
+        int_inputs,
+        select_states,
+        clipboard_banner,
+        auto_run,
+        is_running,
+        can_export,
+        elapsed,
+        active_step,
+        step_count,
+        copied_feedback,
+        saved_feedback,
+        last_duration_ms,
+        last_error,
+    } = props;
     let theme = cx.theme().clone();
 
     let (title, badge_id, summary, specs) = match tool {
@@ -188,14 +214,16 @@ pub fn render_toolbar(
             }
             used_px += item_w;
             current_row.push(render_option_control(
-                t.id(),
-                spec,
-                localized_label,
-                locale,
-                options,
-                text_inputs,
-                int_inputs,
-                select_states,
+                OptionControlProps {
+                    tool_id: t.id(),
+                    spec,
+                    localized_label,
+                    locale,
+                    options,
+                    text_inputs,
+                    int_inputs,
+                    select_states,
+                },
                 cx,
             ));
         }
@@ -523,20 +551,47 @@ pub fn render_toolbar(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_option_control(
+struct OptionControlProps<'a> {
     tool_id: &'static str,
     spec: OptionSpec,
     localized_label: &'static str,
     locale: Locale,
-    options: &ToolOptions,
-    text_inputs: &HashMap<String, Entity<InputState>>,
-    int_inputs: &HashMap<String, Entity<InputState>>,
-    select_states: &HashMap<String, Entity<SelectState<SearchableVec<OptionSelectChoice>>>>,
+    options: &'a ToolOptions,
+    text_inputs: &'a HashMap<String, Entity<InputState>>,
+    int_inputs: &'a HashMap<String, Entity<InputState>>,
+    select_states: &'a HashMap<String, Entity<SelectState<SearchableVec<OptionSelectChoice>>>>,
+}
+
+fn render_option_label(
+    tool_id: &'static str,
+    key: &'static str,
+    localized_label: &'static str,
+    description: &'static str,
+) -> impl IntoElement {
+    Button::new(SharedString::from(format!("opt-label-{tool_id}-{key}")))
+        .ghost()
+        .xsmall()
+        .label(localized_label)
+        .tooltip(description)
+}
+
+fn render_option_control(
+    props: OptionControlProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let OptionControlProps {
+        tool_id,
+        spec,
+        localized_label,
+        locale,
+        options,
+        text_inputs,
+        int_inputs,
+        select_states,
+    } = props;
     let theme = cx.theme().clone();
     let key = spec.key;
+    let description = locale.option_description(key, spec.description);
 
     match spec.kind {
         OptionKind::Bool => {
@@ -546,7 +601,7 @@ fn render_option_control(
                 .small()
                 .checked(current)
                 .label(localized_label)
-                .tooltip(locale.option_description(key, spec.description))
+                .tooltip(description)
                 .on_change(cx.listener(move |this, checked: &bool, window, cx| {
                     this.set_bool_option(key, *checked, window, cx);
                 }))
@@ -560,14 +615,12 @@ fn render_option_control(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(localized_label),
-                )
+                .child(render_option_label(
+                    tool_id,
+                    key,
+                    localized_label,
+                    description,
+                ))
                 .child(match int_inputs.get(key) {
                     Some(int_state) => div()
                         .w(width)
@@ -588,14 +641,12 @@ fn render_option_control(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(localized_label),
-                )
+                .child(render_option_label(
+                    tool_id,
+                    key,
+                    localized_label,
+                    description,
+                ))
                 .child(match select_states.get(key) {
                     Some(select_state) => div()
                         .w(px(trigger_w))
@@ -649,14 +700,12 @@ fn render_option_control(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(localized_label),
-                )
+                .child(render_option_label(
+                    tool_id,
+                    key,
+                    localized_label,
+                    description,
+                ))
                 .child(seg)
                 .into_any_element()
         }
@@ -666,14 +715,12 @@ fn render_option_control(
                 .flex_shrink_0()
                 .items_center()
                 .gap_1p5()
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(localized_label),
-                )
+                .child(render_option_label(
+                    tool_id,
+                    key,
+                    localized_label,
+                    description,
+                ))
                 .child(match text_inputs.get(key) {
                     Some(input_state) => {
                         let input = Input::new(input_state).small();

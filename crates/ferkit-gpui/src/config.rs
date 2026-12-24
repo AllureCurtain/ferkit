@@ -371,13 +371,26 @@ impl WorkspaceOptions {
     }
 }
 
+/// Maximum size in bytes of a single persisted editor draft (`left` or `right` buffer).
+/// Larger buffers are skipped during serialization so `state.json` stays bounded.
+pub const MAX_PERSISTED_DRAFT_BYTES: usize = 512 * 1024;
+
 /// Snapshots share Rope storage. Conversion to UTF-8 runs on the saver thread.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DraftText(pub gpui_kit::component::input::Rope);
 
 impl Serialize for DraftText {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
+        if self.0.len() > MAX_PERSISTED_DRAFT_BYTES {
+            tracing::debug!(
+                bytes = self.0.len(),
+                limit = MAX_PERSISTED_DRAFT_BYTES,
+                "skipping persistence of oversized draft text"
+            );
+            serializer.serialize_str("")
+        } else {
+            serializer.collect_str(&self.0)
+        }
     }
 }
 
@@ -663,6 +676,12 @@ impl WorkspaceConfig {
         tmp.write_all(json.as_bytes())?;
         tmp.flush()?;
         tmp.as_file().sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tmp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
         tmp.persist(path).map_err(|e| e.error)?;
         Ok(())
     }
@@ -870,5 +889,60 @@ mod tests {
             .get("aes-gcm")
             .and_then(|o| o.get("key"))
             .is_none());
+    }
+
+    #[test]
+    fn oversized_draft_is_not_persisted_while_small_draft_roundtrips() {
+        use gpui_kit::component::input::Rope;
+
+        let tmp_dir =
+            std::env::temp_dir().join(format!("ferkit-draft-limit-test-{}", std::process::id()));
+        let cfg_path = tmp_dir.join("state.json");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        let small_text = "hello ferkit small draft";
+        let oversized_text = "x".repeat(super::MAX_PERSISTED_DRAFT_BYTES + 1);
+
+        let cfg = WorkspaceConfig {
+            restore_inputs: true,
+            tab_sessions: vec![super::SavedTab {
+                draft: Some(super::Draft {
+                    left: super::DraftText(Rope::from_str(small_text)),
+                    right: super::DraftText(Rope::from_str(&oversized_text)),
+                    left_cursor: 5,
+                    right_cursor: 0,
+                }),
+                pipeline: None,
+                options: None,
+            }],
+            ..WorkspaceConfig::default()
+        };
+
+        cfg.save_to(&cfg_path).expect("save should succeed");
+        let raw_json = std::fs::read_to_string(&cfg_path).expect("read state.json");
+        assert!(raw_json.contains(small_text));
+        assert!(raw_json.len() < super::MAX_PERSISTED_DRAFT_BYTES);
+
+        let loaded = WorkspaceConfig::load_from(&cfg_path);
+        let loaded_draft = loaded
+            .tab_sessions
+            .first()
+            .and_then(|t| t.draft.as_ref())
+            .expect("draft should exist");
+        assert_eq!(loaded_draft.left.0.to_string(), small_text);
+        assert_eq!(loaded_draft.right.0.len(), 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg_path)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

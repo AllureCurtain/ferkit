@@ -15,21 +15,37 @@ use crate::theme::shortcut_label;
 use crate::workspace::io::HotkeyStatus;
 use crate::workspace::FerKitWorkspace;
 
-#[allow(clippy::too_many_arguments)]
+pub struct SettingsModalProps<'a> {
+    pub locale: Locale,
+    pub dark_mode: bool,
+    pub auto_detect_clipboard: bool,
+    pub restore_inputs: bool,
+    pub hotkey_input: &'a Entity<gpui_kit::component::input::InputState>,
+    pub check_updates: bool,
+    pub update_label: String,
+    pub global_hotkey_enabled: bool,
+    pub active_hotkey_combo: &'a str,
+    pub hotkey_status: &'a HotkeyStatus,
+    pub recent_count: usize,
+}
+
 pub fn render_settings_modal(
-    locale: Locale,
-    dark_mode: bool,
-    auto_detect_clipboard: bool,
-    restore_inputs: bool,
-    hotkey_input: &Entity<gpui_kit::component::input::InputState>,
-    check_updates: bool,
-    update_label: String,
-    global_hotkey_enabled: bool,
-    active_hotkey_combo: &str,
-    hotkey_status: &HotkeyStatus,
-    recent_count: usize,
+    props: SettingsModalProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
+    let SettingsModalProps {
+        locale,
+        dark_mode,
+        auto_detect_clipboard,
+        restore_inputs,
+        hotkey_input,
+        check_updates,
+        update_label,
+        global_hotkey_enabled,
+        active_hotkey_combo,
+        hotkey_status,
+        recent_count,
+    } = props;
     let theme = cx.theme().clone();
     let settings_shortcut = shortcut_label(",");
 

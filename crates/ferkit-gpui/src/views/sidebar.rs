@@ -1,9 +1,10 @@
 //! Left category navigation sidebar grouped by `ferkit_core::ToolCategory`,
 //! featuring pinned Favorites (`★`) and the Visual Recipe Pipeline entry.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use ferkit_core::{DetectionMatch, Tool};
+use ferkit_core::{DetectionMatch, Tool, ToolCategory};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -18,6 +19,7 @@ use crate::workspace::FerKitWorkspace;
 pub(crate) struct Sidebar {
     workspace: WeakEntity<FerKitWorkspace>,
     rendered: Option<SidebarState>,
+    collapsed_categories: HashSet<ToolCategory>,
 }
 
 struct SidebarState {
@@ -59,12 +61,14 @@ impl Sidebar {
         Self {
             workspace: workspace.downgrade(),
             rendered: None,
+            collapsed_categories: HashSet::new(),
         }
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sidebar_weak = cx.weak_entity();
         self.workspace
             .update(cx, |ws, cx| {
                 self.rendered = Some(SidebarState {
@@ -78,13 +82,18 @@ impl Render for Sidebar {
                     locale: ws.locale,
                     dark: ws.dark_mode,
                 });
-                render_sidebar(ws, cx).into_any_element()
+                render_sidebar(ws, &self.collapsed_categories, sidebar_weak, cx).into_any_element()
             })
             .unwrap_or_else(|_| Empty.into_any_element())
     }
 }
 
-fn render_sidebar(ws: &FerKitWorkspace, cx: &mut Context<FerKitWorkspace>) -> impl IntoElement {
+fn render_sidebar(
+    ws: &FerKitWorkspace,
+    collapsed_categories: &HashSet<ToolCategory>,
+    sidebar_weak: WeakEntity<Sidebar>,
+    cx: &mut Context<FerKitWorkspace>,
+) -> impl IntoElement {
     let registry = &ws.registry;
     let active_target_id = ws.active_tool_id;
     let favorites = &ws.favorite_tools;
@@ -235,43 +244,80 @@ fn render_sidebar(ws: &FerKitWorkspace, cx: &mut Context<FerKitWorkspace>) -> im
     for (category, tools) in grouped {
         let cat_icon = category_icon(category);
         let tool_count = tools.len();
-        let mut items = v_flex().gap_0p5();
+        let is_collapsed = collapsed_categories.contains(&category);
+        let toggle_sidebar = sidebar_weak.clone();
 
-        for tool in tools {
-            let is_fav = favorites.contains(&tool.id());
-            items = items.child(render_tool_item(
-                tool,
-                active_target_id,
-                is_fav,
-                "cat",
-                locale,
-                cx,
-            ));
-        }
-
-        category_sections = category_sections.child(
-            v_flex()
-                .gap_1()
+        let mut section = v_flex().gap_1().child(
+            div()
+                .id(SharedString::from(format!(
+                    "sidebar-cat-header-{}",
+                    category.slug()
+                )))
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_2()
+                .py_0p5()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .hover(|h| h.bg(theme.list_hover).text_color(theme.foreground))
+                .on_click(move |_, _, cx| {
+                    let _ = toggle_sidebar.update(cx, |sidebar, cx| {
+                        if !sidebar.collapsed_categories.remove(&category) {
+                            sidebar.collapsed_categories.insert(category);
+                        }
+                        cx.notify();
+                    });
+                })
                 .child(
                     h_flex()
                         .items_center()
-                        .justify_between()
-                        .px_2()
-                        .py_0p5()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
+                        .gap_1p5()
+                        .min_w_0()
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(Icon::new(cat_icon).xsmall())
-                                .child(locale.category_name(category)),
+                            Icon::new(if is_collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                            .xsmall(),
                         )
-                        .child(format!("{tool_count}")),
+                        .child(Icon::new(cat_icon).xsmall())
+                        .child(div().truncate().child(locale.category_name(category))),
                 )
-                .child(items),
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded(px(4.0))
+                        .bg(theme.muted)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{tool_count}")),
+                ),
         );
+
+        if !is_collapsed {
+            let mut items = v_flex().gap_0p5();
+            for tool in tools {
+                let is_fav = favorites.contains(&tool.id());
+                items = items.child(render_tool_item(
+                    tool,
+                    active_target_id,
+                    is_fav,
+                    "cat",
+                    locale,
+                    cx,
+                ));
+            }
+            section = section.child(items);
+        }
+
+        category_sections = category_sections.child(section);
     }
 
     v_flex()

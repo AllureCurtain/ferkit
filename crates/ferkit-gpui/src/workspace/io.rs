@@ -46,8 +46,11 @@ pub(crate) fn parse_hotkey_combo(combo: &str) -> Option<HotKey> {
     for key in &mut parts {
         if key.eq_ignore_ascii_case("opt") {
             *key = "Alt";
-        }
-        if key.eq_ignore_ascii_case("win") {
+        } else if key.eq_ignore_ascii_case("win")
+            || key.eq_ignore_ascii_case("cmd")
+            || key.eq_ignore_ascii_case("command")
+            || key.eq_ignore_ascii_case("meta")
+        {
             *key = "Super";
         }
     }
@@ -97,8 +100,13 @@ struct LoadedFile {
     attachment: Option<AttachedBinaryFile>,
 }
 
-fn load_file(path: PathBuf, locale: Locale, tool: &str) -> std::io::Result<LoadedFile> {
-    if matches!(tool, "directory-diff" | "duplicate-files") && path.is_dir() {
+fn load_file(
+    path: PathBuf,
+    locale: Locale,
+    tool: &str,
+    accepts_directory: bool,
+) -> std::io::Result<LoadedFile> {
+    if accepts_directory && path.is_dir() {
         return Ok(LoadedFile {
             text: path.display().to_string(),
             attachment: Some(AttachedBinaryFile { path, bytes_len: 0 }),
@@ -465,24 +473,41 @@ impl FerKitWorkspace {
         if !self.options.enable_clipboard {
             return;
         }
-        let out_rope = self.output_editor.read(cx).text();
-        if out_rope.len() > 0 {
-            let text = out_rope.to_string();
-            match arboard::Clipboard::new() {
-                Ok(mut cb) => match cb.set_text(text) {
-                    Ok(()) => {
-                        self.copied_feedback = true;
+        let out_rope = self.output_editor.read(cx).text().clone();
+        if out_rope.len() == 0 {
+            return;
+        }
+        let generation = self.exec_generation;
+        cx.spawn(async move |this, cx| {
+            let copied = cx
+                .background_executor()
+                .spawn(async move {
+                    let text = out_rope.to_string();
+                    match arboard::Clipboard::new() {
+                        Ok(mut cb) => match cb.set_text(text) {
+                            Ok(()) => true,
+                            Err(err) => {
+                                tracing::warn!(?err, "failed to write output to system clipboard");
+                                false
+                            }
+                        },
+                        Err(err) => {
+                            tracing::warn!(?err, "failed to open system clipboard for copy");
+                            false
+                        }
+                    }
+                })
+                .await;
+            if copied {
+                let _ = this.update(cx, |ws, cx| {
+                    if ws.exec_generation == generation {
+                        ws.copied_feedback = true;
                         cx.notify();
                     }
-                    Err(err) => {
-                        tracing::warn!(?err, "failed to write output to system clipboard");
-                    }
-                },
-                Err(err) => {
-                    tracing::warn!(?err, "failed to open system clipboard for copy");
-                }
+                });
             }
-        }
+        })
+        .detach();
     }
 
     pub fn refresh_clipboard(
@@ -594,28 +619,50 @@ impl FerKitWorkspace {
         let tab = self.active_tab_id;
         let locale = self.locale;
         let tool = self.active_tool_id;
+        let active_tool = self.registry.get(self.active_tool_id);
+        let accepts_directory = active_tool.as_ref().is_some_and(|t| t.accepts_directory());
+        let accepts_multi_file_manifest = active_tool
+            .as_ref()
+            .is_some_and(|t| t.accepts_multi_file_manifest());
         let paired = self.active_layout().is_two_pane();
         self._io_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    if tool == "pdf-merge" && paths.iter().all(|p|p.extension().is_some_and(|s|s.eq_ignore_ascii_case("pdf"))) {
+                    if accepts_multi_file_manifest
+                        && paths
+                            .iter()
+                            .all(|p| p.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf")))
+                    {
                         use base64::{engine::general_purpose::STANDARD, Engine};
-                        let mut files=Vec::new();
-                        let mut remaining=128 * 1024 * 1024;
+                        let mut files = Vec::new();
+                        let mut remaining = 128 * 1024 * 1024;
                         for path in paths {
-                            let mut data=Vec::new();
-                            std::fs::File::open(&path)?.take(remaining+1).read_to_end(&mut data)?;
-                            remaining=remaining.checked_sub(data.len() as u64).ok_or_else(||std::io::Error::other(locale.ui("file_error")))?;
-                            files.push(serde_json::json!({"name":path.file_name().unwrap_or_default().to_string_lossy(),"data":format!("data:application/pdf;base64,{}",STANDARD.encode(data))}));
+                            let mut data = Vec::new();
+                            std::fs::File::open(&path)?
+                                .take(remaining + 1)
+                                .read_to_end(&mut data)?;
+                            remaining = remaining
+                                .checked_sub(data.len() as u64)
+                                .ok_or_else(|| std::io::Error::other(locale.ui("file_error")))?;
+                            files.push(serde_json::json!({
+                                "name": path.file_name().unwrap_or_default().to_string_lossy(),
+                                "data": format!("data:application/pdf;base64,{}", STANDARD.encode(data))
+                            }));
                         }
-                        let text=serde_json::json!({"files":files}).to_string();
-                        return Ok((LoadedFile{text,attachment:None},None));
+                        let text = serde_json::json!({ "files": files }).to_string();
+                        return Ok((LoadedFile { text, attachment: None }, None));
                     }
-                    let mut paths=paths.into_iter();
-                    let path=paths.next().ok_or_else(||std::io::Error::other(locale.ui("file_error")))?;
-                    let left = load_file(path, locale, tool)?;
-                    let right = paths.next().filter(|_|paired).map(|p| load_file(p, locale,tool)).transpose()?;
+                    let mut paths = paths.into_iter();
+                    let path = paths
+                        .next()
+                        .ok_or_else(|| std::io::Error::other(locale.ui("file_error")))?;
+                    let left = load_file(path, locale, tool, accepts_directory)?;
+                    let right = paths
+                        .next()
+                        .filter(|_| paired)
+                        .map(|p| load_file(p, locale, tool, accepts_directory))
+                        .transpose()?;
                     Ok::<_, std::io::Error>((left, right))
                 })
                 .await;
@@ -644,10 +691,15 @@ impl FerKitWorkspace {
 
     pub fn prompt_open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let revision = self.edit_revision;
+        let active_tool = self.registry.get(self.active_tool_id);
+        let accepts_directory = active_tool.as_ref().is_some_and(|t| t.accepts_directory());
+        let accepts_multi_file_manifest = active_tool
+            .as_ref()
+            .is_some_and(|t| t.accepts_multi_file_manifest());
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: matches!(self.active_tool_id, "directory-diff" | "duplicate-files"),
-            multiple: self.active_layout().is_two_pane() || self.active_tool_id == "pdf-merge",
+            directories: accepts_directory,
+            multiple: self.active_layout().is_two_pane() || accepts_multi_file_manifest,
             prompt: Some(self.locale.open_file_dialog_title().into()),
         });
 

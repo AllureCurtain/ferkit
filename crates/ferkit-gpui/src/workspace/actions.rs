@@ -1,15 +1,31 @@
 //! Workspace keyboard actions, command palette navigation, and multilingual search helpers.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
-use ferkit_core::{fuzzy_match_indices, Tool};
+use ferkit_core::{fuzzy_match_indices, Tool, ToolRegistry};
 use gpui_kit::*;
 
 use crate::app::{PaletteConfirm, PaletteNext, PalettePrev};
 use crate::i18n::localized_search_texts;
 use crate::views::ToolViewLayout;
 use crate::workspace::FerKitWorkspace;
+
+fn cached_localized_search_texts(
+    registry: &ToolRegistry,
+) -> &'static HashMap<&'static str, Vec<&'static str>> {
+    static CACHE: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        registry
+            .list()
+            .iter()
+            .map(|tool| {
+                let id = tool.id();
+                (id, localized_search_texts(id))
+            })
+            .collect()
+    })
+}
 
 /// Single ranked command-palette match with UTF-32 character highlight indices.
 pub(crate) struct PaletteSearchHit {
@@ -31,13 +47,40 @@ impl FerKitWorkspace {
         ToolViewLayout::for_tool(self.active_tool_id, is_two_pane)
     }
 
+    fn default_palette_tools(&self) -> Vec<Arc<dyn Tool>> {
+        let all = self.registry.list();
+        let mut ordered = Vec::with_capacity(all.len());
+        let mut seen = HashSet::with_capacity(all.len());
+
+        for &fav_id in &self.favorite_tools {
+            if let Some(tool) = self.registry.get(fav_id) {
+                if seen.insert(tool.id()) {
+                    ordered.push(tool);
+                }
+            }
+        }
+        for &recent_id in &self.recent_tools {
+            if let Some(tool) = self.registry.get(recent_id) {
+                if seen.insert(tool.id()) {
+                    ordered.push(tool);
+                }
+            }
+        }
+        for tool in all {
+            if seen.insert(tool.id()) {
+                ordered.push(Arc::clone(tool));
+            }
+        }
+        ordered
+    }
+
     pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.help_open = false;
         self.settings_open = false;
         self.locale_menu_open = false;
         self.palette_open = true;
         self.palette_selected = 0;
-        self.palette_results = self.registry.list().to_vec();
+        self.palette_results = self.default_palette_tools();
         self.palette_highlights.clear();
         self.palette_scroll.scroll_to_item(0);
         self.palette_input.update(cx, |state, cx| {
@@ -83,10 +126,8 @@ impl FerKitWorkspace {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return self
-                .registry
-                .list()
-                .iter()
-                .cloned()
+                .default_palette_tools()
+                .into_iter()
                 .map(|tool| PaletteSearchHit {
                     tool,
                     name_indices: Vec::new(),
@@ -102,6 +143,7 @@ impl FerKitWorkspace {
             by_id.insert(hit.tool.id(), (hit.score, hit.id_indices));
         }
 
+        let localized_cache = cached_localized_search_texts(&self.registry);
         let mut ranked: Vec<(u32, usize, PaletteSearchHit)> = Vec::new();
         for (idx, tool) in self.registry.list().iter().enumerate() {
             let id = tool.id();
@@ -114,9 +156,11 @@ impl FerKitWorkspace {
                 score = score.max(s.saturating_mul(4).saturating_add(3_500));
                 display_name_indices = indices;
             }
-            for localized in localized_search_texts(id) {
-                if let Some((s, _)) = fuzzy_match_indices(localized, trimmed) {
-                    score = score.max(s.saturating_mul(3).saturating_add(2_000));
+            if let Some(texts) = localized_cache.get(id) {
+                for &localized in texts {
+                    if let Some((s, _)) = fuzzy_match_indices(localized, trimmed) {
+                        score = score.max(s.saturating_mul(3).saturating_add(2_000));
+                    }
                 }
             }
 
