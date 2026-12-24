@@ -201,6 +201,16 @@ pub(super) fn pivot(
     let mut headers = project(&table.headers, &keys);
     let mut rows = Vec::new();
     if o.get_str("direction", "pivot") == "unpivot" {
+        let value_cols = table.headers.len().saturating_sub(keys.len());
+        let output_cols = keys.len().saturating_add(2);
+        let output_cells = table
+            .rows
+            .len()
+            .saturating_mul(value_cols)
+            .saturating_mul(output_cols);
+        if output_cells > 4_000_000 {
+            return Err(invalid("Unpivot exceeds 4 million cells"));
+        }
         headers.extend(["column".to_owned(), "value".to_owned()]);
         for row in &table.rows {
             cancel.check()?;

@@ -64,6 +64,23 @@ impl Entry {
             _ => Err(invalid("Expected a regular file")),
         }
     }
+    fn prefix_hash(&self, c: &CancellationToken) -> ToolResult<blake3::Hash> {
+        let mut reader = self.reader()?;
+        let mut hash = blake3::Hasher::new();
+        let mut buf = [0u8; 16 * 1024];
+        let mut remaining = buf.len();
+        while remaining > 0 {
+            c.check()?;
+            let n = reader.read(&mut buf[..remaining]).map_err(invalid)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+            remaining -= n;
+        }
+        self.check()?;
+        Ok(hash.finalize())
+    }
     fn hash(&self, c: &CancellationToken) -> ToolResult<blake3::Hash> {
         let mut reader = self.reader()?;
         let mut hash = blake3::Hasher::new();
@@ -110,7 +127,21 @@ impl Entry {
 }
 fn scan(root: &Path, c: &CancellationToken) -> ToolResult<Tree> {
     if !root.is_dir() {
-        return manifest(&fs::read(root).map_err(invalid)?, c);
+        let mut file = BufReader::new(fs::File::open(root).map_err(invalid)?);
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            c.check()?;
+            let n = file.read(&mut buf).map_err(invalid)?;
+            if n == 0 {
+                break;
+            }
+            if raw.len().saturating_add(n) > LIMIT {
+                return Err(invalid("Input exceeds 128 MiB"));
+            }
+            raw.extend_from_slice(&buf[..n]);
+        }
+        return manifest(&raw, c);
     }
     let mut result = Tree::new();
     let mut pending = vec![root.to_owned()];
@@ -162,7 +193,11 @@ struct Item {
 }
 fn manifest(raw: &[u8], c: &CancellationToken) -> ToolResult<Tree> {
     let m: Manifest = serde_json::from_slice(raw).map_err(invalid)?;
+    if m.entries.len() > 500_000 {
+        return Err(invalid("Directory entry limit exceeded"));
+    }
     let mut result = Tree::new();
+    let mut total_bytes: usize = 0;
     for item in m.entries {
         c.check()?;
         let path = super::archive::safe_path(&item.path)?;
@@ -177,6 +212,10 @@ fn manifest(raw: &[u8], c: &CancellationToken) -> ToolResult<Tree> {
                 )?;
                 if item.size.is_some_and(|n| n != data.len() as u64) {
                     return Err(invalid(format!("Size mismatch: {path}")));
+                }
+                total_bytes = total_bytes.saturating_add(data.len());
+                if total_bytes > LIMIT {
+                    return Err(invalid("Manifest decoded size exceeds 128 MiB"));
                 }
                 Entry::Inline(data)
             }
@@ -231,35 +270,43 @@ pub(super) fn duplicates(input: &ToolInput, c: &CancellationToken) -> ToolResult
     let mut groups = Vec::new();
     let mut recover = 0u64;
     for (size, names) in sizes.into_iter().filter(|(_, v)| v.len() > 1) {
-        let mut hashes = BTreeMap::<[u8; 32], Vec<Vec<&String>>>::new();
+        let mut prefix_buckets = BTreeMap::<[u8; 32], Vec<&String>>::new();
         for name in names {
             c.check()?;
-            let entry = &tree[name];
-            let candidates = hashes.entry(*entry.hash(c)?.as_bytes()).or_default();
-            let mut matched = false;
-            for group in candidates.iter_mut() {
-                if entry.same(&tree[group[0]], c)? {
-                    let mut alias = false;
-                    if let Entry::File { path, .. } = entry {
-                        for other in group.iter() {
-                            c.check()?;
-                            if let Entry::File { path: p, .. } = &tree[*other] {
-                                if same_file::is_same_file(path, p).map_err(invalid)? {
-                                    alias = true;
-                                    break;
+            let h = *tree[name].prefix_hash(c)?.as_bytes();
+            prefix_buckets.entry(h).or_default().push(name);
+        }
+        let mut hashes = BTreeMap::<[u8; 32], Vec<Vec<&String>>>::new();
+        for bucket in prefix_buckets.into_values().filter(|v| v.len() > 1) {
+            for name in bucket {
+                c.check()?;
+                let entry = &tree[name];
+                let candidates = hashes.entry(*entry.hash(c)?.as_bytes()).or_default();
+                let mut matched = false;
+                for group in candidates.iter_mut() {
+                    if entry.same(&tree[group[0]], c)? {
+                        let mut alias = false;
+                        if let Entry::File { path, .. } = entry {
+                            for other in group.iter() {
+                                c.check()?;
+                                if let Entry::File { path: p, .. } = &tree[*other] {
+                                    if same_file::is_same_file(path, p).map_err(invalid)? {
+                                        alias = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        if !alias {
+                            group.push(name);
+                        }
+                        matched = true;
+                        break;
                     }
-                    if !alias {
-                        group.push(name);
-                    }
-                    matched = true;
-                    break;
                 }
-            }
-            if !matched {
-                candidates.push(vec![name]);
+                if !matched {
+                    candidates.push(vec![name]);
+                }
             }
         }
         for files in hashes.into_values().flatten().filter(|g| g.len() > 1) {

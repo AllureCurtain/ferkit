@@ -197,3 +197,189 @@ fn files_archives_and_manifest_comparison() {
     .unwrap();
     assert_eq!(dups.structured.unwrap()["reclaimable_bytes"], 10);
 }
+
+struct TempDirGuard(std::path::PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn make_temp_dir(tag: &str) -> TempDirGuard {
+    let unique = format!(
+        "ferkit-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let path = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&path).unwrap();
+    TempDirGuard(path)
+}
+
+#[test]
+fn real_disk_directory_diff_and_duplicate_files_with_symlinks_and_prefix_prefilter() {
+    let dir_a = make_temp_dir("dir-a");
+    let dir_b = make_temp_dir("dir-b");
+
+    let chunk_a = vec![0xAAu8; 20 * 1024];
+    let chunk_b = vec![0xBBu8; 20 * 1024];
+    let mut same_prefix_diff_tail = vec![0xAAu8; 16 * 1024];
+    same_prefix_diff_tail.extend_from_slice(&vec![0xCCu8; 4 * 1024]);
+
+    std::fs::write(dir_a.0.join("same.bin"), &chunk_a).unwrap();
+    std::fs::write(dir_a.0.join("dup_copy.bin"), &chunk_a).unwrap();
+    std::fs::write(dir_a.0.join("same_size_diff_prefix.bin"), &chunk_b).unwrap();
+    std::fs::write(
+        dir_a.0.join("same_prefix_diff_tail.bin"),
+        &same_prefix_diff_tail,
+    )
+    .unwrap();
+    std::fs::write(dir_a.0.join("only_a.txt"), b"only-a").unwrap();
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir_a.0.join("same.bin"), dir_a.0.join("link_to_same.bin")).unwrap();
+
+    std::fs::write(dir_b.0.join("same.bin"), &chunk_a).unwrap();
+    std::fs::write(dir_b.0.join("only_b.txt"), b"only-b").unwrap();
+
+    let diff = run(
+        "directory-diff",
+        ToolInput::BinaryPair {
+            left: ferkit_core::BinarySource::File(dir_a.0.clone()),
+            right: ferkit_core::BinarySource::File(dir_b.0.clone()),
+        },
+        &[],
+    )
+    .unwrap()
+    .structured
+    .unwrap();
+    #[cfg(unix)]
+    assert_eq!(diff["change_count"], 6);
+    #[cfg(not(unix))]
+    assert_eq!(diff["change_count"], 5);
+
+    let dups = run("duplicate-files", ToolInput::File(dir_a.0.clone()), &[])
+        .unwrap()
+        .structured
+        .unwrap();
+    assert_eq!(dups["reclaimable_bytes"], (20 * 1024) as u64);
+    assert_eq!(dups["groups"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn archive_inspect_rejects_path_traversal_absolute_and_nul() {
+    for bad_name in ["../evil.txt", "/etc/passwd", "a\0b.txt"] {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            writer
+                .start_file(bad_name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"payload").unwrap();
+            writer.finish().unwrap();
+        }
+        let zip_bytes = cursor.into_inner();
+        assert!(
+            run("archive-inspect", ToolInput::Bytes(zip_bytes), &[]).is_err(),
+            "archive-inspect must reject unsafe entry name: {bad_name:?}"
+        );
+    }
+}
+
+#[test]
+fn encrypted_pdf_rejected_by_split_and_merge() {
+    let mut doc = Document::load_mem(&pdf("AB")).unwrap();
+    let enc = doc.add_object(dictionary! {
+        "Filter" => "Standard",
+        "V" => 1,
+        "R" => 2,
+        "O" => Object::String(vec![0u8; 32], lopdf::StringFormat::Literal),
+        "U" => Object::String(vec![0u8; 32], lopdf::StringFormat::Literal),
+        "P" => -4
+    });
+    doc.trailer.set("Encrypt", enc);
+    let mut encrypted = Vec::new();
+    doc.save_to(&mut encrypted).unwrap();
+
+    assert!(
+        run(
+            "pdf-split",
+            ToolInput::Bytes(encrypted.clone()),
+            &[("pages", "1")]
+        )
+        .is_err(),
+        "pdf-split must reject encrypted PDF"
+    );
+    let manifest = json!({
+        "files": [{"data": format!("data:application/pdf;base64,{}", STANDARD.encode(&encrypted))}]
+    })
+    .to_string();
+    assert!(
+        run("pdf-merge", ToolInput::from_text(manifest), &[]).is_err(),
+        "pdf-merge must reject encrypted PDF"
+    );
+}
+
+#[test]
+fn input_encoding_data_uri_and_previous_binary_guards() {
+    assert!(
+        run(
+            "file-type",
+            ToolInput::from_text("plain text without data uri"),
+            &[("input_encoding", "data-uri")]
+        )
+        .is_err(),
+        "data-uri mode must reject plain text"
+    );
+    assert!(
+        run(
+            "file-type",
+            ToolInput::Bytes(b"raw bytes not a data uri".to_vec()),
+            &[("input_encoding", "data-uri")]
+        )
+        .is_err(),
+        "data-uri mode must reject non-data-uri Bytes"
+    );
+    assert!(
+        run(
+            "file-type",
+            ToolInput::from_text("plain text"),
+            &[("input_encoding", "previous-binary")]
+        )
+        .is_err(),
+        "previous-binary mode must reject plain text"
+    );
+}
+
+#[test]
+fn pdf_split_all_pages_and_multipage_jpeg_preview_png() {
+    let parts = run(
+        "pdf-split",
+        ToolInput::Bytes(pdf("ABCD")),
+        &[("pages", "all")],
+    )
+    .unwrap()
+    .binary
+    .unwrap()
+    .bytes;
+    for (idx, expected) in ["A", "B", "C", "D"].iter().enumerate() {
+        let name = format!("part-{:03}.pdf", idx + 1);
+        assert_eq!(contents(&extract(&parts, &name)), *expected);
+    }
+
+    let rendered = run(
+        "pdf-to-image",
+        ToolInput::Bytes(pdf("AB")),
+        &[("pages", "1-2"), ("format", "jpeg")],
+    )
+    .unwrap();
+    let preview = rendered
+        .preview_png
+        .as_ref()
+        .expect("multi-page JPEG ZIP must populate preview_png");
+    let img = image::load_from_memory(preview).expect("preview_png must be valid PNG");
+    assert_eq!((img.width(), img.height()), (144, 288));
+}

@@ -18,11 +18,34 @@ fn address(raw: &str) -> ToolResult<(u32, u32)> {
     }
     Ok((row - 1, col - 1))
 }
+fn validate_zip_spreadsheet(bytes: &[u8], cancel: &CancellationToken) -> ToolResult<()> {
+    if !bytes.starts_with(b"PK") {
+        return Ok(());
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+    if archive.len() > 10_000 {
+        return Err(invalid("Spreadsheet archive exceeds 10000 entries"));
+    }
+    let mut total: u64 = 0;
+    for i in 0..archive.len() {
+        cancel.check()?;
+        let entry = archive.by_index_raw(i).map_err(invalid)?;
+        total = total
+            .checked_add(entry.size())
+            .ok_or_else(|| invalid("Spreadsheet uncompressed size overflow"))?;
+        if total > 128 * 1024 * 1024 {
+            return Err(invalid("Spreadsheet uncompressed content exceeds 128 MiB"));
+        }
+    }
+    Ok(())
+}
+
 fn load(
     bytes: Vec<u8>,
     o: &ToolOptions,
     cancel: &CancellationToken,
 ) -> ToolResult<(TableData, String)> {
+    validate_zip_spreadsheet(&bytes, cancel)?;
     let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(bytes)).map_err(invalid)?;
     let names = workbook.sheet_names();
     let key = o.get_str("sheet", "");

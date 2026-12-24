@@ -171,11 +171,96 @@ pub(super) fn merge(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolRe
             .with_binary(data, "application/pdf"),
     )
 }
+fn collect_object_refs(root: &Object, queue: &mut Vec<ObjectId>) {
+    let mut stack = vec![root];
+    while let Some(obj) = stack.pop() {
+        match obj {
+            Object::Reference(id) => queue.push(*id),
+            Object::Array(items) => stack.extend(items.iter()),
+            Object::Dictionary(dict) => {
+                for (key, val) in dict.iter() {
+                    if key.as_slice() != b"Parent" {
+                        stack.push(val);
+                    }
+                }
+            }
+            Object::Stream(stream) => {
+                for (key, val) in stream.dict.iter() {
+                    if key.as_slice() != b"Parent" {
+                        stack.push(val);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn extract_subset(
+    doc: &Document,
+    page_ids: &[ObjectId],
+    selected: &[usize],
+    c: &CancellationToken,
+) -> ToolResult<Vec<u8>> {
+    if selected.is_empty() {
+        return Err(invalid("Select at least one PDF page"));
+    }
+    if selected.len() > MAX_ENTRIES {
+        return Err(invalid("Too many output pages"));
+    }
+    let mut output = Document::with_version("1.7");
+    output.max_id = doc.max_id;
+    let root = output.new_object_id();
+    let mut kids = Vec::with_capacity(selected.len());
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = Vec::new();
+
+    for &n in selected {
+        c.check()?;
+        let orig_id = page_ids[n - 1];
+        let mut page = flattened(doc, orig_id)?;
+        page.set("Parent", root);
+        let page_obj: Object = page.into();
+        collect_object_refs(&page_obj, &mut queue);
+        let id = if output.objects.contains_key(&orig_id) {
+            output.new_object_id()
+        } else {
+            orig_id
+        };
+        visited.insert(orig_id);
+        output.objects.insert(id, page_obj);
+        kids.push(id.into());
+    }
+
+    while let Some(id) = queue.pop() {
+        c.check()?;
+        if !visited.insert(id) {
+            continue;
+        }
+        let Ok(obj) = doc.get_object(id) else {
+            continue;
+        };
+        if let Object::Dictionary(dict) = obj {
+            if dict.get(b"Type").and_then(Object::as_name).ok() == Some(b"Pages".as_slice()) {
+                continue;
+            }
+        }
+        collect_object_refs(obj, &mut queue);
+        output.objects.insert(id, obj.clone());
+    }
+
+    write(output, root, kids)
+}
+
 pub(super) fn split(data: &[u8], o: &ToolOptions, c: &CancellationToken) -> ToolResult<ToolOutput> {
     let doc = Document::load_mem(data).map_err(invalid)?;
+    if doc.is_encrypted() {
+        return Err(invalid("An unencrypted PDF is required"));
+    }
+    let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
     let spec = o.get_str("pages", "all");
     let groups: Vec<String> = if spec == "all" {
-        pages(spec, doc.get_pages().len())?
+        pages(spec, page_ids.len())?
             .into_iter()
             .map(|n| n.to_string())
             .collect()
@@ -185,14 +270,8 @@ pub(super) fn split(data: &[u8], o: &ToolOptions, c: &CancellationToken) -> Tool
     let mut zip = Bundle::new();
     for (i, expr) in groups.iter().enumerate() {
         c.check()?;
-        let part = assemble(
-            vec![doc.clone()],
-            &[Selection {
-                file: 1,
-                pages: expr.clone(),
-            }],
-            c,
-        )?;
+        let selected = pages(expr, page_ids.len())?;
+        let part = extract_subset(&doc, &page_ids, &selected, c)?;
         if groups.len() == 1 && spec != "all" {
             return Ok(report(json!({"pages":expr}))?.with_binary(part, "application/pdf"));
         }
@@ -304,7 +383,8 @@ pub(super) fn render(
             },
         );
         c.check()?;
-        let bytes = if jpeg {
+        let single_page = expr.trim().parse::<usize>().is_ok();
+        let (bytes, page_preview) = if jpeg {
             let rgb: Vec<_> = pix
                 .data_as_u8_slice()
                 .as_chunks::<4>()
@@ -316,11 +396,17 @@ pub(super) fn render(
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
                 .encode(&rgb, width, height, image::ExtendedColorType::Rgb8)
                 .map_err(invalid)?;
-            bytes
+            let page_preview = if !single_page && i == 0 {
+                Some(pix.into_png().map_err(invalid)?)
+            } else {
+                None
+            };
+            (bytes, page_preview)
         } else {
-            pix.into_png().map_err(invalid)?
+            let bytes = pix.into_png().map_err(invalid)?;
+            (bytes, None)
         };
-        if expr.trim().parse::<usize>().is_ok() {
+        if single_page {
             return Ok(
                 report(json!({"page":n,"width":width,"height":height,"dpi":dpi}))?
                     .with_binary(bytes, mime),
@@ -332,8 +418,8 @@ pub(super) fn render(
             format!("page-{n:03}.{ext}")
         };
         zip.add(&name, mime, &bytes)?;
-        if !jpeg && i == 0 {
-            preview = Some(bytes);
+        if i == 0 {
+            preview = Some(page_preview.unwrap_or(bytes));
         }
     }
     let mut out = zip.finish(json!({"pages":selected,"dpi":dpi}))?;

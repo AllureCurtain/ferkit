@@ -431,3 +431,59 @@ fn high_risk_parsers_never_panic_on_malformed_or_truncated_inputs() {
         );
     }
 }
+
+#[cfg(feature = "generate-media")]
+#[test]
+fn raster_tools_reject_text_file_paths_and_accept_file_input() {
+    struct TempFileGuard(std::path::PathBuf);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let qr = run_text(
+        "qr-generate",
+        "ferkit-p0-check",
+        &[("render", "png-data-uri")],
+    )
+    .expect("generate QR PNG");
+    let (png_bytes, _) = qr.resolved_binary().expect("QR PNG bytes");
+
+    let unique = format!(
+        "ferkit-raster-guard-{}-{}.png",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let path = std::env::temp_dir().join(unique);
+    std::fs::write(&path, &png_bytes).expect("write temp PNG");
+    let _guard = TempFileGuard(path.clone());
+    let path_str = path.to_string_lossy().into_owned();
+
+    // Passing a real local file path as Text must be rejected (prevents MCP local file read).
+    assert!(
+        run_text("image-inspect", &path_str, &[]).is_err(),
+        "image-inspect must reject local file path passed as Text"
+    );
+    assert!(
+        run_text("qr-decode", &path_str, &[]).is_err(),
+        "qr-decode must reject local file path passed as Text"
+    );
+
+    // Passing the same file via ToolInput::File must continue to succeed.
+    let file_input = ToolInput::from_file(&path);
+    let inspected =
+        run_with("image-inspect", &file_input, &[]).expect("image-inspect accepts ToolInput::File");
+    assert!(inspected.structured.is_some());
+
+    let decoded =
+        run_with("qr-decode", &file_input, &[]).expect("qr-decode accepts ToolInput::File");
+    assert!(
+        decoded.text.contains("ferkit-p0-check"),
+        "expected decoded QR payload, got: {}",
+        decoded.text
+    );
+}
