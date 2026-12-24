@@ -177,7 +177,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rust-i18n = "4.2"
 
 # Desktop UI & System Integration
-gpui-kit = { version = "1.0", features = [
+gpui-kit = { version = "1.1", features = [
     "tree-sitter",
     "tree-sitter-yaml",
     "tree-sitter-toml",
