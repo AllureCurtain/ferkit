@@ -12,14 +12,83 @@ use anyhow::Result;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ferkit_core::{
-    CancellationToken, Pipeline, SmartDetector, ToolCategory, ToolInput, ToolOptions, ToolOutput,
-    ToolRegistry,
+    CancellationToken, Pipeline, SmartDetector, Tool, ToolCategory, ToolInput, ToolOptions,
+    ToolOutput, ToolRegistry,
 };
 use serde_json::{json, Map, Value};
 
 /// MCP protocol revisions supported by this server (newest first).
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
+/// Maximum MCP payload size (6 MiB) for text responses, image attachments, and binary files.
+const MAX_MCP_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
+
+/// Preset MCP category allowlist profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum McpProfile {
+    Full,
+    Core,
+    Web,
+    Crypto,
+    Data,
+    Docs,
+    Minimal,
+}
+
+impl McpProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Core => "core",
+            Self::Web => "web",
+            Self::Crypto => "crypto",
+            Self::Data => "data",
+            Self::Docs => "docs",
+            Self::Minimal => "minimal",
+        }
+    }
+
+    pub fn categories(self) -> Option<Vec<ToolCategory>> {
+        match self {
+            Self::Full => None,
+            Self::Core => Some(vec![
+                ToolCategory::JsonData,
+                ToolCategory::Codec,
+                ToolCategory::TextDiff,
+            ]),
+            Self::Web => Some(vec![
+                ToolCategory::JsonData,
+                ToolCategory::Codec,
+                ToolCategory::NetworkWeb,
+                ToolCategory::FormatDev,
+            ]),
+            Self::Crypto => Some(vec![ToolCategory::CryptoAuth, ToolCategory::Codec]),
+            Self::Data => Some(vec![ToolCategory::JsonData, ToolCategory::TableData]),
+            Self::Docs => Some(vec![ToolCategory::FileDocs, ToolCategory::FormatDev]),
+            Self::Minimal => Some(vec![ToolCategory::JsonData, ToolCategory::Codec]),
+        }
+    }
+}
+
+/// MCP tool exposure mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub enum McpMode {
+    /// Expose every allowed atomic tool plus `ferkit_pipeline` and `ferkit_detect`.
+    #[default]
+    All,
+    /// Expose only 5 compact meta-tools (`ferkit_search_tools`, `ferkit_describe_tool`,
+    /// `ferkit_run`, `ferkit_pipeline`, `ferkit_detect`) to save 95%+ context tokens.
+    Router,
+}
+
+impl McpMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Router => "router",
+        }
+    }
+}
 
 /// Immutable per-call execution context passed to the background MCP worker thread.
 #[derive(Debug, Clone)]
@@ -47,34 +116,48 @@ enum IncomingAction {
     ExecuteToolCall {
         req_id: Value,
         req_key: String,
+        req_seq: u64,
         params: Value,
         ctx: CallContext,
         cancel: CancellationToken,
     },
 }
 
+type InFlightMap = HashMap<String, (u64, CancellationToken)>;
+
 /// Stateful MCP stdio session tracking initialization state, negotiated protocol version,
-/// category allowlist, and shared in-flight cancellation tokens.
+/// category allowlist, exposure mode, and shared in-flight cancellation tokens.
 #[derive(Debug, Default)]
 pub struct McpSession {
     initialized: bool,
     negotiated_version: Option<&'static str>,
     allowed_categories: Option<Vec<ToolCategory>>,
-    in_flight: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    mode: McpMode,
+    next_seq: u64,
+    in_flight: Arc<Mutex<InFlightMap>>,
 }
 
 impl McpSession {
     /// Creates a new MCP session exposing all registered tools.
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates a new MCP session scoped to specific tool categories (still keeping `ferkit_pipeline` & `ferkit_detect`).
+    #[cfg(test)]
     pub fn with_categories(categories: Option<Vec<ToolCategory>>) -> Self {
+        Self::with_config(categories, McpMode::All)
+    }
+
+    /// Creates a new MCP session with explicit category allowlist and exposure mode.
+    pub fn with_config(categories: Option<Vec<ToolCategory>>, mode: McpMode) -> Self {
         Self {
             initialized: false,
             negotiated_version: None,
             allowed_categories: categories,
+            mode,
+            next_seq: 0,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -152,7 +235,7 @@ impl McpSession {
                         .lock()
                         .ok()
                         .and_then(|mut map| map.remove(&req_key));
-                    if let Some(token) = removed {
+                    if let Some((_, token)) = removed {
                         token.cancel();
                         tracing::debug!(request_id = %req_key, "cancelled in-flight MCP request");
                     }
@@ -214,17 +297,19 @@ impl McpSession {
                         "Server not initialized: call `initialize` before `tools/list`",
                     ));
                 }
-                IncomingAction::Respond(rpc_ok(
-                    req_id,
-                    json!({
-                        "tools": build_mcp_tool_list(
-                            registry,
-                            self.allowed_categories.as_deref(),
-                            self.supports_annotations(),
-                            self.supports_structured_content(),
-                        )
-                    }),
-                ))
+                let tools = match self.mode {
+                    McpMode::All => build_mcp_tool_list(
+                        registry,
+                        self.allowed_categories.as_deref(),
+                        self.supports_annotations(),
+                        self.supports_structured_content(),
+                    ),
+                    McpMode::Router => build_mcp_router_tool_list(
+                        self.supports_annotations(),
+                        self.supports_structured_content(),
+                    ),
+                };
+                IncomingAction::Respond(rpc_ok(req_id, json!({ "tools": tools })))
             }
             "tools/call" => {
                 if !self.initialized {
@@ -236,8 +321,17 @@ impl McpSession {
                 }
                 let req_key = request_id_key(&req_id);
                 let cancel = CancellationToken::new();
+                self.next_seq = self.next_seq.wrapping_add(1);
+                let req_seq = self.next_seq;
                 if let Ok(mut map) = self.in_flight.lock() {
-                    map.insert(req_key.clone(), cancel.clone());
+                    if map.contains_key(&req_key) {
+                        return IncomingAction::Respond(rpc_err(
+                            req_id,
+                            -32600,
+                            "Invalid Request: duplicate in-flight request id",
+                        ));
+                    }
+                    map.insert(req_key.clone(), (req_seq, cancel.clone()));
                 }
                 let ctx = CallContext {
                     emit_structured: self.supports_structured_content(),
@@ -246,6 +340,7 @@ impl McpSession {
                 IncomingAction::ExecuteToolCall {
                     req_id,
                     req_key,
+                    req_seq,
                     params,
                     ctx,
                     cancel,
@@ -267,7 +362,7 @@ impl McpSession {
     }
 
     /// Processes a single JSON-RPC 2.0 message synchronously (returns `None` for valid notifications).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn handle_message(&mut self, req: &Value, registry: &ToolRegistry) -> Option<Value> {
         match self.classify_message(req, registry) {
             IncomingAction::None => None,
@@ -275,16 +370,23 @@ impl McpSession {
             IncomingAction::ExecuteToolCall {
                 req_id,
                 req_key,
+                req_seq,
                 params,
                 ctx,
                 cancel,
             } => {
                 let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
-                if let Ok(mut map) = self.in_flight.lock() {
-                    map.remove(&req_key);
-                }
+                remove_in_flight(&self.in_flight, &req_key, req_seq);
                 Some(resp)
             }
+        }
+    }
+}
+
+fn remove_in_flight(in_flight: &Mutex<InFlightMap>, req_key: &str, req_seq: u64) {
+    if let Ok(mut map) = in_flight.lock() {
+        if map.get(req_key).is_some_and(|(seq, _)| *seq == req_seq) {
+            map.remove(req_key);
         }
     }
 }
@@ -302,6 +404,7 @@ enum WorkerJob {
     ToolCall {
         req_id: Value,
         req_key: String,
+        req_seq: u64,
         params: Value,
         ctx: CallContext,
         cancel: CancellationToken,
@@ -315,9 +418,10 @@ enum WorkerJob {
 pub fn run_stdio_server(
     registry: &ToolRegistry,
     allowed_categories: Option<Vec<ToolCategory>>,
+    mode: McpMode,
     jobs: u8,
 ) -> Result<()> {
-    let mut session = McpSession::with_categories(allowed_categories);
+    let mut session = McpSession::with_config(allowed_categories, mode);
     let (tx, rx) = mpsc::sync_channel::<WorkerJob>(32);
     let receiver = Mutex::new(rx);
     let rx = &receiver;
@@ -334,15 +438,14 @@ pub fn run_stdio_server(
                         WorkerJob::ToolCall {
                             req_id,
                             req_key,
+                            req_seq,
                             params,
                             ctx,
                             cancel,
                         } => {
                             let started = Instant::now();
                             let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
-                            if let Ok(mut map) = in_flight.lock() {
-                                map.remove(&req_key);
-                            }
+                            remove_in_flight(&in_flight, &req_key, req_seq);
                             tracing::debug!(
                                 request_id = %req_key,
                                 elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
@@ -394,6 +497,7 @@ pub fn run_stdio_server(
                 IncomingAction::ExecuteToolCall {
                     req_id,
                     req_key,
+                    req_seq,
                     params,
                     ctx,
                     cancel,
@@ -401,6 +505,7 @@ pub fn run_stdio_server(
                     let job = WorkerJob::ToolCall {
                         req_id,
                         req_key,
+                        req_seq,
                         params,
                         ctx,
                         cancel,
@@ -433,11 +538,12 @@ fn queue_job(
         Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
         Err(mpsc::TrySendError::Full(WorkerJob::Emit(resp))) => write_response(&resp)?,
         Err(mpsc::TrySendError::Full(WorkerJob::ToolCall {
-            req_id, req_key, ..
+            req_id,
+            req_key,
+            req_seq,
+            ..
         })) => {
-            if let Ok(mut map) = session.in_flight.lock() {
-                map.remove(&req_key);
-            }
+            remove_in_flight(&session.in_flight, &req_key, req_seq);
             write_response(&rpc_err(req_id, -32000, "Server busy, retry later"))?;
         }
     }
@@ -453,14 +559,26 @@ fn write_response(response: &Value) -> Result<()> {
 }
 
 /// Prints ready-to-paste MCP client configuration snippets for popular AI coding clients.
-pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result<String> {
+pub fn render_client_config(
+    client: &str,
+    categories: &[ToolCategory],
+    profile: Option<McpProfile>,
+    mode: McpMode,
+) -> Result<String> {
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
         .unwrap_or_else(|| "ferkit".to_owned());
 
     let mut args: Vec<String> = vec!["mcp".to_owned()];
-    if !categories.is_empty() {
+    if mode != McpMode::All {
+        args.push("--mode".to_owned());
+        args.push(mode.as_str().to_owned());
+    }
+    if let Some(p) = profile {
+        args.push("--profile".to_owned());
+        args.push(p.as_str().to_owned());
+    } else if !categories.is_empty() {
         let joined = categories
             .iter()
             .map(ToolCategory::slug)
@@ -471,7 +589,11 @@ pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result
     }
 
     match client {
-        "codex" => Ok(format!("[mcp_servers.ferkit]\ncommand = {}\nargs = {}",serde_json::to_string(&exe)?,serde_json::to_string(&args)?)),
+        "codex" => Ok(format!(
+            "[mcp_servers.ferkit]\ncommand = {}\nargs = {}",
+            serde_json::to_string(&exe)?,
+            serde_json::to_string(&args)?
+        )),
         "claude-code" => {
             let quoted_cmd = if exe.contains(' ') {
                 format!("\"{exe}\"")
@@ -501,7 +623,7 @@ pub fn render_client_config(client: &str, categories: &[ToolCategory]) -> Result
 }
 
 /// Stateless helper processing a single JSON-RPC 2.0 message (returns `None` for notifications).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn handle_rpc_message(req: &Value, registry: &ToolRegistry) -> Option<Value> {
     let mut session = McpSession::new();
     session.handle_message(req, registry)
@@ -526,71 +648,78 @@ fn build_tool_annotations(idempotent: bool) -> Value {
     })
 }
 
-fn build_mcp_tool_list(
-    registry: &ToolRegistry,
-    allowed_categories: Option<&[ToolCategory]>,
-    include_annotations: bool,
-    include_output_schema: bool,
-) -> Vec<Value> {
-    let mut tools = Vec::with_capacity(registry.list().len() + 2);
-
-    for tool in registry.list() {
-        if let Some(allowed) = allowed_categories {
-            if !allowed.contains(&tool.category()) {
-                continue;
-            }
-        }
-        let mut props = Map::new();
-        if tool.is_two_pane() {
-            props.insert(
-                "left".to_owned(),
-                json!({ "type": "string", "description": "Left / primary text buffer" }),
-            );
-            props.insert(
-                "right".to_owned(),
-                json!({ "type": "string", "description": "Right / secondary text buffer" }),
-            );
+fn build_tool_input_schema(tool: &dyn Tool) -> Value {
+    let mut props = Map::new();
+    if tool.is_two_pane() {
+        let (left_desc, right_desc) = if tool.accepts_binary_pair() {
+            (
+                "Left / primary binary payload (Base64 Data URI such as `data:<mime>;base64,...` or text)",
+                "Right / secondary binary payload (Base64 Data URI such as `data:<mime>;base64,...` or text)",
+            )
         } else {
-            props.insert(
-                "input".to_owned(),
-                json!({ "type": "string", "description": "Primary UTF-8 input payload" }),
-            );
-        }
-
-        for spec in tool.options_schema() {
-            props.insert(spec.key.to_owned(), spec.to_json_schema());
-        }
-
-        let required = if tool.is_two_pane() {
-            json!(["left", "right"])
-        } else if tool.accepts_empty_input() {
-            json!([])
-        } else {
-            json!(["input"])
+            (
+                "Left / primary text buffer",
+                "Right / secondary text buffer",
+            )
         };
-
-        let mcp_name = format!("ferkit_{}", tool.id().replace('-', "_"));
-        let mut entry = json!({
-            "name": mcp_name,
-            "description": format!("[{}] {}", tool.name(), tool.summary()),
-            "inputSchema": {
-                "type": "object",
-                "properties": props,
-                "required": required,
-                "additionalProperties": false
-            }
-        });
-        if include_annotations {
-            entry["annotations"] = build_tool_annotations(tool.is_deterministic());
-        }
-        if include_output_schema {
-            entry["outputSchema"] = generic_output_schema();
-        }
-        tools.push(entry);
+        props.insert(
+            "left".to_owned(),
+            json!({ "type": "string", "description": left_desc }),
+        );
+        props.insert(
+            "right".to_owned(),
+            json!({ "type": "string", "description": right_desc }),
+        );
+    } else {
+        let input_desc = if tool.accepts_multi_file_manifest() {
+            "JSON multi-file manifest (`{\"files\":[{\"name\":\"...\",\"data\":\"data:...;base64,...\"}]}`) or primary input payload"
+        } else if tool.accepts_directory() {
+            "JSON directory manifest (`{\"entries\":[{\"path\":\"...\",\"content\":\"...\"}]}`) or directory path"
+        } else {
+            "Primary UTF-8 input payload (or Base64 Data URI `data:<mime>;base64,...` for binary tools)"
+        };
+        props.insert(
+            "input".to_owned(),
+            json!({ "type": "string", "description": input_desc }),
+        );
     }
 
-    // Meta-tool 1: Multi-step Recipe Pipeline
-    let mut pipeline_entry = json!({
+    for spec in tool.options_schema() {
+        props.insert(spec.key.to_owned(), spec.to_json_schema());
+    }
+
+    let required = if tool.is_two_pane() {
+        json!(["left", "right"])
+    } else if tool.accepts_empty_input() {
+        json!([])
+    } else {
+        json!(["input"])
+    };
+
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": required,
+        "additionalProperties": false
+    })
+}
+
+fn attach_tool_metadata(
+    entry: &mut Value,
+    idempotent: bool,
+    include_annotations: bool,
+    include_output_schema: bool,
+) {
+    if include_annotations {
+        entry["annotations"] = build_tool_annotations(idempotent);
+    }
+    if include_output_schema {
+        entry["outputSchema"] = generic_output_schema();
+    }
+}
+
+fn build_pipeline_tool_entry(include_annotations: bool, include_output_schema: bool) -> Value {
+    let mut entry = json!({
         "name": "ferkit_pipeline",
         "description": "Execute a multi-step deterministic FerKit recipe pipeline (e.g. `url-decode | base64-decode | json-format`)",
         "inputSchema": {
@@ -609,16 +738,17 @@ fn build_mcp_tool_list(
             "additionalProperties": false
         }
     });
-    if include_annotations {
-        pipeline_entry["annotations"] = build_tool_annotations(false);
-    }
-    if include_output_schema {
-        pipeline_entry["outputSchema"] = generic_output_schema();
-    }
-    tools.push(pipeline_entry);
+    attach_tool_metadata(
+        &mut entry,
+        false,
+        include_annotations,
+        include_output_schema,
+    );
+    entry
+}
 
-    // Meta-tool 2: Heuristic Smart Detection
-    let mut detect_entry = json!({
+fn build_detect_tool_entry(include_annotations: bool, include_output_schema: bool) -> Value {
+    let mut entry = json!({
         "name": "ferkit_detect",
         "description": "Run <5ms heuristic Smart Detection on an unknown string to identify JWT, Gzip, X.509 PEM, TOTP, HTTP headers, User-Agent, .env, CIDR, SQL, XML, JSON, YAML, TOML, Cron, Timestamp, Base64, etc.",
         "inputSchema": {
@@ -633,13 +763,153 @@ fn build_mcp_tool_list(
             "additionalProperties": false
         }
     });
-    if include_annotations {
-        detect_entry["annotations"] = build_tool_annotations(true);
+    attach_tool_metadata(&mut entry, true, include_annotations, include_output_schema);
+    entry
+}
+
+fn build_mcp_router_tool_list(
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Vec<Value> {
+    let mut search_entry = json!({
+        "name": "ferkit_search_tools",
+        "description": "Search allowed FerKit tools by keyword or category slug; returns compact tool IDs, names, summaries, and input modes.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Optional fuzzy search query across tool IDs, names, aliases, and keywords"
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Optional category slug filter (e.g. `json-data`, `codec`, `crypto-auth`, `table-data`, `file-docs`)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "default": 20,
+                    "description": "Maximum number of matching tools to return (1..=200, default 20)"
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut search_entry,
+        true,
+        include_annotations,
+        include_output_schema,
+    );
+
+    let mut describe_entry = json!({
+        "name": "ferkit_describe_tool",
+        "description": "Return the full JSON Schema, options, and input capabilities for one allowed FerKit tool before calling `ferkit_run`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool": {
+                    "type": "string",
+                    "description": "Tool ID, alias, or MCP name (e.g. `json-format`, `jq`, or `ferkit_json_format`)"
+                }
+            },
+            "required": ["tool"],
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut describe_entry,
+        true,
+        include_annotations,
+        include_output_schema,
+    );
+
+    let mut run_entry = json!({
+        "name": "ferkit_run",
+        "description": "Execute any single allowed FerKit tool by ID with validated options (use `ferkit_search_tools` and `ferkit_describe_tool` to discover tools and options).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool": {
+                    "type": "string",
+                    "description": "Tool ID, alias, or MCP name (e.g. `json-format`, `base64-encode`, `text-diff`)"
+                },
+                "input": {
+                    "type": "string",
+                    "description": "Primary input payload for single-pane tools"
+                },
+                "left": {
+                    "type": "string",
+                    "description": "Left / primary payload for two-pane tools"
+                },
+                "right": {
+                    "type": "string",
+                    "description": "Right / secondary payload for two-pane tools"
+                },
+                "options": {
+                    "type": "object",
+                    "description": "Optional key-value options object matching the tool's option schema"
+                }
+            },
+            "required": ["tool"],
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut run_entry,
+        false,
+        include_annotations,
+        include_output_schema,
+    );
+
+    vec![
+        search_entry,
+        describe_entry,
+        run_entry,
+        build_pipeline_tool_entry(include_annotations, include_output_schema),
+        build_detect_tool_entry(include_annotations, include_output_schema),
+    ]
+}
+
+fn build_mcp_tool_list(
+    registry: &ToolRegistry,
+    allowed_categories: Option<&[ToolCategory]>,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Vec<Value> {
+    let mut tools = Vec::with_capacity(registry.list().len() + 2);
+
+    for tool in registry.list() {
+        if let Some(allowed) = allowed_categories {
+            if !allowed.contains(&tool.category()) {
+                continue;
+            }
+        }
+        let mcp_name = format!("ferkit_{}", tool.id().replace('-', "_"));
+        let mut entry = json!({
+            "name": mcp_name,
+            "description": format!("[{}] {}", tool.name(), tool.summary()),
+            "inputSchema": build_tool_input_schema(tool.as_ref())
+        });
+        attach_tool_metadata(
+            &mut entry,
+            tool.is_deterministic(),
+            include_annotations,
+            include_output_schema,
+        );
+        tools.push(entry);
     }
-    if include_output_schema {
-        detect_entry["outputSchema"] = generic_output_schema();
-    }
-    tools.push(detect_entry);
+
+    tools.push(build_pipeline_tool_entry(
+        include_annotations,
+        include_output_schema,
+    ));
+    tools.push(build_detect_tool_entry(
+        include_annotations,
+        include_output_schema,
+    ));
 
     tools
 }
@@ -701,6 +971,18 @@ fn handle_tool_call(
     };
 
     let emit_structured = ctx.emit_structured;
+
+    if raw_name == "ferkit_search_tools" {
+        return handle_search_tools(req_id, args, registry, ctx, emit_structured);
+    }
+
+    if raw_name == "ferkit_describe_tool" {
+        return handle_describe_tool(req_id, args, registry, ctx, emit_structured);
+    }
+
+    if raw_name == "ferkit_run" {
+        return handle_router_run(req_id, args, registry, ctx, cancel, emit_structured);
+    }
 
     if raw_name == "ferkit_pipeline" {
         if let Err(msg) = reject_unknown_keys(args, &["recipe", "input"]) {
@@ -826,28 +1108,272 @@ fn handle_tool_call(
     }
 }
 
+fn resolve_tool_ref(registry: &ToolRegistry, raw: &str) -> Option<Arc<dyn Tool>> {
+    if let Some(tool) = registry.get(raw) {
+        return Some(tool);
+    }
+    let normalized = raw.strip_prefix("ferkit_").unwrap_or(raw).replace('_', "-");
+    registry.get(&normalized)
+}
+
+fn handle_search_tools(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    emit_structured: bool,
+) -> Value {
+    if let Err(msg) = reject_unknown_keys(args, &["query", "category", "limit"]) {
+        return rpc_err(req_id, -32602, msg);
+    }
+    let query = match optional_string_arg(args, "query") {
+        Ok(s) => s.trim(),
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let category_filter = match args.get("category") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => match ToolCategory::from_slug(s) {
+            Some(cat) => Some(cat),
+            None => {
+                let valid = ToolCategory::ALL
+                    .iter()
+                    .map(ToolCategory::slug)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return rpc_err(
+                    req_id,
+                    -32602,
+                    format!("Invalid params: unknown category `{s}` (valid: {valid})"),
+                );
+            }
+        },
+        Some(_) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: `category` must be a string",
+            )
+        }
+    };
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 20usize,
+        Some(v) => match v.as_i64() {
+            Some(n) if (1..=200).contains(&n) => n as usize,
+            _ => {
+                return rpc_err(
+                    req_id,
+                    -32602,
+                    "Invalid params: `limit` must be an integer between 1 and 200",
+                );
+            }
+        },
+    };
+
+    let mut candidates = if query.is_empty() {
+        registry.list().to_vec()
+    } else {
+        registry.search(query)
+    };
+    candidates.retain(|t| {
+        ctx.category_allowed(t.category()) && category_filter.is_none_or(|cat| t.category() == cat)
+    });
+    candidates.truncate(limit);
+
+    let items: Vec<Value> = candidates
+        .iter()
+        .map(|t| {
+            json!({
+                "id": t.id(),
+                "name": t.name(),
+                "summary": t.summary(),
+                "category": t.category().slug(),
+                "is_two_pane": t.is_two_pane(),
+                "accepts_empty_input": t.accepts_empty_input(),
+            })
+        })
+        .collect();
+    let structured = Value::Array(items);
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
+    let out = ToolOutput::with_structured(text, structured);
+    tool_result_ok(req_id, &out, emit_structured)
+}
+
+fn handle_describe_tool(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    emit_structured: bool,
+) -> Value {
+    if let Err(msg) = reject_unknown_keys(args, &["tool"]) {
+        return rpc_err(req_id, -32602, msg);
+    }
+    let raw_tool = match require_string_arg(args, "tool") {
+        Ok(s) => s,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let Some(tool) = resolve_tool_ref(registry, raw_tool) else {
+        return rpc_err(req_id, -32602, format!("Unknown FerKit tool `{raw_tool}`"));
+    };
+    if !ctx.category_allowed(tool.category()) {
+        return rpc_err(
+            req_id,
+            -32602,
+            format!(
+                "Tool `{}` is excluded by active MCP category filter (`{}`)",
+                tool.id(),
+                tool.category().slug()
+            ),
+        );
+    }
+    let options_detail: Vec<Value> = tool
+        .options_schema()
+        .into_iter()
+        .map(|spec| {
+            json!({
+                "key": spec.key,
+                "label": spec.label,
+                "description": spec.description,
+                "schema": spec.to_json_schema(),
+            })
+        })
+        .collect();
+    let structured = json!({
+        "id": tool.id(),
+        "mcp_name": format!("ferkit_{}", tool.id().replace('-', "_")),
+        "name": tool.name(),
+        "summary": tool.summary(),
+        "category": tool.category().slug(),
+        "is_two_pane": tool.is_two_pane(),
+        "accepts_empty_input": tool.accepts_empty_input(),
+        "accepts_binary_pair": tool.accepts_binary_pair(),
+        "accepts_directory": tool.accepts_directory(),
+        "accepts_multi_file_manifest": tool.accepts_multi_file_manifest(),
+        "is_deterministic": tool.is_deterministic(),
+        "aliases": tool.aliases(),
+        "inputSchema": build_tool_input_schema(tool.as_ref()),
+        "options": options_detail,
+    });
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
+    let out = ToolOutput::with_structured(text, structured);
+    tool_result_ok(req_id, &out, emit_structured)
+}
+
+fn handle_router_run(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    cancel: &CancellationToken,
+    emit_structured: bool,
+) -> Value {
+    if let Err(msg) = reject_unknown_keys(args, &["tool", "input", "left", "right", "options"]) {
+        return rpc_err(req_id, -32602, msg);
+    }
+    let raw_tool = match require_string_arg(args, "tool") {
+        Ok(s) => s,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let Some(tool) = resolve_tool_ref(registry, raw_tool) else {
+        return rpc_err(req_id, -32602, format!("Unknown FerKit tool `{raw_tool}`"));
+    };
+    if !ctx.category_allowed(tool.category()) {
+        return rpc_err(
+            req_id,
+            -32602,
+            format!(
+                "Tool `{}` is excluded by active MCP category filter (`{}`)",
+                tool.id(),
+                tool.category().slug()
+            ),
+        );
+    }
+
+    let empty_opts = Map::new();
+    let opt_map = match args.get("options") {
+        None | Some(Value::Null) => &empty_opts,
+        Some(Value::Object(m)) => m,
+        Some(_) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: `options` must be a JSON object",
+            )
+        }
+    };
+
+    let tool_input = if tool.is_two_pane() {
+        if args.contains_key("input") {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: two-pane tool requires `left` and `right` instead of `input`",
+            );
+        }
+        let left = match require_string_arg(args, "left") {
+            Ok(s) => s,
+            Err(msg) => return rpc_err(req_id, -32602, msg),
+        };
+        let right = match require_string_arg(args, "right") {
+            Ok(s) => s,
+            Err(msg) => return rpc_err(req_id, -32602, msg),
+        };
+        ToolInput::from_pair(left, right)
+    } else {
+        if args.contains_key("left") || args.contains_key("right") {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: single-pane tool accepts `input` instead of `left`/`right`",
+            );
+        }
+        if tool.accepts_empty_input() {
+            let input = match optional_string_arg(args, "input") {
+                Ok(s) => s,
+                Err(msg) => return rpc_err(req_id, -32602, msg),
+            };
+            ToolInput::from_text(input)
+        } else {
+            let input = match require_string_arg(args, "input") {
+                Ok(s) => s,
+                Err(msg) => return rpc_err(req_id, -32602, msg),
+            };
+            ToolInput::from_text(input)
+        }
+    };
+
+    let schema = tool.options_schema();
+    let opts = match ToolOptions::from_json_object(&schema, opt_map, &[]) {
+        Ok(o) => o,
+        Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
+    };
+
+    match tool.execute(&tool_input, &opts, cancel) {
+        Ok(out) => tool_result_ok(req_id, &out, emit_structured),
+        Err(err) => tool_result_err(req_id, err.to_string()),
+    }
+}
+
 fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Value {
     let resolved_image = out
         .resolved_binary()
         .filter(|(_, mime)| mime.starts_with("image/"));
 
-    let attachment = out.binary.as_ref().filter(|b| {
-        matches!(
-            b.mime.as_str(),
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                | "application/vnd.oasis.opendocument.spreadsheet"
-                | "application/zip"
-                | "application/pdf"
-                | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        )
-    });
+    let attachment = out
+        .binary
+        .as_ref()
+        .filter(|b| !b.mime.starts_with("image/"));
     let content = if let Some(file) = attachment {
-        if file.bytes.len() > 6 * 1024 * 1024 {
+        if file.bytes.len() > MAX_MCP_PAYLOAD_BYTES {
             return tool_result_err(req_id, "File exceeds the 6 MiB MCP attachment limit".into());
         }
-        json!([{"type":"text","text":format!("data:{};base64,{}",file.mime,STANDARD.encode(&file.bytes))}])
+        json!([{
+            "type": "text",
+            "text": format!("data:{};base64,{}", file.mime, STANDARD.encode(&file.bytes))
+        }])
     } else if let Some((bytes, mime)) = &resolved_image {
-        if bytes.len() > 6 * 1024 * 1024 {
+        if bytes.len() > MAX_MCP_PAYLOAD_BYTES {
             return tool_result_err(
                 req_id,
                 "Image exceeds the 6 MiB MCP attachment limit".into(),
@@ -861,6 +1387,9 @@ fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Val
             }
         ])
     } else {
+        if out.text.len() > MAX_MCP_PAYLOAD_BYTES {
+            return tool_result_err(req_id, "Output exceeds the 6 MiB MCP response limit".into());
+        }
         json!([
             {
                 "type": "text",
@@ -1284,5 +1813,67 @@ mod tests {
             )
             .unwrap();
         assert_eq!(unknown_arg["error"]["code"], -32602);
+    }
+
+    #[test]
+    fn mcp_rejects_duplicate_in_flight_request_id_and_enforces_6mib_limit() {
+        let reg = ToolRegistry::with_builtin_tools();
+        let mut session = McpSession::new();
+        init_session(&mut session, &reg, "2025-06-18");
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "ferkit_json_format",
+                "arguments": { "input": "{}" }
+            }
+        });
+        let first = session.classify_message(&req, &reg);
+        let (req_key, req_seq) = match first {
+            IncomingAction::ExecuteToolCall {
+                req_key, req_seq, ..
+            } => (req_key, req_seq),
+            _ => panic!("expected ExecuteToolCall for first request"),
+        };
+
+        // Second request with the same in-flight ID must be rejected with -32600
+        let dup = session.classify_message(&req, &reg);
+        match dup {
+            IncomingAction::Respond(resp) => {
+                assert_eq!(resp["error"]["code"], -32600);
+                assert!(resp["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("duplicate in-flight"));
+            }
+            _ => panic!("expected duplicate in-flight error response"),
+        }
+
+        // Removing with wrong sequence number does not clear the entry; right seq clears it
+        remove_in_flight(&session.in_flight, &req_key, req_seq.wrapping_add(1));
+        assert!(session.in_flight.lock().unwrap().contains_key(&req_key));
+        remove_in_flight(&session.in_flight, &req_key, req_seq);
+        assert!(!session.in_flight.lock().unwrap().contains_key(&req_key));
+
+        // 6 MiB text output limit in tool_result_ok
+        let oversized_text = ToolOutput::text("x".repeat(MAX_MCP_PAYLOAD_BYTES + 1));
+        let over_resp = tool_result_ok(json!(1), &oversized_text, true);
+        assert_eq!(over_resp["result"]["isError"], true);
+        assert!(over_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("6 MiB"));
+
+        // Generalized non-image binary attachment (arbitrary MIME type)
+        let custom_bin = ToolOutput::text("summary")
+            .with_binary(b"hello-bin".to_vec(), "application/octet-stream");
+        let bin_resp = tool_result_ok(json!(2), &custom_bin, false);
+        assert_eq!(bin_resp["result"]["isError"], false);
+        assert!(bin_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:application/octet-stream;base64,"));
     }
 }

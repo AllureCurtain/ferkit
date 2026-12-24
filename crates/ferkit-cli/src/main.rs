@@ -125,6 +125,14 @@ enum Commands {
         #[arg(short = 'c', long = "categories", value_delimiter = ',')]
         categories: Vec<String>,
 
+        /// Preset category profile (`full`, `core`, `web`, `crypto`, `data`, `docs`, `minimal`)
+        #[arg(long = "profile", value_enum)]
+        profile: Option<mcp::McpProfile>,
+
+        /// Tool exposure mode (`all` exposes every tool; `router` exposes 5 compact meta-tools)
+        #[arg(long = "mode", value_enum, default_value_t = mcp::McpMode::All)]
+        mode: mcp::McpMode,
+
         #[command(subcommand)]
         action: Option<McpAction>,
 
@@ -151,6 +159,14 @@ enum McpAction {
         /// Optional category allowlist to embed in the generated MCP args
         #[arg(short = 'c', long = "categories", value_delimiter = ',')]
         categories: Vec<String>,
+
+        /// Preset category profile to embed in the generated MCP args
+        #[arg(long = "profile", value_enum)]
+        profile: Option<mcp::McpProfile>,
+
+        /// Tool exposure mode to embed in the generated MCP args
+        #[arg(long = "mode", value_enum)]
+        mode: Option<mcp::McpMode>,
     },
 }
 
@@ -195,9 +211,11 @@ fn main() -> ExitCode {
     match dispatch(&cli, &registry) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err)
-            if err
-                .downcast_ref::<io::Error>()
-                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+            if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+            }) =>
         {
             ExitCode::SUCCESS
         }
@@ -260,6 +278,19 @@ fn parse_mcp_categories(categories: &[String]) -> Result<Option<Vec<ToolCategory
         }
     }
     Ok(Some(parsed))
+}
+
+fn resolve_mcp_categories(
+    categories: &[String],
+    profile: Option<mcp::McpProfile>,
+) -> Result<Option<Vec<ToolCategory>>> {
+    if profile.is_some() && !categories.is_empty() {
+        anyhow::bail!("`--profile` and `--categories` cannot be used together; specify only one");
+    }
+    if let Some(p) = profile {
+        return Ok(p.categories());
+    }
+    parse_mcp_categories(categories)
 }
 
 fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
@@ -546,6 +577,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
 
         Commands::Mcp {
             categories,
+            profile,
+            mode,
             action,
             jobs,
         } => {
@@ -554,22 +587,41 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 Some(McpAction::PrintConfig {
                     client,
                     categories: sub_categories,
+                    profile: sub_profile,
+                    mode: sub_mode,
                 }) => {
                     let combined: Vec<String> = categories
                         .iter()
                         .chain(sub_categories.iter())
                         .cloned()
                         .collect();
+                    let effective_profile = match (*profile, *sub_profile) {
+                        (Some(a), Some(b)) if a != b => {
+                            anyhow::bail!("conflicting `--profile` values provided");
+                        }
+                        (a, b) => b.or(a),
+                    };
+                    if effective_profile.is_some() && !combined.is_empty() {
+                        anyhow::bail!(
+                            "`--profile` and `--categories` cannot be used together; specify only one"
+                        );
+                    }
                     let parsed = parse_mcp_categories(&combined)?.unwrap_or_default();
+                    let effective_mode = sub_mode.unwrap_or(*mode);
                     writeln!(
                         io::stdout().lock(),
                         "{}",
-                        mcp::render_client_config(client, &parsed)?
+                        mcp::render_client_config(
+                            client,
+                            &parsed,
+                            effective_profile,
+                            effective_mode,
+                        )?
                     )?;
                 }
                 None => {
-                    let filter = parse_mcp_categories(categories)?;
-                    mcp::run_stdio_server(registry, filter, *jobs)?;
+                    let filter = resolve_mcp_categories(categories, *profile)?;
+                    mcp::run_stdio_server(registry, filter, *mode, *jobs)?;
                 }
             }
         }
