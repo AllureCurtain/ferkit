@@ -34,7 +34,8 @@ jobs:
           ditto "$mount_dir/FerKit.app" "$RUNNER_TEMP/FerKit.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/FerKit.app"
           for app in ferkit ferkit-gui; do
-            lipo -verify_arch arm64 x86_64 "$RUNNER_TEMP/FerKit.app/Contents/MacOS/$app"
+            lipo "$RUNNER_TEMP/FerKit.app/Contents/MacOS/$app" -verify_arch arm64
+            lipo "$RUNNER_TEMP/FerKit.app/Contents/MacOS/$app" -verify_arch x86_64
           done
           python3 scripts/verify-install.py "$RUNNER_TEMP/FerKit.app/Contents/MacOS"
       - name: Package macOS CLI tarball
@@ -79,11 +80,14 @@ jobs:
             choco install wixtoolset -y --no-progress
             $env:Path += ";C:\Program Files (x86)\WiX Toolset v3.14\bin"
           }
-          candle -arch x64 -dVersion=$version wix\ferkit.wxs -out target\release\ferkit.wixobj
+          candle -arch x64 "-dVersion=$version" wix\ferkit.wxs -out target\release\ferkit.wixobj
+          if ($LASTEXITCODE) { throw "WiX candle failed for v$version" }
           light -o "dist\FerKit-$version-windows-x64.msi" target\release\ferkit.wixobj
-          if ($LASTEXITCODE) { throw "WiX package build failed" }
-          candle -arch x64 -dVersion=0.0.0 wix\ferkit.wxs -out target\release\previous.wixobj
+          if ($LASTEXITCODE) { throw "WiX light failed for v$version" }
+          candle -arch x64 "-dVersion=0.0.0" wix\ferkit.wxs -out target\release\previous.wixobj
+          if ($LASTEXITCODE) { throw "WiX candle failed for previous.msi" }
           light -o target\release\previous.msi target\release\previous.wixobj
+          if ($LASTEXITCODE) { throw "WiX light failed for previous.msi" }
       - name: Install, upgrade and uninstall per-user MSI
         shell: pwsh
         run: |
@@ -104,6 +108,7 @@ jobs:
           if (Test-Path "$location\ferkit.exe") { throw "Uninstall left the CLI installed" }
           Expand-Archive -Path (Get-ChildItem dist\*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\portable"
           python scripts/verify-install.py "$env:RUNNER_TEMP\portable" --cli-only
+          if ($LASTEXITCODE) { throw "Portable ZIP CLI verification failed" }
       - uses: actions/upload-artifact@v7
         with:
           name: windows
