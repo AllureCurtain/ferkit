@@ -42,7 +42,7 @@ jobs:
             echo "==> Checking ferkit-core feature: $feat"
             cargo check --locked -p ferkit-core --no-default-features --features "$feat"
           done
-      - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, all categories)
+      - name: Smoke-run Criterion benchmarks (10MB JSON, 100K-line Diff, 20MB Hash, all 11 categories)
         run: cargo bench --locked -p ferkit-bench -- --test
 
   desktop-gpui:

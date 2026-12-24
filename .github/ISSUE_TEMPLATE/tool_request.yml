@@ -1,0 +1,52 @@
+name: New Tool Request
+description: Propose a new offline developer tool for FerKit
+title: "[Tool]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        FerKit tools must be **100% offline**, pure Rust (`#![forbid(unsafe_code)]`), and compatible with `MIT OR Apache-2.0`.
+
+  - type: input
+    id: tool_name
+    attributes:
+      label: Proposed Tool Name & ID
+      placeholder: "e.g., protobuf-inspect"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Target Category
+      options:
+        - JsonData (JSON & Data Formats)
+        - CryptoAuth (Auth, Hashing & Certs)
+        - Codec (Encoders & Compression)
+        - NetworkWeb (Network, URL & HTTP)
+        - TextDiff (Text, Regex & Diff)
+        - FormatDev (SQL, XML, Markdown & Dev)
+        - TimeSchedule (Time & Cron)
+        - Generator (IDs, QR & Generators)
+        - TableData (Tables & Data Analysis)
+        - ImageDesign (Images & Design)
+        - FileDocs (Files & Documents)
+    validations:
+      required: true
+
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use Case & Expected Behavior
+      description: Describe the input format, options, and expected output (text/structured/binary).
+    validations:
+      required: true
+
+  - type: textarea
+    id: examples
+    attributes:
+      label: Example Input & Output
+      placeholder: |
+        Input: ...
+        Output: ...

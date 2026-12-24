@@ -78,7 +78,7 @@ ferkit/
     │       ├── samples.rs / util.rs / mod.rs
     ├── ferkit-cli/             # `ferkit` 命令行 + `ferkit mcp` (支持 `--categories` 裁剪) + `ferkit completions`
     ├── ferkit-gpui/            # `ferkit-gui` GPUI 桌面应用（模块化 workspace / 收藏夹 / 多标签隔离 / 双栏对比与原生 Diff / 拖拽二进制 / Pipeline 画布 / Headless 测试 / 5 语言 YAML）
-    └── ferkit-bench/           # Criterion 基准套件（覆盖 8 大类代表工具、SmartDetector 64 KiB 采样与 Pipeline 串联）
+    └── ferkit-bench/           # Criterion 基准套件（覆盖 11 大类代表工具、SmartDetector 64 KiB 采样与 Pipeline 串联）
 ```
 
 ## 内置 11 大分类 · 162 个离线工具一览
@@ -146,9 +146,17 @@ cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 
 ### 2. 挂载为 Claude Code / Cursor / Codex 的 MCP Server
 
-支持全量挂载（164 个 MCP 工具）或使用 `--categories` 按需裁剪分类以节省 Agent 上下文，也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
+支持全量挂载（164 个 MCP 工具）、`--mode router` 渐进式发现（仅暴露 5 个元工具，大幅节省上下文 Token）、`--profile <core|web|crypto|data|docs|minimal|full>` 场景预设，或使用 `--categories` 按分类按需裁剪，也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
 
 ```bash
+# 推荐：渐进式路由模式（仅暴露 5 个元工具，按需发现并调用全部 162 个工具，显著节省上下文 Token）
+ferkit mcp --mode router
+ferkit mcp print-config --client claude-code --mode router
+
+# 按场景预设裁剪（可选：core | web | crypto | data | docs | minimal | full）
+ferkit mcp --profile web
+ferkit mcp print-config --client cursor --profile core
+
 # 将 Codex 输出的 TOML 合并到 ~/.codex/config.toml
 ferkit mcp print-config --client codex --categories json-data,codec
 # 一键生成 Claude Code / Cursor / Claude Desktop 配置片段
@@ -161,7 +169,7 @@ ferkit mcp print-config --client cursor --categories json-data,crypto-auth,codec
   "mcpServers": {
     "ferkit": {
       "command": "ferkit",
-      "args": ["mcp", "--categories", "json-data,crypto-auth,codec"]
+      "args": ["mcp", "--mode", "router"]
     }
   }
 }
@@ -220,7 +228,7 @@ cargo run --locked --release -p ferkit-gpui --features frame-bench -- --frame-be
 # MSRV 验证（CI 同时校验 ferkit-gpui @ 1.100）
 cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets
 
-# 属性测试 / 边界回归 / Criterion 基准（覆盖 8 大类工具 + SmartDetector + Pipeline）
+# 属性测试 / 边界回归 / Criterion 基准（覆盖 11 大类工具 + SmartDetector + Pipeline）
 cargo test -p ferkit-core --test roundtrip_proptests --test edge_cases
 cargo bench -p ferkit-bench
 cargo bench -p ferkit-bench -- --test   # CI 烟测，快速验证全部 benchmark 可运行
@@ -243,6 +251,7 @@ cargo audit --deny warnings
 - 标准库替换后的少量规范化行为按 RFC 对齐：Quoted-Printable 解码统一为 CRLF 行尾、Cookie 负 `Max-Age` 归一为 `0`、邮件地址规范化为 `Name <addr>`、`base-codec` 新增 `bech32m` 编码选项。
 - `ferkit-core` 源码模块已按领域重组为 `tools::{json_data, codec, crypto_auth, network_web, text_diff, format_dev, time_schedule, generate_media, table_data, image_design, file_docs}`，各分类提供 `pub use` 工具导出；`ToolRegistry::with_builtin_tools()` 与工具 ID 行为不变。
 
-## 开源许可
+## 安全策略与开源许可
 
-采用 `MIT OR Apache-2.0` 双许可发布（详见 [LICENSE-MIT](./LICENSE-MIT) 与 [LICENSE-APACHE](./LICENSE-APACHE)）。
+- 安全漏洞私下报告流程与离线安全边界详见 [SECURITY.md](./SECURITY.md)。
+- 采用 `MIT OR Apache-2.0` 双许可发布（详见 [LICENSE-MIT](./LICENSE-MIT) 与 [LICENSE-APACHE](./LICENSE-APACHE)）。

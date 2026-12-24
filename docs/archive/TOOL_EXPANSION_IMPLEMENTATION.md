@@ -22,11 +22,11 @@
 
 - 基线为 112 个工具、114 个 MCP 入口、8 个双输入。第 3 节的依赖试验来自上次会话的隔离工程，当前工作区结果按批次记录。
 
-- 8A–8D 已接入 JSONL、Unicode、字符集、文件比较、JSON 树、Schema 模拟、YAML、XPath 和模板工具。JSON 格式与按键比较已扩展。见 [专项测试](../crates/ferkit-core/tests/tool_expansion.rs)。
+- 8A–8D 已接入 JSONL、Unicode、字符集、文件比较、JSON 树、Schema 模拟、YAML、XPath 和模板工具。JSON 格式与按键比较已扩展。见 [专项测试](../../crates/ferkit-core/tests/tool_expansion.rs)。
 - 8E 已覆盖六向 SQL、五种源码格式和 OpenAPI 变更。Difftastic 与 oasdiff 全量差异对照待完成。
 - 9 已接入表格分析 10 项，十万行多行字段、XLSX/ODS、Parquet、数据流水线与五语言回归通过。第 9 阶段的 Release 安装验证、Criterion 冒烟测试通过，64 KiB 识别中位数 1.184 ms。qsv、xan 的完整对照和前台表格滚动仍待验证。
-- 10 已接入 [图片与设计](../crates/ferkit-core/src/tools/image_design) 10 项，支持输出预览、二进制流水线、PNG/JPEG/WebP、图标 ZIP、二维码样式与回读、四种新增条码、ICC 检查及 AVIF 导出。[图片测试](../crates/ferkit-core/tests/image_design.rs) 覆盖 2×2 像素差异、透明度、Brettel、裁剪旋转、调色板、目标大小、图标清单、多层 CSS 和 SVG 引用。SVG 使用 svgtypes 与 quick-xml，OXVG 0.0.10/11 的路径库依赖 Rust 1.89 尚未稳定的常量 round。待完成拖拽裁剪、输入对照缩放、AVIF 解码和 SVG 渲染对照。
-- 11 已接入 [文件与文档](../crates/ferkit-core/src/tools/file_docs) 核心 10 项工具（连同 Phase 12 的 `path-convert` 共 11 项），PDF 合并/拆分/检视/渲染、DOCX/Markdown 互转、压缩包检视提取、文件头识别、目录对比与重复文件专项测试通过；大文档（>256 KiB）Markdown 增量预览、压缩包与目录专用桌面视图待补充。
+- 10 已接入 [图片与设计](../../crates/ferkit-core/src/tools/image_design) 10 项，支持输出预览、二进制流水线、PNG/JPEG/WebP、图标 ZIP、二维码样式与回读、四种新增条码、ICC 检查及 AVIF 导出。[图片测试](../../crates/ferkit-core/tests/image_design.rs) 覆盖 2×2 像素差异、透明度、Brettel、裁剪旋转、调色板、目标大小、图标清单、多层 CSS 和 SVG 引用。SVG 使用 svgtypes 与 quick-xml，OXVG 0.0.10/11 的路径库依赖 Rust 1.89 尚未稳定的常量 round。待完成拖拽裁剪、输入对照缩放、AVIF 解码和 SVG 渲染对照。
+- 11 已接入 [文件与文档](../../crates/ferkit-core/src/tools/file_docs) 核心 10 项工具（连同 Phase 12 的 `path-convert` 共 11 项），PDF 合并/拆分/检视/渲染、DOCX/Markdown 互转、压缩包检视提取、文件头识别、目录对比与重复文件专项测试通过；大文档（>256 KiB）Markdown 增量预览、压缩包与目录专用桌面视图待补充。
 - 12 已接入全部 162 个原子工具 / 164 个 MCP 工具（含 19 个双栏工具），完成五语言全量选项描述覆盖、Phase 12 专项回归测试、Rust 1.89 / 1.100 MSRV 与 Clippy / Cargo Audit / Cargo Deny 检查；按键实时捕获面板、162 工具前台 120 Hz 复测与三端发行演练待完成。
 - Phase 11/12 实际依赖选型：`hayro 0.5`（PDF 渲染）、`lopdf`（PDF 页树/合并/拆分/元信息）、`office_oxide`（DOCX 读写）、`phonenumbers-rs`（电话号码解析格式化）、`malva`（CSS/SCSS 格式化）、`oxc_codegen`（JS/TS/JSX/TSX 格式化，已知特性：仅保留语句级前导注释）。同时已在 macOS `FerKit.app` / CLI tarball 与 Linux AppImage 打包产物中补齐 `THIRD_PARTY_NOTICES.md`、`LICENSE-MIT` 与 `LICENSE-APACHE`。
 - XPath 引擎改为 xmloom 0.1.0。Xee 0.1.5 的传递依赖 json 及 proc-macro-error 触发停止维护告警。新实现禁用文件、集合和外部实体，命名空间、XPath 3.1 序列及 XML 片段已回归，Cargo Audit 与 Deny 通过。下文的依赖试验保留选型背景。
@@ -280,10 +280,10 @@ BinaryPair {
 
 相关文件：
 
-- [tool.rs](../crates/ferkit-core/src/tool.rs)
-- [CLI main.rs](../crates/ferkit-cli/src/main.rs)
-- [workspace/io.rs](../crates/ferkit-gpui/src/workspace/io.rs)
-- [workspace/execution.rs](../crates/ferkit-gpui/src/workspace/execution.rs)
+- [tool.rs](../../crates/ferkit-core/src/tool.rs)
+- [CLI main.rs](../../crates/ferkit-cli/src/main.rs)
+- [workspace/io.rs](../../crates/ferkit-gpui/src/workspace/io.rs)
+- [workspace/execution.rs](../../crates/ferkit-gpui/src/workspace/execution.rs)
 
 ### 5.2 Pipeline 二进制传递
 
@@ -324,7 +324,7 @@ input_encoding=previous-binary
 - 大型附件避免反复 Base64 编解码和完整克隆。
 - 支持完整的步骤进度和取消机制。
 
-相关实现见 [pipeline.rs](../crates/ferkit-core/src/pipeline.rs)。
+相关实现见 [pipeline.rs](../../crates/ferkit-core/src/pipeline.rs)。
 
 ### 5.3 多文件输入输出
 
@@ -613,9 +613,9 @@ Right  00 00 10 20
 
 ### 复用现有实现
 
-- [json_path.rs](../crates/ferkit-core/src/tools/json_data/json_path.rs)
-- [json_patch_apply.rs](../crates/ferkit-core/src/tools/json_data/json_patch_apply.rs)
-- [json_flatten.rs](../crates/ferkit-core/src/tools/json_data/json_flatten.rs)
+- [json_path.rs](../../crates/ferkit-core/src/tools/json_data/json_path.rs)
+- [json_patch_apply.rs](../../crates/ferkit-core/src/tools/json_data/json_patch_apply.rs)
+- [json_flatten.rs](../../crates/ferkit-core/src/tools/json_data/json_flatten.rs)
 
 ### CLI 和 MCP 参数
 
@@ -980,7 +980,7 @@ fn f() {
 
 ## 7.1 公共表格能力
 
-当前 [table_convert.rs](../crates/ferkit-core/src/tools/json_data/table_convert.rs) 已经存在 `TableData`、分隔符解析和多格式渲染逻辑。
+当前 [table_convert.rs](../../crates/ferkit-core/src/tools/json_data/table_convert.rs) 已经存在 `TableData`、分隔符解析和多格式渲染逻辑。
 
 将可共享的部分提取到公共模块。
 
@@ -1070,7 +1070,7 @@ ferkit pipe "excel-convert sheet=Contacts to=csv | data-dedup keys='[\"phone\"]'
 - 原始二进制导出。
 - GPUI 图像预览。
 
-当前实现参考 [image_inspect.rs](../crates/ferkit-core/src/tools/generate_media/image_inspect.rs)。
+当前实现参考 [image_inspect.rs](../../crates/ferkit-core/src/tools/generate_media/image_inspect.rs)。
 
 ## 8.2 工具清单与验收标准
 
@@ -1223,7 +1223,7 @@ PDF 处理工具统一使用从 1 开始的页码和范围表达式。
 - HTML 导出。
 - 超大 Markdown 增量渲染。
 
-复用 [markdown.rs](../crates/ferkit-core/src/tools/format_dev/markdown.rs) 中的 AST 和标题提取能力。
+复用 [markdown.rs](../../crates/ferkit-core/src/tools/format_dev/markdown.rs) 中的 AST 和标题提取能力。
 
 ### 9.4 目录比较与重复文件
 
@@ -1332,7 +1332,7 @@ rank = ceil(p × n / 100)
 
 参考 [curlconverter 各语言生成器](https://github.com/curlconverter/curlconverter/tree/acd94053bdcc25228b24e4ac4e5ae1d645ac5eee/src/generators)。
 
-现有 [curl.rs](../crates/ferkit-core/src/tools/network_web/curl.rs) 已经实现 cURL 参数解析、请求头处理、请求体解析和多个目标生成器。
+现有 [curl.rs](../../crates/ferkit-core/src/tools/network_web/curl.rs) 已经实现 cURL 参数解析、请求头处理、请求体解析和多个目标生成器。
 
 建议拆分为：
 
@@ -1619,16 +1619,16 @@ cargo run --locked --release \
 
 | 文件 | 需要更新的内容 |
 |---|---|
-| [engine.rs](../crates/ferkit-core/tests/engine.rs) | 注册数量、双输入集合、分类 |
-| [tools_pro.rs](../crates/ferkit-core/tests/tools_pro.rs) | 分类计数、别名、双输入数量 |
-| [main.rs](../crates/ferkit-cli/src/main.rs) | CLI 帮助中的工具数量 |
-| [mcp.rs](../crates/ferkit-cli/src/mcp.rs) | MCP 数量及 Schema 断言 |
-| [cli_and_mcp.rs](../crates/ferkit-cli/tests/cli_and_mcp.rs) | CLI/MCP 集成测试 |
-| [workspace/tests.rs](../crates/ferkit-gpui/src/workspace/tests.rs) | 桌面全工具及默认示例 |
-| [i18n.rs](../crates/ferkit-gpui/src/i18n.rs) | 类别和五语言覆盖 |
-| [verify-install.py](../scripts/verify-install.py) | 安装包工具数量断言 |
-| [ci.yml](../.github/workflows/ci.yml) | Feature 编译循环及测试描述 |
-| [README.md](../README.md) | 功能清单、示例和统计 |
+| [engine.rs](../../crates/ferkit-core/tests/engine.rs) | 注册数量、双输入集合、分类 |
+| [tools_pro.rs](../../crates/ferkit-core/tests/tools_pro.rs) | 分类计数、别名、双输入数量 |
+| [main.rs](../../crates/ferkit-cli/src/main.rs) | CLI 帮助中的工具数量 |
+| [mcp.rs](../../crates/ferkit-cli/src/mcp.rs) | MCP 数量及 Schema 断言 |
+| [cli_and_mcp.rs](../../crates/ferkit-cli/tests/cli_and_mcp.rs) | CLI/MCP 集成测试 |
+| [workspace/tests.rs](../../crates/ferkit-gpui/src/workspace/tests.rs) | 桌面全工具及默认示例 |
+| [i18n.rs](../../crates/ferkit-gpui/src/i18n.rs) | 类别和五语言覆盖 |
+| [verify-install.py](../../scripts/verify-install.py) | 安装包工具数量断言 |
+| [ci.yml](../../.github/workflows/ci.yml) | Feature 编译循环及测试描述 |
+| [README.md](../../README.md) | 功能清单、示例和统计 |
 
 优先建立集中维护的注册数量预期，保留工具集合、别名唯一性和分类完整性断言。
 

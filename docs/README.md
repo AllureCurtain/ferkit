@@ -1,0 +1,16 @@
+# FerKit Documentation
+
+## Active Documentation
+
+- [README](../README.md) — Project overview, 162 offline tools across 11 categories, CLI/MCP/GPUI quickstart, and installation.
+- [CONTRIBUTING](../CONTRIBUTING.md) — Adding a new tool in 3 steps, domain architecture, declarative `Tool` capability hooks, and verification commands.
+- [CHANGELOG](../CHANGELOG.md) — Version history and notable changes.
+- [SECURITY](../SECURITY.md) — Offline security boundaries, input isolation, and private vulnerability reporting.
+- [CODE_OF_CONDUCT](../CODE_OF_CONDUCT.md) — Community standards and enforcement.
+
+## Archived Design & Audit Notes
+
+Historical baseline documents kept for reference:
+
+- [AUDIT_AND_ROADMAP](./archive/AUDIT_AND_ROADMAP.md) — Engineering audit baseline and historical roadmap.
+- [TOOL_EXPANSION_IMPLEMENTATION](./archive/TOOL_EXPANSION_IMPLEMENTATION.md) — Phase-by-phase tool expansion implementation notes.

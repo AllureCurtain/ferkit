@@ -23,6 +23,9 @@ Place the new file under the `ToolCategory` domain directory in `crates/ferkit-c
 | `FormatDev` | `tools/format_dev/` | `format-dev` | `SqlFormatTool`, `CodeFormatTool`, … |
 | `TimeSchedule` | `tools/time_schedule/` | `time-schedule` | `TimestampTool`, `IcalTool`, … |
 | `Generator` | `tools/generate_media/` | `generate-media` | `QrGenerateTool`, `IdGenTool`, … |
+| `TableData` | `tools/table_data/` | `table-data` | `CsvQueryTool`, `ExcelConvertTool`, … |
+| `ImageDesign` | `tools/image_design/` | `image-design` | `ImageDiffTool`, `ImageCompressTool`, … |
+| `FileDocs` | `tools/file_docs/` | `file-docs` | `PdfSplitTool`, `DocxMarkdownTool`, … |
 
 Shared low-level helpers (data-URI/base64/hex/pair helpers) live in `tools/util.rs`; reusable sample fixtures live in `tools/samples.rs`. Do not import one domain module from another — extract shared code into `tools/util.rs` instead.
 
@@ -120,6 +123,7 @@ Tips for schema & tool metadata:
 - Mark sensitive options (passphrases, HMAC keys, PEM private keys) with `.as_secret()` so `ferkit-gui` renders a masked password input with a reveal toggle, and mark long patterns/queries with `.as_wide()`.
 - Declare `inverse_tool_id` for bidirectional pairs (and optionally `invert_options` for `mode`/`direction`/`from`/`to` style options) so `Swap & Flip` and MCP metadata work automatically. Add the pair to the round-trip property tests in `crates/ferkit-core/tests/roundtrip_proptests.rs`.
 - Use `syntax_languages` for dynamic highlighting (e.g. based on `target` option), `output_extension` for suggested save extension, `preview_kind` for `Image`/`Svg`/`Color`/`Markdown`/`Html`, and `is_deterministic() == false` for random generators so MCP sets `idempotentHint` correctly.
+- Override declarative `Tool` capability hooks when applicable instead of hardcoding tool IDs in the UI: `accepts_directory`, `accepts_multi_file_manifest`, `supports_native_diff`, `supports_range_highlights`, `supports_change_jump`, and `supports_json_tree`.
 
 ### 2. Register in the domain `mod.rs` + add locale keys
 
@@ -153,6 +157,8 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets
+# ferkit-gpui requires Rust 1.100+ (gpui-macros uses str::trim_prefix_suffix)
+cargo +1.100 check -p ferkit-gpui --all-targets
 cargo bench -p ferkit-bench -- --test
 cargo deny check bans licenses sources
 cargo audit --deny warnings
