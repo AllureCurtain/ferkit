@@ -2,10 +2,12 @@
 //! with generation gating, debounce, cancellation, diff parsing, and regex match decorations.
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::ops::Range;
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ferkit_core::{CancellationToken, OptionValue, Pipeline, ToolInput, ToolOptions};
+use ferkit_core::{BinarySource, CancellationToken, OptionValue, Pipeline, ToolInput, ToolOptions};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::*;
@@ -13,10 +15,71 @@ use gpui_kit::*;
 use crate::config::{format_step_arg_pair, ExecutionHistoryEntry, MAX_EXECUTION_HISTORY};
 use crate::theme::{AUTO_RUN_DEBOUNCE_MS, PIPELINE_TARGET_ID};
 use crate::views::editor_pane::DiffStats;
-use crate::views::preview::output_preview;
+use crate::views::preview::{
+    decode_base64_payload, decode_data_uri_image, output_preview_for_tool,
+};
 use crate::views::ToolViewLayout;
 use crate::workspace::options::default_options_for_tool;
 use crate::workspace::{replace_editor_text, FerKitWorkspace};
+
+const MAX_SOURCE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn needs_source_image_preview(tool_id: &str) -> bool {
+    matches!(
+        tool_id,
+        "image-crop" | "image-diff" | "image-compress" | "color-blindness"
+    )
+}
+
+fn read_file_capped(path: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_SOURCE_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    (!buf.is_empty() && buf.len() <= MAX_SOURCE_IMAGE_BYTES).then_some(buf)
+}
+
+fn decode_inline_image_bytes(raw: &str) -> Option<Vec<u8>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = decode_data_uri_image(trimmed)
+        .map(|(_, bytes)| bytes)
+        .or_else(|| decode_base64_payload(trimmed))?;
+    (!bytes.is_empty() && bytes.len() <= MAX_SOURCE_IMAGE_BYTES).then_some(bytes)
+}
+
+fn extract_source_image_bytes(input: &ToolInput) -> Option<Vec<u8>> {
+    match input {
+        ToolInput::Bytes(b) => {
+            (!b.is_empty() && b.len() <= MAX_SOURCE_IMAGE_BYTES).then(|| b.clone())
+        }
+        ToolInput::File(path) => read_file_capped(path),
+        ToolInput::BinaryPair { left, .. } => match left {
+            BinarySource::Bytes(b) => {
+                (!b.is_empty() && b.len() <= MAX_SOURCE_IMAGE_BYTES).then(|| b.clone())
+            }
+            BinarySource::File(path) => read_file_capped(path),
+        },
+        ToolInput::Text(s) => decode_inline_image_bytes(s),
+        ToolInput::Rope(r) => {
+            if r.len() > MAX_SOURCE_IMAGE_BYTES * 2 {
+                return None;
+            }
+            decode_inline_image_bytes(&r.to_string())
+        }
+        ToolInput::Pair { left, .. } => decode_inline_image_bytes(left),
+        ToolInput::RopePair { left, .. } => {
+            if left.len() > MAX_SOURCE_IMAGE_BYTES * 2 {
+                return None;
+            }
+            decode_inline_image_bytes(&left.to_string())
+        }
+        ToolInput::Empty | ToolInput::Stdin => None,
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct ChangeRange {
@@ -222,10 +285,14 @@ impl FerKitWorkspace {
                 .spawn(async move {
                     let started = Instant::now();
                     let mut tree = None;
+                    let mut source_image_bytes = None;
                     let mut res =
                         super::io::resolve_pair(input, files, tool.accepts_binary_pair(), &token)
                             .and_then(|input| {
                                 let output = tool.execute(&input, &options, &token)?;
+                                if needs_source_image_preview(exec_tool_id) {
+                                    source_image_bytes = extract_source_image_bytes(&input);
+                                }
                                 if supports_json_tree
                                     && options.get_str("action", "children") == "children"
                                     && options.get_str("pointer", "").is_empty()
@@ -248,10 +315,15 @@ impl FerKitWorkspace {
                     } else {
                         None
                     };
-                    let parsed_visual_preview = res
-                        .as_mut()
-                        .ok()
-                        .and_then(|out| output_preview(out, preview_kind, &svg_renderer));
+                    let parsed_visual_preview = res.as_mut().ok().and_then(|out| {
+                        output_preview_for_tool(
+                            exec_tool_id,
+                            out,
+                            preview_kind,
+                            source_image_bytes.as_deref(),
+                            &svg_renderer,
+                        )
+                    });
                     let grid = res
                         .as_ref()
                         .ok()

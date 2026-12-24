@@ -199,6 +199,7 @@ impl TabSession {
         ws.pipeline_cli_copied = false;
         ws.copied_feedback = false;
         ws.saved_feedback = false;
+        ws.reset_interactive_preview_state();
         let editors = self.editors.take().unwrap_or_else(|| {
             let (input, output) = crate::theme::resolve_syntax_languages(
                 &ws.registry,
@@ -1030,6 +1031,7 @@ impl FerKitWorkspace {
             self.last_diff_stats = None;
             self.last_duration_ms = None;
             self.visual_preview = None;
+            self.reset_interactive_preview_state();
             self.copied_feedback = false;
             self.saved_feedback = false;
             self.record_recent_tool(target_id);

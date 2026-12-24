@@ -1,5 +1,7 @@
 //! Top-level `Render` implementation for [`FerKitWorkspace`] (title bar, locale popover, main shell).
 
+use std::collections::HashSet;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
     h_flex, h_resizable, resizable_panel, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
@@ -19,6 +21,7 @@ use crate::theme::{rope_metrics, shortcut_label};
 use crate::views::command_palette::render_command_palette;
 use crate::views::editor_pane::{render_editor_area, EditorAreaProps, PaneMetrics};
 use crate::views::pipeline_canvas::{render_pipeline_canvas, PipelineCanvasProps};
+use crate::views::preview::InteractivePreviewState;
 use crate::views::settings_modal::{render_settings_modal, SettingsModalProps};
 use crate::views::status_bar::{render_status_bar, StatusBarProps};
 use crate::views::tab_strip::{render_tab_strip, WorkspaceTabItem};
@@ -139,6 +142,32 @@ impl Render for FerKitWorkspace {
                         matches!(o.get_str("action", ""), "replace" | "add" | "remove")
                     })
                 && output_metrics.bytes > 0;
+            let selected_extract_paths: HashSet<String> =
+                if self.active_tool_id == "archive-inspect" {
+                    serde_json::from_str::<Vec<String>>(active_options.get_str("extract", ""))
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect()
+                } else {
+                    HashSet::new()
+                };
+            let crop_rect = (
+                active_options.get_i64("x", 0),
+                active_options.get_i64("y", 0),
+                active_options.get_i64("width", 0),
+                active_options.get_i64("height", 0),
+            );
+            let interactive_preview = InteractivePreviewState {
+                collapsed_dirs: &self.preview_collapsed_dirs,
+                selected_extract_paths: &selected_extract_paths,
+                active_pdf_page: self.preview_pdf_page,
+                active_md_chunk: self.preview_md_chunk,
+                image_compare_split: self.image_compare_split,
+                image_compare_side_by_side: self.image_compare_side_by_side,
+                image_preview_zoom: self.image_preview_zoom,
+                crop_rect,
+                copied_swatch: self.copied_palette_swatch.as_deref(),
+            };
             render_editor_area(
                 EditorAreaProps {
                     layout,
@@ -150,6 +179,7 @@ impl Render for FerKitWorkspace {
                     split_ratio: self.split_ratio,
                     available_width: available_toolbar_width,
                     visual_preview: self.visual_preview.as_ref(),
+                    interactive_preview,
                     preview_mode_visual: self.preview_mode_visual,
                     primary_input: &self.primary_input,
                     secondary_input: &self.secondary_input,

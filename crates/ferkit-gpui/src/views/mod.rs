@@ -2,6 +2,8 @@
 
 pub mod command_palette;
 pub mod editor_pane;
+pub mod file_views;
+pub mod image_views;
 pub mod pipeline_canvas;
 pub mod preview;
 pub mod settings_modal;

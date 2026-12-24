@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::i18n::Locale;
 use crate::theme::{format_bytes, shortcut_label};
-use crate::views::preview::{render_visual_preview, VisualPreview};
+use crate::views::preview::{render_visual_preview, InteractivePreviewState, VisualPreview};
 use crate::views::ToolViewLayout;
 use crate::workspace::io::AttachedBinaryFile;
 use crate::workspace::FerKitWorkspace;
@@ -42,6 +42,7 @@ pub struct EditorAreaProps<'a> {
     pub split_ratio: f32,
     pub available_width: f32,
     pub visual_preview: Option<&'a VisualPreview>,
+    pub interactive_preview: InteractivePreviewState<'a>,
     pub preview_mode_visual: bool,
     pub primary_input: &'a Entity<EditorState>,
     pub secondary_input: &'a Entity<EditorState>,
@@ -79,6 +80,7 @@ pub fn render_editor_area(
         split_ratio,
         available_width,
         visual_preview,
+        interactive_preview,
         preview_mode_visual,
         primary_input,
         secondary_input,
@@ -233,9 +235,16 @@ pub fn render_editor_area(
                                     header_extra: grid_toggle,
                                     content: grid
                                         .or_else(|| {
-                                            visual_preview
-                                                .filter(|_| preview_mode_visual)
-                                                .map(|prev| render_visual_preview(prev, locale, cx))
+                                            visual_preview.filter(|_| preview_mode_visual).map(
+                                                |prev| {
+                                                    render_visual_preview(
+                                                        prev,
+                                                        interactive_preview,
+                                                        locale,
+                                                        cx,
+                                                    )
+                                                },
+                                            )
                                         })
                                         .unwrap_or_else(|| {
                                             Editor::new(output_editor)
@@ -267,7 +276,9 @@ pub fn render_editor_area(
             };
             let output_body = match (tree.or(grid), visual_preview, preview_mode_visual) {
                 (Some(tree), _, _) => tree,
-                (None, Some(prev), true) => render_visual_preview(prev, locale, cx),
+                (None, Some(prev), true) => {
+                    render_visual_preview(prev, interactive_preview, locale, cx)
+                }
                 _ => Editor::new(output_editor)
                     .h(relative(1.0))
                     .w_full()

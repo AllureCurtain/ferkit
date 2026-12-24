@@ -1561,3 +1561,348 @@ fn project_recipes_auto_discovery_and_load(cx: &mut TestAppContext) {
         let _ = window.draw(cx);
     });
 }
+
+#[gpui_kit::test]
+fn toggle_archive_extract_path_updates_extract_json_option_array(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("archive-inspect", false, window, cx);
+
+            ws.toggle_archive_extract_path("src/main.rs".to_owned(), window, cx);
+            let raw = ws
+                .option_values
+                .get("archive-inspect")
+                .map(|o| o.get_str("extract", "").to_owned())
+                .unwrap_or_default();
+            let parsed: Vec<String> = serde_json::from_str(&raw).expect("valid JSON array");
+            assert_eq!(parsed, vec!["src/main.rs".to_owned()]);
+            if let Some(input) = ws.text_option_inputs.get("extract") {
+                assert_eq!(input.read(cx).value().as_str(), raw.as_str());
+            }
+
+            ws.toggle_archive_extract_path("README.md".to_owned(), window, cx);
+            let raw = ws
+                .option_values
+                .get("archive-inspect")
+                .map(|o| o.get_str("extract", "").to_owned())
+                .unwrap_or_default();
+            let parsed: Vec<String> = serde_json::from_str(&raw).expect("valid JSON array");
+            assert_eq!(
+                parsed,
+                vec!["src/main.rs".to_owned(), "README.md".to_owned()]
+            );
+
+            ws.toggle_archive_extract_path("src/main.rs".to_owned(), window, cx);
+            let raw = ws
+                .option_values
+                .get("archive-inspect")
+                .map(|o| o.get_str("extract", "").to_owned())
+                .unwrap_or_default();
+            let parsed: Vec<String> = serde_json::from_str(&raw).expect("valid JSON array");
+            assert_eq!(parsed, vec!["README.md".to_owned()]);
+
+            ws.toggle_archive_extract_path("README.md".to_owned(), window, cx);
+            let raw = ws
+                .option_values
+                .get("archive-inspect")
+                .map(|o| o.get_str("extract", "").to_owned())
+                .unwrap_or_default();
+            assert_eq!(
+                raw, "[]",
+                "removing last path must reset extract option to valid empty JSON array"
+            );
+            if let Some(input) = ws.text_option_inputs.get("extract") {
+                assert_eq!(input.read(cx).value().as_str(), "[]");
+            }
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn apply_interactive_crop_rect_updates_image_crop_options(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(
+            WorkspaceConfig {
+                auto_run: false,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("image-crop", false, window, cx);
+            ws.apply_interactive_crop_rect(12, 24, 128, 96, window, cx);
+
+            let opts = ws
+                .option_values
+                .get("image-crop")
+                .expect("image-crop options exist");
+            assert_eq!(opts.get_i64("x", -1), 12);
+            assert_eq!(opts.get_i64("y", -1), 24);
+            assert_eq!(opts.get_i64("width", -1), 128);
+            assert_eq!(opts.get_i64("height", -1), 96);
+
+            for (key, expected) in [("x", "12"), ("y", "24"), ("width", "128"), ("height", "96")] {
+                if let Some(input) = ws.int_option_inputs.get(key) {
+                    assert_eq!(input.read(cx).value().as_str(), expected);
+                }
+            }
+
+            ws.apply_interactive_crop_rect(0, 0, 0, 0, window, cx);
+            let opts = ws
+                .option_values
+                .get("image-crop")
+                .expect("image-crop options exist");
+            assert_eq!(opts.get_i64("x", -1), 0);
+            assert_eq!(opts.get_i64("y", -1), 0);
+            assert_eq!(opts.get_i64("width", -1), 0);
+            assert_eq!(opts.get_i64("height", -1), 0);
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn output_preview_for_tool_builds_specialized_file_doc_and_image_previews(cx: &mut TestAppContext) {
+    use std::io::{Cursor, Write as _};
+
+    use ferkit_core::{
+        CancellationToken, OptionValue, PreviewKind, ToolInput, ToolOptions, ToolOutput,
+        ToolRegistry,
+    };
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    use crate::views::file_views::FileDocPreview;
+    use crate::views::image_views::InteractiveImagePreview;
+    use crate::views::preview::{output_preview_for_tool, VisualPreview};
+
+    cx.update(gpui_kit::init);
+    let svg_renderer = cx.update(|cx| cx.svg_renderer());
+    let reg = ToolRegistry::with_builtin_tools();
+    let cancel = CancellationToken::new();
+
+    let run_sample = |tool_id: &str| -> (ToolOutput, PreviewKind) {
+        let tool = reg.get(tool_id).expect("tool registered");
+        let sample = tool.sample_input().expect("tool has default sample");
+        let mut opts = ToolOptions::new();
+        for (k, v) in sample.options {
+            opts.insert(k, v);
+        }
+        let input = if tool.is_two_pane() {
+            ToolInput::from_pair(sample.left.into_owned(), sample.right.into_owned())
+        } else {
+            ToolInput::from_text(sample.left.into_owned())
+        };
+        let out = tool
+            .execute(&input, &opts, &cancel)
+            .expect("sample execution succeeds");
+        (out, tool.preview_kind(&opts))
+    };
+
+    // 1. archive-inspect -> ArchiveTree
+    let (mut archive_out, archive_kind) = run_sample("archive-inspect");
+    let archive_preview = output_preview_for_tool(
+        "archive-inspect",
+        &mut archive_out,
+        archive_kind,
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            archive_preview,
+            Some(VisualPreview::FileDoc(FileDocPreview::ArchiveTree(_)))
+        ),
+        "archive-inspect must produce ArchiveTree preview"
+    );
+
+    // 2. directory-diff -> DirectoryDiffTree
+    let (mut dir_diff_out, dir_diff_kind) = run_sample("directory-diff");
+    let dir_diff_preview = output_preview_for_tool(
+        "directory-diff",
+        &mut dir_diff_out,
+        dir_diff_kind,
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            dir_diff_preview,
+            Some(VisualPreview::FileDoc(FileDocPreview::DirectoryDiffTree(_)))
+        ),
+        "directory-diff must produce DirectoryDiffTree preview"
+    );
+
+    // 3. duplicate-files -> DuplicateGroups
+    let (mut dup_out, dup_kind) = run_sample("duplicate-files");
+    let dup_preview = output_preview_for_tool(
+        "duplicate-files",
+        &mut dup_out,
+        dup_kind,
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            dup_preview,
+            Some(VisualPreview::FileDoc(FileDocPreview::DuplicateGroups(_)))
+        ),
+        "duplicate-files must produce DuplicateGroups preview"
+    );
+
+    // 4. image-palette -> InteractiveImagePreview::Palette
+    let (mut palette_out, palette_kind) = run_sample("image-palette");
+    let palette_preview = output_preview_for_tool(
+        "image-palette",
+        &mut palette_out,
+        palette_kind,
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            palette_preview,
+            Some(VisualPreview::InteractiveImage(
+                InteractiveImagePreview::Palette { .. }
+            ))
+        ),
+        "image-palette must produce InteractiveImage::Palette preview"
+    );
+
+    // 5. image-compress -> InteractiveImagePreview::Compare & image-crop -> Crop
+    let png_bytes = {
+        let qr = reg.get("qr-generate").expect("qr-generate registered");
+        let mut opts = ToolOptions::new();
+        opts.insert("render", OptionValue::Text("png-data-uri".to_owned()));
+        let uri = qr
+            .execute(&ToolInput::from_text("pdf-page"), &opts, &cancel)
+            .expect("qr-generate png-data-uri")
+            .text;
+        let b64 = uri
+            .strip_prefix("data:image/png;base64,")
+            .expect("png data uri prefix");
+        decode_b64_for_test(b64)
+    };
+    let (mut compress_out, compress_kind) = run_sample("image-compress");
+    let compress_preview = output_preview_for_tool(
+        "image-compress",
+        &mut compress_out,
+        compress_kind,
+        Some(&png_bytes),
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            compress_preview,
+            Some(VisualPreview::InteractiveImage(
+                InteractiveImagePreview::Compare { .. }
+            ))
+        ),
+        "image-compress with source bytes must produce InteractiveImage::Compare preview"
+    );
+    let (mut crop_out, crop_kind) = run_sample("image-crop");
+    let crop_preview = output_preview_for_tool(
+        "image-crop",
+        &mut crop_out,
+        crop_kind,
+        Some(&png_bytes),
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            crop_preview,
+            Some(VisualPreview::InteractiveImage(
+                InteractiveImagePreview::Crop { .. }
+            ))
+        ),
+        "image-crop with source bytes must produce InteractiveImage::Crop preview"
+    );
+
+    // 6. multi-page pdf-to-image -> FileDocPreview::PdfPages
+    let mut zip_buf = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut zip_buf);
+        let file_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer
+            .start_file("page-001.png", file_opts)
+            .expect("start page-001.png");
+        writer.write_all(&png_bytes).expect("write page-001.png");
+        writer
+            .start_file("page-002.png", file_opts)
+            .expect("start page-002.png");
+        writer.write_all(&png_bytes).expect("write page-002.png");
+        writer.finish().expect("finish zip");
+    }
+    let mut pdf_out = ToolOutput::with_structured(
+        "Rendered 2 PDF pages",
+        serde_json::json!({ "dpi": 144, "pages": 2 }),
+    )
+    .with_binary(zip_buf.into_inner(), "application/zip");
+    let pdf_preview = output_preview_for_tool(
+        "pdf-to-image",
+        &mut pdf_out,
+        PreviewKind::Image,
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            pdf_preview,
+            Some(VisualPreview::FileDoc(FileDocPreview::PdfPages(ref data)))
+                if data.pages.len() == 2
+        ),
+        "multi-page pdf-to-image must produce PdfPages preview with 2 pages"
+    );
+
+    // 6. >256 KiB markdown-preview -> FileDocPreview::MarkdownChunks
+    let md_tool = reg
+        .get("markdown-preview")
+        .expect("markdown-preview registered");
+    let mut large_md = String::with_capacity(280 * 1024);
+    let para = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(12);
+    for section in 1..=450 {
+        large_md.push_str(&format!("# Section {section}\n\n{para}\n\n"));
+    }
+    assert!(large_md.len() > 256 * 1024);
+    let md_opts = ToolOptions::new();
+    let mut md_out = md_tool
+        .execute(&ToolInput::from_text(large_md), &md_opts, &cancel)
+        .expect("markdown-preview large doc succeeds");
+    let md_preview = output_preview_for_tool(
+        "markdown-preview",
+        &mut md_out,
+        md_tool.preview_kind(&md_opts),
+        None,
+        &svg_renderer,
+    );
+    assert!(
+        matches!(
+            md_preview,
+            Some(VisualPreview::FileDoc(FileDocPreview::MarkdownChunks(ref data)))
+                if data.total_bytes > 256 * 1024
+                    && data.chunks.len() >= 2
+                    && !data.headings.is_empty()
+                    && data.headings.last().is_some_and(|(_, _, chunk_idx)| *chunk_idx > 0)
+        ),
+        ">256 KiB markdown-preview must produce chunked MarkdownChunks preview with TOC headings spanning chunks"
+    );
+}
