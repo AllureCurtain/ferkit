@@ -1,4 +1,4 @@
-//! Criterion benchmark suite covering representative tools across all 8 `ToolCategory` domains,
+//! Criterion benchmark suite covering representative tools across all 11 `ToolCategory` domains,
 //! plus `SmartDetector` 64 KiB sampling and multi-step `Pipeline` chaining.
 //!
 //! Run with `cargo bench -p ferkit-bench`. Save a baseline for regression comparison with
@@ -358,6 +358,38 @@ fn bench_text_diff(c: &mut Criterion) {
         })
     });
 
+    let (rs_left, rs_right) = synthesize_rust_code_pair(200);
+    let rs_bytes = (rs_left.len() + rs_right.len()) as u64;
+    let rs_input = ToolInput::from_pair(rs_left, rs_right);
+    let (rs_diff_tool, rs_diff_opts) =
+        tool_with_options(&reg, "code-diff", &[("language", "rust")]);
+    group.throughput(Throughput::Bytes(rs_bytes));
+    group.bench_function("code-diff-rust", |b| {
+        b.iter(|| {
+            black_box(
+                rs_diff_tool
+                    .execute(&rs_input, &rs_diff_opts, &cancel)
+                    .expect("code-diff rust"),
+            )
+        })
+    });
+
+    let (js_left, js_right) = synthesize_js_code_pair(200);
+    let js_bytes = (js_left.len() + js_right.len()) as u64;
+    let js_input = ToolInput::from_pair(js_left, js_right);
+    let (js_diff_tool, js_diff_opts) =
+        tool_with_options(&reg, "code-diff", &[("language", "javascript")]);
+    group.throughput(Throughput::Bytes(js_bytes));
+    group.bench_function("code-diff-js", |b| {
+        b.iter(|| {
+            black_box(
+                js_diff_tool
+                    .execute(&js_input, &js_diff_opts, &cancel)
+                    .expect("code-diff js"),
+            )
+        })
+    });
+
     group.finish();
 }
 
@@ -411,6 +443,25 @@ fn bench_format_dev(c: &mut Criterion) {
                 sql_tool
                     .execute(&sql_input, &sql_opts, &cancel)
                     .expect("sql"),
+            )
+        })
+    });
+
+    let transpile_sql = synthesize_mysql_transpile_sql(200);
+    let transpile_bytes = transpile_sql.len() as u64;
+    let transpile_input = ToolInput::from_text(transpile_sql);
+    let (transpile_tool, transpile_opts) = tool_with_options(
+        &reg,
+        "sql-transpile",
+        &[("from", "mysql"), ("to", "postgres")],
+    );
+    group.throughput(Throughput::Bytes(transpile_bytes));
+    group.bench_function("sql-transpile-mysql-to-pg", |b| {
+        b.iter(|| {
+            black_box(
+                transpile_tool
+                    .execute(&transpile_input, &transpile_opts, &cancel)
+                    .expect("sql-transpile"),
             )
         })
     });
@@ -516,7 +567,201 @@ fn bench_generator(c: &mut Criterion) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. SmartDetector 64 KiB sampling + Pipeline chaining
+// 9. TableData: CSV query (3,000 rows), CSV stats, Excel XLSX export
+// ---------------------------------------------------------------------------
+fn bench_table_data(c: &mut Criterion) {
+    let reg = ToolRegistry::with_builtin_tools();
+    let cancel = CancellationToken::new();
+    let mut group = c.benchmark_group("table_data");
+    group.sample_size(20);
+
+    let csv_3k = synthesize_csv_rows(3_000);
+    let csv_3k_bytes = csv_3k.len() as u64;
+    let csv_3k_input = ToolInput::from_text(csv_3k);
+    let (query_tool, query_opts) = tool_with_options(
+        &reg,
+        "csv-query",
+        &[("filter", r#"["amount",">",500]"#), ("sort", "-amount")],
+    );
+    group.throughput(Throughput::Bytes(csv_3k_bytes));
+    group.bench_function("csv-query-3k-rows", |b| {
+        b.iter(|| {
+            black_box(
+                query_tool
+                    .execute(&csv_3k_input, &query_opts, &cancel)
+                    .expect("csv-query"),
+            )
+        })
+    });
+
+    let (stats_tool, stats_opts) = tool_with_options(&reg, "csv-stats", &[]);
+    group.bench_function("csv-stats-3k-rows", |b| {
+        b.iter(|| {
+            black_box(
+                stats_tool
+                    .execute(&csv_3k_input, &stats_opts, &cancel)
+                    .expect("csv-stats"),
+            )
+        })
+    });
+
+    let csv_500 = synthesize_csv_rows(500);
+    let csv_500_bytes = csv_500.len() as u64;
+    let csv_500_input = ToolInput::from_text(csv_500);
+    let (excel_tool, excel_opts) = tool_with_options(&reg, "excel-convert", &[("to", "xlsx")]);
+    group.sample_size(10);
+    group.throughput(Throughput::Bytes(csv_500_bytes));
+    group.bench_function("excel-convert-csv-to-xlsx", |b| {
+        b.iter(|| {
+            black_box(
+                excel_tool
+                    .execute(&csv_500_input, &excel_opts, &cancel)
+                    .expect("excel-convert"),
+            )
+        })
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------------------
+// 10. ImageDesign: PNG pixel diff, PNG compress, SVG optimize
+// ---------------------------------------------------------------------------
+fn bench_image_design(c: &mut Criterion) {
+    let reg = ToolRegistry::with_builtin_tools();
+    let cancel = CancellationToken::new();
+    let mut group = c.benchmark_group("image_design");
+    group.sample_size(10);
+
+    let (qr_tool, qr_opts) = tool_with_options(
+        &reg,
+        "qr-generate",
+        &[("render", "png-data-uri"), ("ec_level", "M")],
+    );
+    let png_left = qr_tool
+        .execute(
+            &ToolInput::from_text("bench-image-left-001"),
+            &qr_opts,
+            &cancel,
+        )
+        .expect("qr left")
+        .text;
+    let png_right = qr_tool
+        .execute(
+            &ToolInput::from_text("bench-image-rght-002"),
+            &qr_opts,
+            &cancel,
+        )
+        .expect("qr right")
+        .text;
+
+    let diff_input = ToolInput::from_pair(png_left.clone(), png_right);
+    let (diff_tool, diff_opts) = tool_with_options(&reg, "image-diff", &[]);
+    group.bench_function("image-diff-png", |b| {
+        b.iter(|| {
+            black_box(
+                diff_tool
+                    .execute(&diff_input, &diff_opts, &cancel)
+                    .expect("image-diff"),
+            )
+        })
+    });
+
+    let compress_input = ToolInput::from_text(png_left);
+    let (compress_tool, compress_opts) =
+        tool_with_options(&reg, "image-compress", &[("format", "png")]);
+    group.bench_function("image-compress-png", |b| {
+        b.iter(|| {
+            black_box(
+                compress_tool
+                    .execute(&compress_input, &compress_opts, &cancel)
+                    .expect("image-compress"),
+            )
+        })
+    });
+
+    let svg_doc = synthesize_svg(80);
+    let svg_bytes = svg_doc.len() as u64;
+    let svg_input = ToolInput::from_text(svg_doc);
+    let (svg_tool, svg_opts) = tool_with_options(
+        &reg,
+        "svg-optimize",
+        &[("precision", "2"), ("remove_metadata", "true")],
+    );
+    group.sample_size(20);
+    group.throughput(Throughput::Bytes(svg_bytes));
+    group.bench_function("svg-optimize", |b| {
+        b.iter(|| {
+            black_box(
+                svg_tool
+                    .execute(&svg_input, &svg_opts, &cancel)
+                    .expect("svg-optimize"),
+            )
+        })
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------------------
+// 11. FileDocs: PDF inspect, PDF split, Archive inspect
+// ---------------------------------------------------------------------------
+fn bench_file_docs(c: &mut Criterion) {
+    let reg = ToolRegistry::with_builtin_tools();
+    let cancel = CancellationToken::new();
+    let mut group = c.benchmark_group("file_docs");
+    group.sample_size(20);
+
+    let (pdf_inspect_tool, pdf_inspect_opts) = tool_with_options(&reg, "pdf-inspect", &[]);
+    let pdf_sample = pdf_inspect_tool
+        .sample_input()
+        .expect("pdf-inspect sample")
+        .left
+        .into_owned();
+    let pdf_input = ToolInput::from_text(pdf_sample);
+    group.bench_function("pdf-inspect", |b| {
+        b.iter(|| {
+            black_box(
+                pdf_inspect_tool
+                    .execute(&pdf_input, &pdf_inspect_opts, &cancel)
+                    .expect("pdf-inspect"),
+            )
+        })
+    });
+
+    let (pdf_split_tool, pdf_split_opts) = tool_with_options(&reg, "pdf-split", &[("pages", "1")]);
+    group.bench_function("pdf-split", |b| {
+        b.iter(|| {
+            black_box(
+                pdf_split_tool
+                    .execute(&pdf_input, &pdf_split_opts, &cancel)
+                    .expect("pdf-split"),
+            )
+        })
+    });
+
+    let (archive_tool, archive_opts) = tool_with_options(&reg, "archive-inspect", &[]);
+    let archive_sample = archive_tool
+        .sample_input()
+        .expect("archive-inspect sample")
+        .left
+        .into_owned();
+    let archive_input = ToolInput::from_text(archive_sample);
+    group.bench_function("archive-inspect", |b| {
+        b.iter(|| {
+            black_box(
+                archive_tool
+                    .execute(&archive_input, &archive_opts, &cancel)
+                    .expect("archive-inspect"),
+            )
+        })
+    });
+
+    group.finish();
+}
+
+// ---------------------------------------------------------------------------
+// 12. SmartDetector 64 KiB sampling + Pipeline chaining
 // ---------------------------------------------------------------------------
 fn bench_detector_and_pipeline(c: &mut Criterion) {
     let reg = ToolRegistry::with_builtin_tools();
@@ -702,6 +947,105 @@ fn synthesize_ical() -> String {
     buf
 }
 
+fn synthesize_rust_code_pair(fns: usize) -> (String, String) {
+    let mut left = String::with_capacity(fns * 64);
+    let mut right = String::with_capacity(fns * 64);
+    for i in 0..fns {
+        writeln!(&mut left, "pub fn compute_{i}(x: u64) -> u64 {{ x + {i} }}").ok();
+        if i.is_multiple_of(20) {
+            writeln!(
+                &mut right,
+                "pub fn compute_{i}(x: u64) -> u64 {{ x * 2 + {i} }}"
+            )
+            .ok();
+        } else {
+            writeln!(
+                &mut right,
+                "pub fn compute_{i}(x: u64) -> u64 {{ x + {i} }}"
+            )
+            .ok();
+        }
+    }
+    (left, right)
+}
+
+fn synthesize_js_code_pair(fns: usize) -> (String, String) {
+    let mut left = String::with_capacity(fns * 64);
+    let mut right = String::with_capacity(fns * 64);
+    for i in 0..fns {
+        writeln!(
+            &mut left,
+            "export function compute_{i}(x) {{ return x + {i}; }}"
+        )
+        .ok();
+        if i.is_multiple_of(20) {
+            writeln!(
+                &mut right,
+                "export function compute_{i}(x) {{ return x * 2 + {i}; }}"
+            )
+            .ok();
+        } else {
+            writeln!(
+                &mut right,
+                "export function compute_{i}(x) {{ return x + {i}; }}"
+            )
+            .ok();
+        }
+    }
+    (left, right)
+}
+
+fn synthesize_mysql_transpile_sql(queries: usize) -> String {
+    let mut buf = String::with_capacity(queries * 96);
+    for i in 0..queries {
+        writeln!(
+            &mut buf,
+            "SELECT IFNULL(u.name, 'anon'), u.id FROM users u WHERE u.active = 1 LIMIT {}, 10;",
+            (i % 20) * 5
+        )
+        .ok();
+    }
+    buf
+}
+
+fn synthesize_csv_rows(rows: usize) -> String {
+    let regions = ["us-east", "us-west", "eu-central", "ap-south"];
+    let statuses = ["paid", "pending", "refunded"];
+    let mut buf = String::with_capacity(rows * 36);
+    buf.push_str("id,region,amount,status\n");
+    for i in 0..rows {
+        writeln!(
+            &mut buf,
+            "{i},{},{},{}",
+            regions[i % regions.len()],
+            (i * 73) % 1000,
+            statuses[i % statuses.len()]
+        )
+        .ok();
+    }
+    buf
+}
+
+fn synthesize_svg(shapes: usize) -> String {
+    let mut buf = String::with_capacity(shapes * 96);
+    buf.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 600\"><metadata>ferkit-bench</metadata><!-- bench comment -->");
+    for i in 0..shapes {
+        write!(
+            &mut buf,
+            "<g><rect x=\"{}.0000\" y=\"{}.0000\" width=\"24.5000\" height=\"18.2500\" fill=\"#336699\"/><path d=\"M {}.0000 {}.0000 L {}.5000 {}.2500 Z\" stroke=\"#112233\"/></g>",
+            (i * 11) % 760,
+            (i * 17) % 560,
+            (i * 7) % 760,
+            (i * 13) % 560,
+            (i * 7 + 20) % 780,
+            (i * 13 + 15) % 580
+        )
+        .ok();
+    }
+    buf.push_str("</svg>");
+    buf
+}
+
 criterion_group!(
     benches,
     bench_json_data,
@@ -712,6 +1056,9 @@ criterion_group!(
     bench_format_dev,
     bench_time_schedule,
     bench_generator,
+    bench_table_data,
+    bench_image_design,
+    bench_file_docs,
     bench_detector_and_pipeline,
 );
 criterion_main!(benches);
