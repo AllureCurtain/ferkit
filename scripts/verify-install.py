@@ -4,9 +4,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import statistics
 import subprocess
-import tomllib
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 (e.g. ubuntu-22.04)
+    tomllib = None
 
 
 def run(*args, payload=None):
@@ -21,11 +26,22 @@ def main():
     args = parser.parse_args()
     suffix = ".exe" if os.name == "nt" else ""
     cli = args.bin_dir.resolve() / ("ferkit" + suffix)
-    version = tomllib.loads((Path(__file__).resolve().parents[1] / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+    cargo_toml = (Path(__file__).resolve().parents[1] / "Cargo.toml").read_text(encoding="utf-8")
+    if tomllib is not None:
+        version = tomllib.loads(cargo_toml)["workspace"]["package"]["version"]
+    else:
+        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo_toml)
+        assert match, "workspace version not found in Cargo.toml"
+        version = match.group(1)
     assert run(cli, "--version").strip() == f"ferkit {version}"
     assert len(json.loads(run(cli, "--describe"))) == 162
-    config = tomllib.loads(run(cli, "mcp", "print-config", "--client", "codex"))
-    assert config["mcp_servers"]["ferkit"]["args"] == ["mcp"]
+    codex_toml = run(cli, "mcp", "print-config", "--client", "codex")
+    if tomllib is not None:
+        config = tomllib.loads(codex_toml)
+        assert config["mcp_servers"]["ferkit"]["args"] == ["mcp"]
+    else:
+        assert "[mcp_servers.ferkit]" in codex_toml, codex_toml
+        assert 'args = ["mcp"]' in codex_toml, codex_toml
     assert run(cli, "-n", "pipe", "base64-encode | base64-decode", "FerKit") == "FerKit"
     sample = json.dumps({"value": "x" * 65523})
     times = []
