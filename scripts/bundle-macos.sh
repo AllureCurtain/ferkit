@@ -12,6 +12,7 @@ set -euo pipefail
 #   FERKIT_SKIP_DMG           Set to 1 to skip DMG creation
 #   FERKIT_NOTARY_PROFILE     notarytool keychain profile name; when set, submits the DMG for
 #                             Apple notarization and staples the ticket (requires Developer ID signing)
+#   FERKIT_NOTARY_KEYCHAIN    Optional keychain path storing FERKIT_NOTARY_PROFILE credentials
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -192,7 +193,11 @@ if [[ "${FERKIT_SKIP_DMG:-0}" != "1" && "$(uname -s)" == "Darwin" ]]; then
             exit 1
         fi
         echo "==> Submitting ${DMG_PATH} for Apple notarization (profile: ${FERKIT_NOTARY_PROFILE})..."
-        xcrun notarytool submit "$DMG_PATH" --keychain-profile "$FERKIT_NOTARY_PROFILE" --wait
+        notary_args=(submit "$DMG_PATH" --keychain-profile "$FERKIT_NOTARY_PROFILE" --wait)
+        if [[ -n "${FERKIT_NOTARY_KEYCHAIN:-}" ]]; then
+            notary_args+=(--keychain "$FERKIT_NOTARY_KEYCHAIN")
+        fi
+        xcrun notarytool "${notary_args[@]}"
         echo "==> Stapling notarization ticket..."
         xcrun stapler staple "$DMG_PATH"
         xcrun stapler validate "$DMG_PATH"
