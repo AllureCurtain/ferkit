@@ -73,7 +73,7 @@ semver = "1.0"
 strsim = "0.11"
 globset = "0.4"
 markdown = "1.0"
-html5ever = "0.27"
+html5ever = "0.40"
 sqlglot-rust = "=0.13.2"
 syn = { version = "2", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
