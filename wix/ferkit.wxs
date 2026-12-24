@@ -17,7 +17,7 @@
       Compressed="yes"
       InstallScope="perUser"
       Platform="x64"
-      Description="FerKit — offline developer toolbox (CLI, MCP server &amp; GPUI desktop app)"
+      Description="FerKit - offline developer toolbox (CLI, MCP server &amp; GPUI desktop app)"
       Comments="Licensed under MIT OR Apache-2.0" />
     <MajorUpgrade DowngradeErrorMessage="A newer version of FerKit is already installed." />
     <MediaTemplate EmbedCab="yes" />
