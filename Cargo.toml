@@ -91,7 +91,7 @@ json-patch = "6"
 kamadak-exif = "0.6"
 html-escape = "0.3"
 ssh-key = { version = "0.7", features = ["crypto", "encryption"] }
-mail-parser = "0.11"
+mail-parser = "1.0"
 cookie = "0.18"
 quoted_printable = "0.5"
 bs58 = "0.5"
