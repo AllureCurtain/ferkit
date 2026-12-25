@@ -212,6 +212,22 @@ fn build_pipeline_tool_entry(
             "description": "Include per-step timing and output byte counts in the result"
         }),
     );
+    props.insert(
+        "assertions".to_owned(),
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional inline jq gate assertions (`\"expr\"` or `\"name:expr\"`) evaluated against the final pipeline output"
+        }),
+    );
+    props.insert(
+        "skip_assertions".to_owned(),
+        json!({
+            "type": "boolean",
+            "default": false,
+            "description": "Skip evaluating recipe and inline gate assertions (default false)"
+        }),
+    );
     if sandbox.has_read_access() {
         props.insert(
             "file_path".to_owned(),
@@ -331,6 +347,114 @@ fn build_list_recipes_tool_entry(
     attach_tool_metadata(
         &mut entry,
         true,
+        !sandbox.has_write_access(),
+        include_annotations,
+        include_output_schema,
+    );
+    entry
+}
+
+fn build_airlock_seal_tool_entry(
+    sandbox: &PathSandbox,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Value {
+    let mut props = Map::new();
+    props.insert(
+        "input".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Inline UTF-8 text to seal into reversible `__FK_<KIND>_<NN>__` tokens (mutually exclusive with `file_path`)"
+        }),
+    );
+    if sandbox.has_read_access() {
+        props.insert(
+            "file_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path to seal (mutually exclusive with `input`)"
+            }),
+        );
+    }
+    props.insert(
+        "session_id".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Optional airlock session ID (`[A-Za-z0-9_-]`, 1..=64 chars). Omit to create a new session; pass an existing ID to reuse deterministic tokens across files."
+        }),
+    );
+    props.insert(
+        "include_pii".to_owned(),
+        json!({
+            "type": "boolean",
+            "default": false,
+            "description": "Also seal common PII patterns (emails, IPv4 addresses, phone numbers, Luhn credit cards)"
+        }),
+    );
+    props.insert(
+        "include_dotenv_keys".to_owned(),
+        json!({
+            "type": "boolean",
+            "description": "Also seal `.env`-style secret key values (defaults to `true` when sealing a `.env*` file)"
+        }),
+    );
+    let required = if sandbox.has_read_access() {
+        json!([])
+    } else {
+        json!(["input"])
+    };
+
+    let mut entry = json!({
+        "name": "ferkit_airlock_seal",
+        "description": "Seal secrets (and optional `.env` keys / PII) into deterministic `__FK_<KIND>_<NN>__` tokens backed by a local AES-256-GCM encrypted session vault. Raw secrets are never returned over MCP.",
+        "inputSchema": {
+            "type": "object",
+            "properties": props,
+            "required": required,
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut entry,
+        false,
+        !sandbox.has_write_access(),
+        include_annotations,
+        include_output_schema,
+    );
+    entry
+}
+
+fn build_airlock_apply_tool_entry(
+    sandbox: &PathSandbox,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Value {
+    let mut entry = json!({
+        "name": "ferkit_airlock_apply",
+        "description": "Restore `__FK_<KIND>_<NN>__` tokens from an encrypted airlock session and atomically write the unsealed result to a sandboxed `--allow-write-dir` path. Raw secrets are never returned over MCP.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "string",
+                    "description": "Airlock session ID returned by `ferkit_airlock_seal`"
+                },
+                "input": {
+                    "type": "string",
+                    "description": "Edited text containing `__FK_<KIND>_<NN>__` tokens to unseal and write to disk"
+                },
+                "output_path": {
+                    "type": "string",
+                    "description": "Sandboxed local output file path (`--allow-write-dir`) where unsealed text is written atomically"
+                }
+            },
+            "required": ["session_id", "input", "output_path"],
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut entry,
+        false,
         !sandbox.has_write_access(),
         include_annotations,
         include_output_schema,
@@ -510,6 +634,8 @@ pub(super) fn build_mcp_router_tool_list(
         build_pipeline_tool_entry(sandbox, include_annotations, include_output_schema),
         build_detect_tool_entry(sandbox, include_annotations, include_output_schema),
         build_list_recipes_tool_entry(sandbox, include_annotations, include_output_schema),
+        build_airlock_seal_tool_entry(sandbox, include_annotations, include_output_schema),
+        build_airlock_apply_tool_entry(sandbox, include_annotations, include_output_schema),
     ]
 }
 
@@ -521,7 +647,7 @@ pub(super) fn build_mcp_tool_list(
     include_output_schema: bool,
 ) -> Vec<Value> {
     let read_only = !sandbox.has_write_access();
-    let mut tools = Vec::with_capacity(registry.list().len() + 3);
+    let mut tools = Vec::with_capacity(registry.list().len() + 5);
 
     for tool in registry.list() {
         if let Some(allowed) = allowed_categories {
@@ -560,6 +686,18 @@ pub(super) fn build_mcp_tool_list(
         include_annotations,
         include_output_schema,
     ));
+    if allowed_categories.is_none_or(|allowed| allowed.contains(&ToolCategory::CryptoAuth)) {
+        tools.push(build_airlock_seal_tool_entry(
+            sandbox,
+            include_annotations,
+            include_output_schema,
+        ));
+        tools.push(build_airlock_apply_tool_entry(
+            sandbox,
+            include_annotations,
+            include_output_schema,
+        ));
+    }
 
     tools
 }

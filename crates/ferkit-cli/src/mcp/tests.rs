@@ -83,7 +83,9 @@ fn mcp_initialize_negotiation_list_and_call_roundtrip() {
         )
         .unwrap();
     let tools = list_resp["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 3);
+    assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 5);
+    assert!(tools.iter().any(|t| t["name"] == "ferkit_airlock_seal"));
+    assert!(tools.iter().any(|t| t["name"] == "ferkit_airlock_apply"));
 
     // Verify annotations and outputSchema on 2025-06-18
     let json_fmt = tools
@@ -596,4 +598,172 @@ fn mcp_directory_tools_schema_and_router_execution() {
             { "path": "removed.txt", "change": "removed" }
         ])
     );
+}
+
+#[test]
+fn mcp_airlock_validation_and_category_policy_guards() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let mut session = McpSession::with_config(None, McpMode::Router);
+    init_session(&mut session, &reg, "2025-06-18");
+
+    // Router mode exposes 8 compact meta-tools including Airlock seal & apply
+    let list_resp = session
+        .handle_message(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            &reg,
+        )
+        .unwrap();
+    let tools = list_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 8);
+    assert!(tools.iter().any(|t| t["name"] == "ferkit_airlock_seal"));
+    assert!(tools.iter().any(|t| t["name"] == "ferkit_airlock_apply"));
+
+    // Reject invalid session_id with path traversal
+    let bad_sid = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_seal",
+                    "arguments": {
+                        "input": "hello",
+                        "session_id": "../escape"
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(bad_sid["error"]["code"], -32602);
+
+    // Reject ferkit_airlock_apply when --allow-write-dir is disabled
+    let no_write = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_apply",
+                    "arguments": {
+                        "session_id": "al_0123456789abcdef",
+                        "input": "TOKEN=__FK_STRIPE_01__",
+                        "output_path": "/tmp/out.env"
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(no_write["error"]["code"], -32602);
+    assert!(no_write["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--allow-write-dir"));
+
+    // Category filter excluding CryptoAuth blocks airlock tools
+    let mut scoped = McpSession::with_config(Some(vec![ToolCategory::JsonData]), McpMode::Router);
+    init_session(&mut scoped, &reg, "2025-06-18");
+    let blocked_seal = scoped
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_seal",
+                    "arguments": { "input": "plain" }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(blocked_seal["error"]["code"], -32602);
+}
+
+#[test]
+fn mcp_pipeline_adhoc_assertions_and_skip_flag() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let mut session = McpSession::new();
+    init_session(&mut session, &reg, "2025-06-18");
+
+    // Passing ad-hoc assertion
+    let pass_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe": "json-format",
+                        "input": "{\"ok\":true,\"count\":2}",
+                        "assertions": ["has-ok:.ok == true", ".count == 2"]
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(pass_resp["result"]["isError"], false);
+    assert_eq!(
+        pass_resp["result"]["structuredContent"]["result"]["gate"]["passed"],
+        true
+    );
+
+    // Failing ad-hoc assertion keeps isError: false and prepends [GATE FAILED]
+    let fail_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe": "json-format",
+                        "input": "{\"ok\":false,\"count\":0}",
+                        "assertions": ["must-be-ok:.ok == true"]
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(fail_resp["result"]["isError"], false);
+    assert_eq!(
+        fail_resp["result"]["structuredContent"]["result"]["gate"]["passed"],
+        false
+    );
+    let fail_text = fail_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(fail_text.starts_with("[GATE FAILED]"));
+    assert!(fail_text.contains("must-be-ok"));
+
+    // skip_assertions: true suppresses gate evaluation
+    let skip_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe": "json-format",
+                        "input": "{\"ok\":false}",
+                        "assertions": ["must-be-ok:.ok == true"],
+                        "skip_assertions": true
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(skip_resp["result"]["isError"], false);
+    assert!(skip_resp["result"]["structuredContent"]["result"]
+        .get("gate")
+        .is_none());
 }

@@ -499,14 +499,21 @@ fn project_recipes_prompts_and_extended_pipeline_work_end_to_end() {
         false
     );
 
-    // Router mode exposes 6 compact meta-tools (including ferkit_list_recipes)
+    // Router mode exposes 8 compact meta-tools (including Airlock seal & apply)
     let list_tools = session
         .handle_message(
             &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
             &reg,
         )
         .unwrap();
-    assert_eq!(list_tools["result"]["tools"].as_array().unwrap().len(), 6);
+    let router_tools = list_tools["result"]["tools"].as_array().unwrap();
+    assert_eq!(router_tools.len(), 8);
+    assert!(router_tools
+        .iter()
+        .any(|t| t["name"] == "ferkit_airlock_seal"));
+    assert!(router_tools
+        .iter()
+        .any(|t| t["name"] == "ferkit_airlock_apply"));
 
     // prompts/list exposes only `clean-json`
     let prompts_list = session
@@ -802,7 +809,7 @@ fn streamable_http_transport_lifecycle_and_security_guards() {
     let list_json: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
         list_json["result"]["tools"].as_array().unwrap().len(),
-        ferkit_core::FULL_TOOL_COUNT + 3
+        ferkit_core::FULL_TOOL_COUNT + 5
     );
 
     // 7. POST /mcp tools/call -> 200 OK
@@ -842,4 +849,372 @@ fn streamable_http_transport_lifecycle_and_security_guards() {
     server_thread
         .join()
         .expect("HTTP server thread exits cleanly");
+}
+
+#[test]
+fn airlock_seal_and_apply_end_to_end_zero_leak_and_write_guard() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let vault_dir = tempfile::tempdir().expect("create airlock dir");
+    let read_dir = tempfile::tempdir().expect("create read dir");
+    let write_dir = tempfile::tempdir().expect("create write dir");
+
+    std::env::set_var("FERKIT_AIRLOCK_DIR", vault_dir.path());
+
+    let stripe_secret = concat!("sk_", "live_", "51H9xK2L8mN4pQ7rS0tU3vW6yZ");
+    let dotenv_secret = concat!("tok_", "synth_", "9876543210abcdef");
+    let env_path = read_dir.path().join(".env");
+    let original_env = format!(
+        "APP_MODE=development\nSTRIPE_KEY={stripe_secret}\nCUSTOM_API_TOKEN={dotenv_secret}\nPORT=3000\n"
+    );
+    fs::write(&env_path, &original_env).unwrap();
+
+    let config = McpServerConfig {
+        mode: McpMode::Router,
+        allow_dirs: vec![read_dir.path().to_path_buf()],
+        allow_write_dirs: vec![write_dir.path().to_path_buf()],
+        ..Default::default()
+    };
+    let sandbox = PathSandbox::from_dirs(&config.allow_dirs, &config.allow_write_dirs).unwrap();
+    let mut session = McpSession::from_server_config(&config, sandbox);
+    init_session(&mut session, &reg);
+
+    // 1. Seal .env file via ferkit_airlock_seal (auto-enables include_dotenv_keys)
+    let seal_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_seal",
+                    "arguments": {
+                        "file_path": env_path.to_str().unwrap()
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(seal_resp["result"]["isError"], false);
+    let seal_json_str = serde_json::to_string(&seal_resp).unwrap();
+    assert!(!seal_json_str.contains(stripe_secret));
+    assert!(!seal_json_str.contains(dotenv_secret));
+
+    let seal_res = &seal_resp["result"]["structuredContent"]["result"];
+    let session_id = seal_res["session_id"].as_str().unwrap().to_owned();
+    assert!(session_id.starts_with("al_"));
+    let sealed_text = seal_res["sealed_text"].as_str().unwrap().to_owned();
+    assert!(sealed_text.contains("__FK_STRIPE_01__"));
+    assert!(sealed_text.contains("__FK_ENV_01__"));
+    assert_eq!(seal_res["total_replacements"], 2);
+    assert_eq!(seal_res["unique_secrets"], 2);
+
+    // Verify encrypted vault on disk does not contain raw secrets & has strict unix perms
+    let vault_file = vault_dir.path().join(format!("{session_id}.vault"));
+    let key_file = vault_dir.path().join(format!("{session_id}.key"));
+    assert!(key_file.is_file());
+    let vault_raw = fs::read_to_string(&vault_file).unwrap();
+    assert!(!vault_raw.contains(stripe_secret));
+    assert!(!vault_raw.contains(dotenv_secret));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&vault_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&key_file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // 2. Sealing another snippet with the same session_id reuses deterministic tokens
+    let second_seal = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_seal",
+                    "arguments": {
+                        "session_id": session_id,
+                        "input": format!("backup_key={stripe_secret}")
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(second_seal["result"]["isError"], false);
+    assert_eq!(
+        second_seal["result"]["structuredContent"]["result"]["sealed_text"],
+        "backup_key=__FK_STRIPE_01__"
+    );
+
+    // 3. Agent edits a non-secret line and applies back to sandboxed output_path
+    let edited_sealed = format!(
+        "# edited by agent\n{}",
+        sealed_text.replace("APP_MODE=development", "APP_MODE=production")
+    );
+    let out_env = write_dir.path().join(".env.updated");
+    let apply_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_apply",
+                    "arguments": {
+                        "session_id": session_id,
+                        "input": edited_sealed,
+                        "output_path": out_env.to_str().unwrap()
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(apply_resp["result"]["isError"], false);
+
+    // CRITICAL: MCP response must contain restored_count and ZERO raw secrets
+    let apply_json_str = serde_json::to_string(&apply_resp).unwrap();
+    assert!(!apply_json_str.contains(stripe_secret));
+    assert!(!apply_json_str.contains(dotenv_secret));
+    let apply_res = &apply_resp["result"]["structuredContent"]["result"];
+    assert_eq!(apply_res["restored_count"], 2);
+    assert_eq!(apply_res["unresolved_tokens"], json!([]));
+
+    // Disk file must contain EXACT restored secrets + Agent's edit
+    let written = fs::read_to_string(&out_env).unwrap();
+    assert!(written.contains("# edited by agent"));
+    assert!(written.contains("APP_MODE=production"));
+    assert!(written.contains(&format!("STRIPE_KEY={stripe_secret}")));
+    assert!(written.contains(&format!("CUSTOM_API_TOKEN={dotenv_secret}")));
+    assert!(!written.contains("__FK_"));
+
+    // 4. ferkit_airlock_apply must be rejected when --allow-write-dir is disabled
+    let mut ro_session = McpSession::with_config(None, McpMode::Router);
+    init_session(&mut ro_session, &reg);
+    let rejected = ro_session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_airlock_apply",
+                    "arguments": {
+                        "session_id": session_id,
+                        "input": edited_sealed,
+                        "output_path": out_env.to_str().unwrap()
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(rejected["error"]["code"], -32602);
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("--allow-write-dir"));
+
+    std::env::remove_var("FERKIT_AIRLOCK_DIR");
+}
+
+#[test]
+fn recipe_v2_metadata_and_openapi_breaking_gate_assertions() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let config = McpServerConfig {
+        mode: McpMode::Router,
+        recipes_dir: Some(repo_root),
+        ..Default::default()
+    };
+    let mut session = McpSession::from_server_config(&config, PathSandbox::default());
+    init_session(&mut session, &reg);
+
+    // 1. ferkit_list_recipes exposes rich Recipe v2 metadata
+    let list_recipes = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "ferkit_list_recipes", "arguments": {} }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(list_recipes["result"]["isError"], false);
+    let recipes = list_recipes["result"]["structuredContent"]["result"]
+        .as_array()
+        .unwrap();
+    let gate_recipe = recipes
+        .iter()
+        .find(|r| r["name"] == "openapi-breaking-gate")
+        .expect("openapi-breaking-gate recipe discovered");
+    assert!(gate_recipe["description"]
+        .as_str()
+        .unwrap()
+        .contains("OpenAPI"));
+    assert!(gate_recipe["when_to_use"].as_str().unwrap().contains("CI"));
+    assert_eq!(gate_recipe["inputs"]["kind"], "two-pane");
+    assert_eq!(gate_recipe["assertions"].as_array().unwrap().len(), 1);
+    assert_eq!(gate_recipe["assertions"][0]["name"], "no-breaking-changes");
+
+    // 2. prompts/list & prompts/get include description, when_to_use, inputs, and assertions
+    let prompts_list = session
+        .handle_message(
+            &json!({ "jsonrpc": "2.0", "id": 2, "method": "prompts/list" }),
+            &reg,
+        )
+        .unwrap();
+    let gate_prompt = prompts_list["result"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "openapi-breaking-gate")
+        .unwrap();
+    assert!(gate_prompt["description"]
+        .as_str()
+        .unwrap()
+        .contains("OpenAPI"));
+
+    let prompt_get = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompts/get",
+                "params": { "name": "openapi-breaking-gate" }
+            }),
+            &reg,
+        )
+        .unwrap();
+    let prompt_text = prompt_get["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(prompt_text.contains("When to use:"));
+    assert!(prompt_text.contains("two-pane"));
+    assert!(prompt_text.contains("no-breaking-changes"));
+
+    // 3. openapi-breaking-gate passes on additive change
+    let base_spec = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Demo", "version": "1.0.0" },
+        "paths": {
+            "/users": {
+                "get": { "responses": { "200": { "description": "OK" } } }
+            }
+        }
+    })
+    .to_string();
+    let additive_spec = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Demo", "version": "1.1.0" },
+        "paths": {
+            "/users": {
+                "get": { "responses": { "200": { "description": "OK" } } }
+            },
+            "/health": {
+                "get": { "responses": { "200": { "description": "OK" } } }
+            }
+        }
+    })
+    .to_string();
+    let breaking_spec = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Demo", "version": "2.0.0" },
+        "paths": {
+            "/health": {
+                "get": { "responses": { "200": { "description": "OK" } } }
+            }
+        }
+    })
+    .to_string();
+
+    let additive_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe_name": "openapi-breaking-gate",
+                        "left": base_spec,
+                        "right": additive_spec
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(additive_resp["result"]["isError"], false);
+    assert_eq!(
+        additive_resp["result"]["structuredContent"]["result"]["gate"]["passed"],
+        true
+    );
+
+    // 4. openapi-breaking-gate fails gate cleanly (isError: false) on breaking change
+    let breaking_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe_name": "openapi-breaking-gate",
+                        "left": base_spec,
+                        "right": breaking_spec
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(breaking_resp["result"]["isError"], false);
+    assert_eq!(
+        breaking_resp["result"]["structuredContent"]["result"]["gate"]["passed"],
+        false
+    );
+    let breaking_text = breaking_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(breaking_text.starts_with("[GATE FAILED]"));
+    assert!(breaking_text.contains("no-breaking-changes"));
+
+    // 5. Ad-hoc inline assertions on ferkit_pipeline
+    let adhoc_resp = session
+        .handle_message(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "ferkit_pipeline",
+                    "arguments": {
+                        "recipe": "json-format",
+                        "input": "{\"total\":5}",
+                        "assertions": ["min-total:.total >= 5", "exact-total:.total == 10"]
+                    }
+                }
+            }),
+            &reg,
+        )
+        .unwrap();
+    assert_eq!(adhoc_resp["result"]["isError"], false);
+    let adhoc_gate = &adhoc_resp["result"]["structuredContent"]["result"]["gate"];
+    assert_eq!(adhoc_gate["passed"], false);
+    assert_eq!(adhoc_gate["results"][0]["passed"], true);
+    assert_eq!(adhoc_gate["results"][1]["passed"], false);
 }
