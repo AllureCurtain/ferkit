@@ -6,7 +6,7 @@
 //! - Zero-dependency local Streamable HTTP transport (`POST`/`DELETE`/`GET` `/mcp` + `Origin` validation)
 
 #[allow(dead_code)]
-#[path = "../src/mcp.rs"]
+#[path = "../src/mcp/mod.rs"]
 mod mcp;
 
 use std::fmt::Write as _;
