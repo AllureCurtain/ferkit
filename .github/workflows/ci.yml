@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo check --locked -p ferkit-core --no-default-features
-          for feat in json-data crypto-auth codec network-web text-diff format-dev time-schedule generate-media table-data image-design file-docs; do
+          for feat in json-data crypto-auth codec network-web text-diff text-diff,tiktoken format-dev time-schedule generate-media-core avif generate-media table-data-core parquet-viewer table-data image-design file-docs-core pdf-render file-docs; do
             echo "==> Checking ferkit-core feature: $feat"
             cargo check --locked -p ferkit-core --no-default-features --features "$feat"
           done

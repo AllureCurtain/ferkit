@@ -202,7 +202,8 @@ pub fn render_settings_modal(
         .child(
             v_flex()
                 .id("settings-modal-dialog")
-                .w(px(520.0)).max_h(relative(0.9))
+                .w(px(520.0))
+                .max_h(relative(0.9))
                 .max_w(px(560.0))
                 .rounded(px(10.0))
                 .border_1()
@@ -257,7 +258,10 @@ pub fn render_settings_modal(
                 )
                 // Body
                 .child(
-                    v_flex().id("settings-scroll").overflow_y_scroll().min_h_0()
+                    v_flex()
+                        .id("settings-scroll")
+                        .overflow_y_scroll()
+                        .min_h_0()
                         .px_4()
                         .py_3()
                         .gap_4()

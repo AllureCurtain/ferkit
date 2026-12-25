@@ -17,7 +17,7 @@ pub(super) fn profile(
     analyze(read_table(input, o, cancel)?, true, cancel)
 }
 fn ratio(a: usize, b: usize) -> Option<f64> {
-    (b > 0).then(|| a as f64 / b as f64)
+    (b > 0).then_some(a as f64 / b as f64)
 }
 fn quantile(values: &[f64], p: f64) -> f64 {
     let position = p * (values.len() - 1) as f64;

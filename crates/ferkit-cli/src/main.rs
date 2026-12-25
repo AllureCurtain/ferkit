@@ -145,7 +145,7 @@ enum Commands {
         #[arg(long = "profile", value_enum)]
         profile: Option<mcp::McpProfile>,
 
-        /// Tool exposure mode (`all` exposes every tool; `router` exposes 5 compact meta-tools)
+        /// Tool exposure mode (`all` exposes every tool; `router` exposes 6 compact meta-tools)
         #[arg(long = "mode", value_enum, default_value_t = mcp::McpMode::All)]
         mode: mcp::McpMode,
 

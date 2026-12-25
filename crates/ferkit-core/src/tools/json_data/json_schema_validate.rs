@@ -185,10 +185,10 @@ pub(super) fn offline_validator(
     // while in-schema resources (`$id`, `$defs`, `$anchor`, `$dynamicRef`) still resolve.
     // Draft is auto-detected from `$schema` (defaulting to Draft 2020-12).
     jsonschema::options()
-            .offline()
-            .should_validate_formats(check_format)
-            // Non-standard alias historically accepted by this tool alongside `uri`.
-            .with_format("url", |value: &str| url::Url::parse(value).is_ok())
-            .build(schema)
-            .map_err(|e| ToolError::InvalidInput(format!("JSON Schema error: {e}")))
+        .offline()
+        .should_validate_formats(check_format)
+        // Non-standard alias historically accepted by this tool alongside `uri`.
+        .with_format("url", |value: &str| url::Url::parse(value).is_ok())
+        .build(schema)
+        .map_err(|e| ToolError::InvalidInput(format!("JSON Schema error: {e}")))
 }
