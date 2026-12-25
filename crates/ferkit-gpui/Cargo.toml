@@ -21,10 +21,13 @@ path = "src/main.rs"
 
 [features]
 frame-bench = ["gpui-kit/profiler"]
+tiktoken = ["ferkit-core/tiktoken"]
+avif = ["ferkit-core/avif"]
+full-codecs = ["tiktoken", "avif"]
 
 [dependencies]
 base64.workspace = true
-ferkit-core.workspace = true
+ferkit-core = { workspace = true, features = ["all-tools"] }
 csv.workspace = true
 gpui-kit.workspace = true
 arboard.workspace = true

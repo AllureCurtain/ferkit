@@ -83,6 +83,7 @@ impl Tool for ImageInspectTool {
                     "strip-to-webp",
                     "strip-to-gif",
                     "strip-to-bmp",
+                    #[cfg(feature = "avif")]
                     "strip-to-avif",
                 ],
                 "inspect",

@@ -13,7 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
-ferkit-core.workspace = true
+ferkit-core = { workspace = true, features = ["full"] }
 criterion.workspace = true
 
 [[bench]]

@@ -36,8 +36,6 @@ zip = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 parquet = { workspace = true, optional = true }
-arrow-array = { workspace = true, optional = true }
-arrow-cast = { workspace = true, optional = true }
 encoding_rs = { workspace = true, optional = true }
 chardetng = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }
@@ -144,7 +142,7 @@ thiserror.workspace = true
 
 [features]
 default = ["full"]
-full = [
+all-tools = [
     "json-data",
     "crypto-auth",
     "codec",
@@ -152,10 +150,14 @@ full = [
     "text-diff",
     "format-dev",
     "time-schedule",
-    "generate-media",
+    "generate-media-core",
     "table-data",
     "image-design",
     "file-docs",
+]
+full = [
+    "all-tools",
+    "generate-media",
     "tiktoken",
 ]
 file-docs-core = [
@@ -198,8 +200,6 @@ table-data-core = [
 parquet-viewer = [
     "table-data-core",
     "dep:parquet",
-    "dep:arrow-array",
-    "dep:arrow-cast",
     "dep:bytes",
 ]
 table-data = ["table-data-core", "parquet-viewer"]

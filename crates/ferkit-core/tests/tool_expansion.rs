@@ -682,31 +682,70 @@ fn workbook_roundtrip_preserves_text_and_reads_selected_sheet_range() {
 }
 #[test]
 fn parquet_projects_selected_row_groups_and_keeps_decimal_and_timestamp_precision() {
-    use arrow_array::{
-        ArrayRef, Decimal128Array, Int32Array, RecordBatch, TimestampNanosecondArray,
-    };
-    use parquet::arrow::ArrowWriter;
+    use parquet::basic::{LogicalType, Repetition, TimeUnit, Type as PhysicalType};
+    use parquet::data_type::{FixedLenByteArray, FixedLenByteArrayType, Int32Type, Int64Type};
+    use parquet::file::properties::WriterProperties;
+    use parquet::file::writer::SerializedFileWriter;
+    use parquet::schema::types::Type;
     use std::sync::Arc;
-    let batch = RecordBatch::try_from_iter([
-        ("skip", Arc::new(Int32Array::from(vec![0, 1])) as ArrayRef),
-        (
-            "amount",
-            Arc::new(
-                Decimal128Array::from(vec![1, 12345678901234567890])
-                    .with_precision_and_scale(22, 2)
-                    .unwrap(),
-            ) as ArrayRef,
-        ),
-        (
-            "at",
-            Arc::new(TimestampNanosecondArray::from(vec![0, 123456789])) as ArrayRef,
-        ),
-    ])
-    .unwrap();
-    let mut writer = ArrowWriter::try_new(Vec::new(), batch.schema(), None).unwrap();
-    writer.write(&batch.slice(0, 1)).unwrap();
-    writer.flush().unwrap();
-    writer.write(&batch.slice(1, 1)).unwrap();
+
+    let skip_col = Type::primitive_type_builder("skip", PhysicalType::INT32)
+        .with_repetition(Repetition::REQUIRED)
+        .build()
+        .unwrap();
+    let amount_col = Type::primitive_type_builder("amount", PhysicalType::FIXED_LEN_BYTE_ARRAY)
+        .with_repetition(Repetition::REQUIRED)
+        .with_length(16)
+        .with_precision(22)
+        .with_scale(2)
+        .with_logical_type(Some(LogicalType::decimal(2, 22)))
+        .build()
+        .unwrap();
+    let at_col = Type::primitive_type_builder("at", PhysicalType::INT64)
+        .with_repetition(Repetition::REQUIRED)
+        .with_logical_type(Some(LogicalType::timestamp(false, TimeUnit::NANOS)))
+        .build()
+        .unwrap();
+    let schema = Arc::new(
+        Type::group_type_builder("schema")
+            .with_fields(vec![
+                Arc::new(skip_col),
+                Arc::new(amount_col),
+                Arc::new(at_col),
+            ])
+            .build()
+            .unwrap(),
+    );
+    let props = Arc::new(WriterProperties::builder().build());
+    let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+
+    for (skip_val, amount_val, at_val) in [
+        (0i32, 1i128, 0i64),
+        (1i32, 12345678901234567890i128, 123456789i64),
+    ] {
+        let mut rg = writer.next_row_group().unwrap();
+        let mut col0 = rg.next_column().unwrap().unwrap();
+        col0.typed::<Int32Type>()
+            .write_batch(&[skip_val], None, None)
+            .unwrap();
+        col0.close().unwrap();
+
+        let mut col1 = rg.next_column().unwrap().unwrap();
+        let dec = FixedLenByteArray::from(amount_val.to_be_bytes().to_vec());
+        col1.typed::<FixedLenByteArrayType>()
+            .write_batch(&[dec], None, None)
+            .unwrap();
+        col1.close().unwrap();
+
+        let mut col2 = rg.next_column().unwrap().unwrap();
+        col2.typed::<Int64Type>()
+            .write_batch(&[at_val], None, None)
+            .unwrap();
+        col2.close().unwrap();
+
+        rg.close().unwrap();
+    }
+
     let input = ToolInput::Bytes(writer.into_inner().unwrap());
     let out = run(
         "parquet-viewer",

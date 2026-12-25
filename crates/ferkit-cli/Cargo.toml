@@ -19,8 +19,13 @@ workspace = true
 name = "ferkit"
 path = "src/main.rs"
 
+[features]
+tiktoken = ["ferkit-core/tiktoken"]
+avif = ["ferkit-core/avif"]
+full-codecs = ["tiktoken", "avif"]
+
 [dependencies]
-ferkit-core.workspace = true
+ferkit-core = { workspace = true, features = ["all-tools"] }
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
