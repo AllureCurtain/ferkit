@@ -20,6 +20,7 @@ pub(super) fn identify(data: &[u8], input: &ToolInput, o: &ToolOptions) -> ToolR
                 ("image/jpeg", "jpeg" | "jpg")
                     | ("image/tiff", "tif" | "tiff")
                     | ("application/gzip", "tgz")
+                    | ("application/zstd", "zst" | "tzst")
             )
     });
     report(
@@ -106,8 +107,11 @@ pub(super) fn inspect(
         "zip"
     } else {
         let gzip = data.starts_with(&[31, 139]);
+        let zstd = data.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]);
         let reader: Box<dyn Read + '_> = if gzip {
             Box::new(flate2::read::MultiGzDecoder::new(data))
+        } else if zstd {
+            Box::new(zstd::stream::read::Decoder::new(data).map_err(invalid)?)
         } else {
             Box::new(data)
         };
@@ -146,6 +150,8 @@ pub(super) fn inspect(
         }
         if gzip {
             "tar.gz"
+        } else if zstd {
+            "tar.zst"
         } else {
             "tar"
         }

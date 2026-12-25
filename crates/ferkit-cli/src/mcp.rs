@@ -1,27 +1,45 @@
-//! Zero-overhead Model Context Protocol (MCP) JSON-RPC 2.0 server over `stdio`.
+//! Zero-overhead Model Context Protocol (MCP) JSON-RPC 2.0 server over `stdio` and local Streamable HTTP.
 //!
-//! Exposes every atomic tool registered in `ferkit-core` (plus `ferkit_pipeline` and `ferkit_detect`)
-//! to AI Coding Agents (Claude Code, Cursor, Codex, Windsurf, etc.) via `ferkit mcp`.
+//! Exposes every atomic tool registered in `ferkit-core` (plus `ferkit_pipeline`, `ferkit_detect`,
+//! and `ferkit_list_recipes`) to AI Coding Agents (Claude Code, Cursor, Codex, Windsurf, etc.)
+//! via `ferkit mcp`.
 
 use std::collections::HashMap;
-use std::io::{self, BufRead, Write};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use ferkit_core::{
-    CancellationToken, Pipeline, SmartDetector, Tool, ToolCategory, ToolInput, ToolOptions,
-    ToolOutput, ToolRegistry,
+    discover_project_recipes, BinarySource, CancellationToken, Pipeline, ProjectRecipe,
+    RecipeOverride, SmartDetector, Tool, ToolCategory, ToolInput, ToolOptions, ToolOutput,
+    ToolRegistry,
 };
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 /// MCP protocol revisions supported by this server (newest first).
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 /// Maximum MCP payload size (6 MiB) for text responses, image attachments, and binary files.
 const MAX_MCP_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
+/// Maximum HTTP header block size (64 KiB) for Streamable HTTP transport.
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+/// Maximum HTTP request body size (12 MiB) for Streamable HTTP transport.
+const MAX_HTTP_BODY_BYTES: usize = MAX_MCP_PAYLOAD_BYTES * 2;
+
+static HTTP_SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Shared line-delimited JSON-RPC frame writer protected by a mutex so concurrent worker
+/// threads never interleave partial frames.
+type SharedWriter = Arc<Mutex<Box<dyn Write + Send>>>;
 
 /// Preset MCP category allowlist profiles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -73,11 +91,11 @@ impl McpProfile {
 /// MCP tool exposure mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum McpMode {
-    /// Expose every allowed atomic tool plus `ferkit_pipeline` and `ferkit_detect`.
+    /// Expose every allowed atomic tool plus `ferkit_pipeline`, `ferkit_detect`, and `ferkit_list_recipes`.
     #[default]
     All,
-    /// Expose only 5 compact meta-tools (`ferkit_search_tools`, `ferkit_describe_tool`,
-    /// `ferkit_run`, `ferkit_pipeline`, `ferkit_detect`) to save 95%+ context tokens.
+    /// Expose only 6 compact meta-tools (`ferkit_search_tools`, `ferkit_describe_tool`,
+    /// `ferkit_run`, `ferkit_pipeline`, `ferkit_detect`, `ferkit_list_recipes`) to save 95%+ context tokens.
     Router,
 }
 
@@ -90,11 +108,233 @@ impl McpMode {
     }
 }
 
-/// Immutable per-call execution context passed to the background MCP worker thread.
+/// Full configuration for launching the FerKit MCP server (stdio or local Streamable HTTP).
+#[derive(Debug, Clone, Default)]
+pub struct McpServerConfig {
+    pub allowed_categories: Option<Vec<ToolCategory>>,
+    pub mode: McpMode,
+    pub jobs: u8,
+    pub allow_dirs: Vec<PathBuf>,
+    pub allow_write_dirs: Vec<PathBuf>,
+    pub recipes_dir: Option<PathBuf>,
+    pub http_bind: Option<String>,
+}
+
+/// Options for rendering MCP client configuration snippets (`ferkit mcp print-config`).
+#[derive(Debug, Clone, Default)]
+pub struct ClientConfigOptions<'a> {
+    pub categories: &'a [ToolCategory],
+    pub profile: Option<McpProfile>,
+    pub mode: McpMode,
+    pub allow_dirs: &'a [PathBuf],
+    pub allow_write_dirs: &'a [PathBuf],
+    pub recipes_dir: Option<&'a Path>,
+}
+
+/// Canonicalized local filesystem sandbox governing `--allow-dir` (read-only) and
+/// `--allow-write-dir` (atomic write) roots.
+#[derive(Debug, Clone, Default)]
+pub struct PathSandbox {
+    read_roots: Vec<PathBuf>,
+    write_roots: Vec<PathBuf>,
+}
+
+impl PathSandbox {
+    /// Canonicalizes and validates all configured read and write directories up front.
+    pub fn from_dirs(allow_dirs: &[PathBuf], allow_write_dirs: &[PathBuf]) -> Result<Self> {
+        let mut read_roots = Vec::with_capacity(allow_dirs.len());
+        for dir in allow_dirs {
+            let canonical = fs::canonicalize(dir).with_context(|| {
+                format!(
+                    "--allow-dir `{}` does not exist or cannot be canonicalized",
+                    dir.display()
+                )
+            })?;
+            if !canonical.is_dir() {
+                anyhow::bail!("--allow-dir `{}` is not a directory", dir.display());
+            }
+            if !read_roots.contains(&canonical) {
+                read_roots.push(canonical);
+            }
+        }
+
+        let mut write_roots = Vec::with_capacity(allow_write_dirs.len());
+        for dir in allow_write_dirs {
+            let canonical = fs::canonicalize(dir).with_context(|| {
+                format!(
+                    "--allow-write-dir `{}` does not exist or cannot be canonicalized",
+                    dir.display()
+                )
+            })?;
+            if !canonical.is_dir() {
+                anyhow::bail!("--allow-write-dir `{}` is not a directory", dir.display());
+            }
+            if !write_roots.contains(&canonical) {
+                write_roots.push(canonical);
+            }
+        }
+
+        Ok(Self {
+            read_roots,
+            write_roots,
+        })
+    }
+
+    pub fn has_read_access(&self) -> bool {
+        !self.read_roots.is_empty()
+    }
+
+    pub fn has_write_access(&self) -> bool {
+        !self.write_roots.is_empty()
+    }
+
+    /// Resolves a read path, following symlinks and verifying the canonical target resides
+    /// inside at least one configured `--allow-dir` root.
+    pub fn resolve_read_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if self.read_roots.is_empty() {
+            return Err(
+                "Local file read access is disabled (start server with --allow-dir)".to_owned(),
+            );
+        }
+        validate_raw_path(raw)?;
+        let canonical = fs::canonicalize(Path::new(raw))
+            .map_err(|err| format!("Read path `{raw}` cannot be resolved: {err}"))?;
+        if self
+            .read_roots
+            .iter()
+            .any(|root| canonical.starts_with(root))
+        {
+            Ok(canonical)
+        } else {
+            Err(format!(
+                "Read path `{raw}` escapes allowed --allow-dir roots"
+            ))
+        }
+    }
+
+    /// Resolves a write path, verifying its canonical parent resides inside a configured
+    /// `--allow-write-dir` root and rejecting any symlink target escaping the root.
+    pub fn resolve_write_path(&self, raw: &str) -> Result<PathBuf, String> {
+        if self.write_roots.is_empty() {
+            return Err(
+                "Local file write access is disabled (start server with --allow-write-dir)"
+                    .to_owned(),
+            );
+        }
+        validate_raw_path(raw)?;
+        let candidate = Path::new(raw);
+        let file_name = candidate
+            .file_name()
+            .ok_or_else(|| format!("Write path `{raw}` must specify a file name"))?;
+        if file_name == "." || file_name == ".." {
+            return Err(format!("Write path `{raw}` must specify a valid file name"));
+        }
+
+        let parent = match candidate.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let canonical_parent = fs::canonicalize(parent).map_err(|err| {
+            format!("Write parent directory for `{raw}` cannot be resolved: {err}")
+        })?;
+        if !canonical_parent.is_dir() {
+            return Err(format!("Write parent path for `{raw}` is not a directory"));
+        }
+        if !self
+            .write_roots
+            .iter()
+            .any(|root| canonical_parent.starts_with(root))
+        {
+            return Err(format!(
+                "Write path `{raw}` escapes allowed --allow-write-dir roots"
+            ));
+        }
+
+        let target = canonical_parent.join(file_name);
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                match fs::canonicalize(&target) {
+                    Ok(resolved)
+                        if self
+                            .write_roots
+                            .iter()
+                            .any(|root| resolved.starts_with(root)) => {}
+                    _ => {
+                        return Err(format!(
+                            "Write path `{raw}` is a symlink escaping allowed --allow-write-dir roots"
+                        ));
+                    }
+                }
+            } else if meta.is_dir() {
+                return Err(format!(
+                    "Write path `{raw}` points to an existing directory"
+                ));
+            }
+        }
+
+        Ok(target)
+    }
+}
+
+fn validate_raw_path(raw: &str) -> Result<(), String> {
+    if raw.trim().is_empty() {
+        return Err("Invalid params: path must not be empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err("Invalid params: path must not contain NUL bytes".to_owned());
+    }
+    Ok(())
+}
+
+fn write_atomic_with_summary(
+    target: &Path,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<Value, String> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| "Target output path has no parent directory".to_owned())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|err| {
+        format!(
+            "Failed to create temporary output file in `{}`: {err}",
+            parent.display()
+        )
+    })?;
+    tmp.write_all(bytes)
+        .map_err(|err| format!("Failed to write output bytes: {err}"))?;
+    tmp.flush()
+        .map_err(|err| format!("Failed to flush output bytes: {err}"))?;
+    tmp.persist(target).map_err(|err| {
+        format!(
+            "Failed to atomically persist output file `{}`: {}",
+            target.display(),
+            err.error
+        )
+    })?;
+
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut sha256 = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut sha256, "{b:02x}");
+    }
+
+    Ok(json!({
+        "written_to": target.display().to_string(),
+        "byte_len": bytes.len(),
+        "mime_type": mime_type,
+        "sha256": sha256,
+    }))
+}
+
+/// Immutable per-call execution context passed to background MCP worker threads.
 #[derive(Debug, Clone)]
 struct CallContext {
     emit_structured: bool,
     allowed_categories: Option<Vec<ToolCategory>>,
+    sandbox: PathSandbox,
+    recipes_dir: Option<PathBuf>,
 }
 
 impl CallContext {
@@ -109,7 +349,7 @@ impl CallContext {
 enum IncomingAction {
     /// Notification or ignored frame (no response emitted).
     None,
-    /// Immediate lightweight response (`initialize`, `ping`, `tools/list`, or validation error).
+    /// Immediate lightweight response (`initialize`, `ping`, `tools/list`, `prompts/*`, or validation error).
     Respond(Value),
     /// Potentially long-running `tools/call` executed on the worker thread while the reader
     /// thread stays responsive to `notifications/cancelled`.
@@ -118,34 +358,36 @@ enum IncomingAction {
         req_key: String,
         req_seq: u64,
         params: Value,
-        ctx: CallContext,
+        ctx: Box<CallContext>,
         cancel: CancellationToken,
     },
 }
 
 type InFlightMap = HashMap<String, (u64, CancellationToken)>;
 
-/// Stateful MCP stdio session tracking initialization state, negotiated protocol version,
-/// category allowlist, exposure mode, and shared in-flight cancellation tokens.
+/// Stateful MCP session tracking initialization state, negotiated protocol version,
+/// category allowlist, exposure mode, path sandbox, recipes root, and in-flight cancellations.
 #[derive(Debug, Default)]
 pub struct McpSession {
     initialized: bool,
     negotiated_version: Option<&'static str>,
     allowed_categories: Option<Vec<ToolCategory>>,
     mode: McpMode,
+    sandbox: PathSandbox,
+    recipes_dir: Option<PathBuf>,
     next_seq: u64,
     in_flight: Arc<Mutex<InFlightMap>>,
 }
 
 impl McpSession {
-    /// Creates a new MCP session exposing all registered tools.
-    #[cfg(test)]
+    /// Creates a new MCP session exposing all registered tools with zero filesystem access.
+    #[allow(dead_code)]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Creates a new MCP session scoped to specific tool categories (still keeping `ferkit_pipeline` & `ferkit_detect`).
-    #[cfg(test)]
+    /// Creates a new MCP session scoped to specific tool categories.
+    #[allow(dead_code)]
     pub fn with_categories(categories: Option<Vec<ToolCategory>>) -> Self {
         Self::with_config(categories, McpMode::All)
     }
@@ -157,6 +399,22 @@ impl McpSession {
             negotiated_version: None,
             allowed_categories: categories,
             mode,
+            sandbox: PathSandbox::default(),
+            recipes_dir: None,
+            next_seq: 0,
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Creates a new MCP session from full server configuration and a pre-validated sandbox.
+    pub fn from_server_config(config: &McpServerConfig, sandbox: PathSandbox) -> Self {
+        Self {
+            initialized: false,
+            negotiated_version: None,
+            allowed_categories: config.allowed_categories.clone(),
+            mode: config.mode,
+            sandbox,
+            recipes_dir: config.recipes_dir.clone(),
             next_seq: 0,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -279,6 +537,9 @@ impl McpSession {
                         "capabilities": {
                             "tools": {
                                 "listChanged": false
+                            },
+                            "prompts": {
+                                "listChanged": false
                             }
                         },
                         "serverInfo": {
@@ -301,15 +562,118 @@ impl McpSession {
                     McpMode::All => build_mcp_tool_list(
                         registry,
                         self.allowed_categories.as_deref(),
+                        &self.sandbox,
                         self.supports_annotations(),
                         self.supports_structured_content(),
                     ),
                     McpMode::Router => build_mcp_router_tool_list(
+                        &self.sandbox,
                         self.supports_annotations(),
                         self.supports_structured_content(),
                     ),
                 };
                 IncomingAction::Respond(rpc_ok(req_id, json!({ "tools": tools })))
+            }
+            "prompts/list" => {
+                if !self.initialized {
+                    return IncomingAction::Respond(rpc_err(
+                        req_id,
+                        -32002,
+                        "Server not initialized: call `initialize` before `prompts/list`",
+                    ));
+                }
+                let recipes = discover_allowed_recipes(
+                    self.recipes_dir.as_deref(),
+                    self.allowed_categories.as_deref(),
+                    registry,
+                );
+                let prompts: Vec<Value> = recipes
+                    .iter()
+                    .map(|recipe| {
+                        json!({
+                            "name": recipe.name,
+                            "description": format!("FerKit project recipe: {}", recipe.recipe_expr),
+                            "arguments": [
+                                {
+                                    "name": "input",
+                                    "description": "Input payload fed into step 1 of the recipe",
+                                    "required": false
+                                },
+                                {
+                                    "name": "overrides",
+                                    "description": "Optional per-step option overrides (e.g. `1.key=value`)",
+                                    "required": false
+                                }
+                            ]
+                        })
+                    })
+                    .collect();
+                IncomingAction::Respond(rpc_ok(req_id, json!({ "prompts": prompts })))
+            }
+            "prompts/get" => {
+                if !self.initialized {
+                    return IncomingAction::Respond(rpc_err(
+                        req_id,
+                        -32002,
+                        "Server not initialized: call `initialize` before `prompts/get`",
+                    ));
+                }
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return IncomingAction::Respond(rpc_err(
+                        req_id,
+                        -32602,
+                        "Invalid params: missing required string `name`",
+                    ));
+                };
+                let recipes = discover_allowed_recipes(
+                    self.recipes_dir.as_deref(),
+                    self.allowed_categories.as_deref(),
+                    registry,
+                );
+                let Some(recipe) = find_recipe_by_name(&recipes, name) else {
+                    return IncomingAction::Respond(rpc_err(
+                        req_id,
+                        -32602,
+                        format!("Unknown recipe prompt `{name}`"),
+                    ));
+                };
+                let prompt_args = params.get("arguments").and_then(Value::as_object);
+                let input_hint = prompt_args
+                    .and_then(|m| m.get("input"))
+                    .and_then(Value::as_str);
+                let overrides_hint = prompt_args
+                    .and_then(|m| m.get("overrides"))
+                    .and_then(Value::as_str);
+
+                let mut text = format!(
+                    "Run FerKit project recipe `{}`.\nPipeline: `{}`\nSteps: {}\n\nCall `ferkit_pipeline` with `{{\"recipe_name\": \"{}\", \"input\": \"...\"}}`.",
+                    recipe.name,
+                    recipe.recipe_expr,
+                    recipe.steps.join(" -> "),
+                    recipe.name
+                );
+                if let Some(inp) = input_hint {
+                    text.push_str(&format!("\nProvided input:\n{inp}"));
+                }
+                if let Some(ov) = overrides_hint {
+                    text.push_str(&format!("\nProvided overrides: {ov}"));
+                }
+
+                IncomingAction::Respond(rpc_ok(
+                    req_id,
+                    json!({
+                        "description": format!("FerKit project recipe `{}` ({})", recipe.name, recipe.recipe_expr),
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": text
+                                }
+                            }
+                        ]
+                    }),
+                ))
             }
             "tools/call" => {
                 if !self.initialized {
@@ -333,10 +697,12 @@ impl McpSession {
                     }
                     map.insert(req_key.clone(), (req_seq, cancel.clone()));
                 }
-                let ctx = CallContext {
+                let ctx = Box::new(CallContext {
                     emit_structured: self.supports_structured_content(),
                     allowed_categories: self.allowed_categories.clone(),
-                };
+                    sandbox: self.sandbox.clone(),
+                    recipes_dir: self.recipes_dir.clone(),
+                });
                 IncomingAction::ExecuteToolCall {
                     req_id,
                     req_key,
@@ -362,7 +728,7 @@ impl McpSession {
     }
 
     /// Processes a single JSON-RPC 2.0 message synchronously (returns `None` for valid notifications).
-    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn handle_message(&mut self, req: &Value, registry: &ToolRegistry) -> Option<Value> {
         match self.classify_message(req, registry) {
             IncomingAction::None => None,
@@ -375,12 +741,44 @@ impl McpSession {
                 ctx,
                 cancel,
             } => {
-                let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
+                let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel, None);
                 remove_in_flight(&self.in_flight, &req_key, req_seq);
                 Some(resp)
             }
         }
     }
+}
+
+fn discover_allowed_recipes(
+    recipes_dir: Option<&Path>,
+    allowed_categories: Option<&[ToolCategory]>,
+    registry: &ToolRegistry,
+) -> Vec<ProjectRecipe> {
+    let root = match recipes_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => match std::env::current_dir() {
+            Ok(dir) => dir,
+            Err(_) => return Vec::new(),
+        },
+    };
+    let mut recipes = discover_project_recipes(&root, registry);
+    if let Some(allowed) = allowed_categories {
+        recipes.retain(|recipe| {
+            recipe.steps.iter().all(|step_id| {
+                registry
+                    .get(step_id)
+                    .is_some_and(|tool| allowed.contains(&tool.category()))
+            })
+        });
+    }
+    recipes
+}
+
+fn find_recipe_by_name<'a>(recipes: &'a [ProjectRecipe], raw: &str) -> Option<&'a ProjectRecipe> {
+    let normalized = raw.trim().strip_suffix(".json").unwrap_or(raw.trim());
+    recipes
+        .iter()
+        .find(|r| r.name.eq_ignore_ascii_case(normalized))
 }
 
 fn remove_in_flight(in_flight: &Mutex<InFlightMap>, req_key: &str, req_seq: u64) {
@@ -406,29 +804,64 @@ enum WorkerJob {
         req_key: String,
         req_seq: u64,
         params: Value,
-        ctx: CallContext,
+        ctx: Box<CallContext>,
         cancel: CancellationToken,
     },
 }
 
-/// Runs the line-delimited JSON-RPC 2.0 MCP server loop reading `stdin` and writing `stdout`.
-///
-/// One worker keeps the historical FIFO order. With --jobs, responses carry their request IDs
-/// and may arrive out of order. A saturated pool rejects new calls without blocking cancellation.
+/// Unified entry point launching either the local Streamable HTTP MCP server (`--http`) or
+/// the line-delimited stdio MCP server.
+pub fn run_server(registry: &ToolRegistry, config: McpServerConfig) -> Result<()> {
+    if config.http_bind.is_some() {
+        run_http_server(registry, config)
+    } else {
+        let stdin = io::stdin();
+        let writer: Box<dyn Write + Send> = Box::new(io::stdout());
+        run_stdio_with_io(registry, config, stdin.lock(), writer)
+    }
+}
+
+/// Legacy stdio entry point kept for backwards compatibility.
+#[allow(dead_code)]
 pub fn run_stdio_server(
     registry: &ToolRegistry,
     allowed_categories: Option<Vec<ToolCategory>>,
     mode: McpMode,
     jobs: u8,
 ) -> Result<()> {
-    let mut session = McpSession::with_config(allowed_categories, mode);
+    run_server(
+        registry,
+        McpServerConfig {
+            allowed_categories,
+            mode,
+            jobs,
+            ..Default::default()
+        },
+    )
+}
+
+/// Runs the line-delimited JSON-RPC 2.0 MCP server loop over arbitrary `BufRead` / `Write`
+/// streams (used by both `run_server` over stdio and integration tests).
+pub fn run_stdio_with_io<R: BufRead>(
+    registry: &ToolRegistry,
+    config: McpServerConfig,
+    reader: R,
+    writer: Box<dyn Write + Send>,
+) -> Result<()> {
+    let sandbox = PathSandbox::from_dirs(&config.allow_dirs, &config.allow_write_dirs)?;
+    let jobs = config.jobs.clamp(1, 8);
+    let mut session = McpSession::from_server_config(&config, sandbox);
+    let shared_writer: SharedWriter = Arc::new(Mutex::new(writer));
+
     let (tx, rx) = mpsc::sync_channel::<WorkerJob>(32);
     let receiver = Mutex::new(rx);
     let rx = &receiver;
+
     std::thread::scope(move |scope| -> Result<()> {
-        let mut workers = Vec::new();
+        let mut workers = Vec::with_capacity(usize::from(jobs));
         for _ in 0..jobs {
             let in_flight = Arc::clone(&session.in_flight);
+            let out_writer = Arc::clone(&shared_writer);
             workers.push(scope.spawn(move || -> Result<()> {
                 loop {
                     let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
@@ -444,7 +877,14 @@ pub fn run_stdio_server(
                             cancel,
                         } => {
                             let started = Instant::now();
-                            let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel);
+                            let resp = handle_tool_call(
+                                req_id,
+                                &params,
+                                registry,
+                                &ctx,
+                                &cancel,
+                                Some(&out_writer),
+                            );
                             remove_in_flight(&in_flight, &req_key, req_seq);
                             tracing::debug!(
                                 request_id = %req_key,
@@ -455,13 +895,13 @@ pub fn run_stdio_server(
                             resp
                         }
                     };
-                    write_response(&resp)?;
+                    write_frame(&out_writer, &resp)?;
                 }
                 Ok(())
             }));
         }
-        let stdin = io::stdin();
-        for line in stdin.lock().lines() {
+
+        for line in reader.lines() {
             let line = line?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
@@ -480,7 +920,7 @@ pub fn run_stdio_server(
                             "message": format!("Parse error: {err}"),
                         }
                     });
-                    if !queue_job(&tx, WorkerJob::Emit(resp), &session)? {
+                    if !queue_job(&tx, WorkerJob::Emit(resp), &session, &shared_writer)? {
                         break;
                     }
                     continue;
@@ -490,7 +930,7 @@ pub fn run_stdio_server(
             match session.classify_message(&req, registry) {
                 IncomingAction::None => {}
                 IncomingAction::Respond(resp) => {
-                    if !queue_job(&tx, WorkerJob::Emit(resp), &session)? {
+                    if !queue_job(&tx, WorkerJob::Emit(resp), &session, &shared_writer)? {
                         break;
                     }
                 }
@@ -510,14 +950,13 @@ pub fn run_stdio_server(
                         ctx,
                         cancel,
                     };
-                    if !queue_job(&tx, job, &session)? {
+                    if !queue_job(&tx, job, &session, &shared_writer)? {
                         break;
                     }
                 }
             }
         }
 
-        // Drop sender so the worker drains remaining queued jobs and exits cleanly.
         drop(tx);
         for worker in workers {
             worker
@@ -532,11 +971,12 @@ fn queue_job(
     tx: &mpsc::SyncSender<WorkerJob>,
     job: WorkerJob,
     session: &McpSession,
+    writer: &SharedWriter,
 ) -> Result<bool> {
     match tx.try_send(job) {
         Ok(()) => {}
         Err(mpsc::TrySendError::Disconnected(_)) => return Ok(false),
-        Err(mpsc::TrySendError::Full(WorkerJob::Emit(resp))) => write_response(&resp)?,
+        Err(mpsc::TrySendError::Full(WorkerJob::Emit(resp))) => write_frame(writer, &resp)?,
         Err(mpsc::TrySendError::Full(WorkerJob::ToolCall {
             req_id,
             req_key,
@@ -544,26 +984,475 @@ fn queue_job(
             ..
         })) => {
             remove_in_flight(&session.in_flight, &req_key, req_seq);
-            write_response(&rpc_err(req_id, -32000, "Server busy, retry later"))?;
+            write_frame(writer, &rpc_err(req_id, -32000, "Server busy, retry later"))?;
         }
     }
     Ok(true)
 }
 
-fn write_response(response: &Value) -> Result<()> {
-    let line = serde_json::to_string(response)?;
-    let mut stdout = io::stdout().lock();
-    writeln!(stdout, "{line}")?;
-    stdout.flush()?;
+fn write_frame(writer: &SharedWriter, frame: &Value) -> Result<()> {
+    let line = serde_json::to_string(frame)?;
+    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    writeln!(guard, "{line}")?;
+    guard.flush()?;
     Ok(())
 }
 
-/// Prints ready-to-paste MCP client configuration snippets for popular AI coding clients.
-pub fn render_client_config(
+fn emit_progress(
+    writer: Option<&SharedWriter>,
+    token: Option<&Value>,
+    progress: usize,
+    total: usize,
+    message: &str,
+) {
+    if let (Some(w), Some(tok)) = (writer, token) {
+        let frame = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress",
+            "params": {
+                "progressToken": tok,
+                "progress": progress,
+                "total": total,
+                "message": message,
+            }
+        });
+        let _ = write_frame(w, &frame);
+    }
+}
+
+/// Validates that an HTTP bind address refers strictly to a loopback interface
+/// (`127.0.0.0/8`, `::1`, or `localhost`).
+pub fn validate_loopback_bind(addr: &str) -> Result<()> {
+    let trimmed = addr.trim();
+    let host = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((ipv6, _)) = rest.split_once(']') else {
+            anyhow::bail!("Invalid HTTP bind address `{addr}`: missing closing `]`");
+        };
+        ipv6
+    } else if let Some((h, _port)) = trimmed.rsplit_once(':') {
+        h
+    } else {
+        anyhow::bail!("Invalid HTTP bind address `{addr}`: expected `<host>:<port>`");
+    };
+
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(());
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if ip.is_loopback() {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(
+        "Refusing to bind MCP Streamable HTTP server to non-loopback address `{addr}` (use 127.0.0.1, [::1], or localhost)"
+    );
+}
+
+/// Validates an HTTP `Origin` header to prevent DNS rebinding against local MCP HTTP servers.
+pub fn is_allowed_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("HTTP://"))
+    else {
+        return false;
+    };
+
+    for prefix in ["localhost", "127.0.0.1", "[::1]"] {
+        if rest.len() >= prefix.len() && rest[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let suffix = &rest[prefix.len()..];
+            if suffix.is_empty() {
+                return true;
+            }
+            if let Some(port) = suffix.strip_prefix(':') {
+                return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+            }
+        }
+    }
+    false
+}
+
+fn generate_http_session_id() -> String {
+    let seq = HTTP_SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u128, |d| d.as_nanos());
+    let pid = std::process::id();
+    let mut hasher = Sha256::new();
+    hasher.update(seq.to_le_bytes());
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(pid.to_le_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+fn run_http_server(registry: &ToolRegistry, config: McpServerConfig) -> Result<()> {
+    let bind_addr = config
+        .http_bind
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("http_bind address is missing"))?;
+    validate_loopback_bind(bind_addr)?;
+    let listener = TcpListener::bind(bind_addr)
+        .with_context(|| format!("Failed to bind MCP Streamable HTTP listener on `{bind_addr}`"))?;
+    let local_addr = listener.local_addr()?;
+    tracing::info!(addr = %local_addr, "MCP Streamable HTTP server listening on /mcp");
+    serve_http_listener(registry, config, listener, None)
+}
+
+/// Serves MCP Streamable HTTP requests on an already-bound `TcpListener`.
+/// Passing `Some(shutdown)` allows integration tests to stop the server cleanly.
+pub fn serve_http_listener(
+    registry: &ToolRegistry,
+    config: McpServerConfig,
+    listener: TcpListener,
+    shutdown: Option<Arc<AtomicBool>>,
+) -> Result<()> {
+    let sandbox = PathSandbox::from_dirs(&config.allow_dirs, &config.allow_write_dirs)?;
+    let jobs = config.jobs.clamp(1, 8);
+    let sessions: Arc<Mutex<HashMap<String, McpSession>>> = Arc::new(Mutex::new(HashMap::new()));
+
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(usize::from(jobs) * 4);
+    let receiver = Mutex::new(rx);
+    let rx = &receiver;
+    let config_ref = &config;
+    let sandbox_ref = &sandbox;
+
+    std::thread::scope(move |scope| -> Result<()> {
+        let mut workers = Vec::with_capacity(usize::from(jobs));
+        for _ in 0..jobs {
+            let sessions = Arc::clone(&sessions);
+            workers.push(scope.spawn(move || loop {
+                let stream = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let Ok(stream) = stream else { break };
+                let _ =
+                    handle_http_connection(stream, registry, config_ref, sandbox_ref, &sessions);
+            }));
+        }
+
+        for incoming in listener.incoming() {
+            if shutdown
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::SeqCst))
+            {
+                break;
+            }
+            match incoming {
+                Ok(stream) => {
+                    if shutdown
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                    {
+                        break;
+                    }
+                    if tx.try_send(stream).is_err() {
+                        tracing::warn!("MCP HTTP worker queue saturated; dropping connection");
+                    }
+                }
+                Err(err) => {
+                    if shutdown
+                        .as_ref()
+                        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+                    {
+                        break;
+                    }
+                    tracing::warn!(?err, "MCP HTTP accept error");
+                }
+            }
+        }
+
+        drop(tx);
+        for worker in workers {
+            let _ = worker.join();
+        }
+        Ok(())
+    })
+}
+
+/// Helper for tests and callers to bind a loopback `TcpListener` (supports `127.0.0.1:0`).
+#[allow(dead_code)]
+pub fn bind_http_listener(addr: &str) -> Result<(TcpListener, SocketAddr)> {
+    validate_loopback_bind(addr)?;
+    let listener = TcpListener::bind(addr)
+        .with_context(|| format!("Failed to bind MCP Streamable HTTP listener on `{addr}`"))?;
+    let local = listener.local_addr()?;
+    Ok((listener, local))
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(stream: &TcpStream) -> Result<Option<ParsedHttpRequest>, (u16, &'static str)> {
+    let mut reader = BufReader::new(stream);
+    let mut request_line = String::new();
+    let n = reader
+        .read_line(&mut request_line)
+        .map_err(|_| (400, "Bad Request"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    let mut total_header_bytes = n;
+    let parts: Vec<&str> = request_line
+        .trim_end_matches(['\r', '\n'])
+        .split_whitespace()
+        .collect();
+    if parts.len() < 2 {
+        return Err((400, "Bad Request"));
+    }
+    let method = parts[0].to_ascii_uppercase();
+    let path = parts[1].split('?').next().unwrap_or(parts[1]).to_owned();
+
+    let mut headers = HashMap::new();
+    loop {
+        let mut line = String::new();
+        let read = reader
+            .read_line(&mut line)
+            .map_err(|_| (400, "Bad Request"))?;
+        if read == 0 {
+            break;
+        }
+        total_header_bytes = total_header_bytes.saturating_add(read);
+        if total_header_bytes > MAX_HTTP_HEADER_BYTES {
+            return Err((431, "Request Header Fields Too Large"));
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = trimmed.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), val.trim().to_owned());
+        }
+    }
+
+    let content_length = match headers.get("content-length") {
+        None => 0usize,
+        Some(raw) => raw.parse::<usize>().map_err(|_| (400, "Bad Request"))?,
+    };
+    if content_length > MAX_HTTP_BODY_BYTES {
+        return Err((413, "Payload Too Large"));
+    }
+
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader
+            .read_exact(&mut body)
+            .map_err(|_| (400, "Bad Request"))?;
+    }
+
+    Ok(Some(ParsedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    }))
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status_code: u16,
+    reason: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (k, v) in extra_headers {
+        let _ = write!(&mut head, "{k}: {v}\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes())?;
+    if !body.is_empty() {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
+fn handle_http_connection(
+    mut stream: TcpStream,
+    registry: &ToolRegistry,
+    config: &McpServerConfig,
+    sandbox: &PathSandbox,
+    sessions: &Arc<Mutex<HashMap<String, McpSession>>>,
+) -> io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+    let req = match read_http_request(&stream) {
+        Ok(Some(req)) => req,
+        Ok(None) => return Ok(()),
+        Err((code, reason)) => {
+            let body = json!({ "error": reason }).to_string();
+            return write_http_response(
+                &mut stream,
+                code,
+                reason,
+                &[("Content-Type", "application/json")],
+                body.as_bytes(),
+            );
+        }
+    };
+
+    if let Some(origin) = req.headers.get("origin") {
+        if !is_allowed_origin(origin) {
+            let body = json!({ "error": "Forbidden: disallowed Origin header" }).to_string();
+            return write_http_response(
+                &mut stream,
+                403,
+                "Forbidden",
+                &[("Content-Type", "application/json")],
+                body.as_bytes(),
+            );
+        }
+    }
+
+    if req.path != "/mcp" {
+        let body = json!({ "error": "Not Found" }).to_string();
+        return write_http_response(
+            &mut stream,
+            404,
+            "Not Found",
+            &[("Content-Type", "application/json")],
+            body.as_bytes(),
+        );
+    }
+
+    match req.method.as_str() {
+        "GET" => write_http_response(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            &[("Allow", "POST, DELETE")],
+            b"",
+        ),
+        "DELETE" => {
+            if let Some(sid) = req.headers.get("mcp-session-id") {
+                if let Ok(mut guard) = sessions.lock() {
+                    guard.remove(sid);
+                }
+            }
+            write_http_response(&mut stream, 204, "No Content", &[], b"")
+        }
+        "POST" => {
+            let rpc_req: Value = match serde_json::from_slice(&req.body) {
+                Ok(v) => v,
+                Err(err) => {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32700,
+                            "message": format!("Parse error: {err}")
+                        }
+                    });
+                    let body = serde_json::to_vec(&resp).unwrap_or_default();
+                    return write_http_response(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &[("Content-Type", "application/json")],
+                        &body,
+                    );
+                }
+            };
+
+            let is_initialize = rpc_req.get("method").and_then(Value::as_str) == Some("initialize");
+            let incoming_sid = req.headers.get("mcp-session-id").cloned();
+
+            let (session_id_out, action, in_flight_ref) = if is_initialize {
+                let mut session = McpSession::from_server_config(config, sandbox.clone());
+                let action = session.classify_message(&rpc_req, registry);
+                let in_flight = Arc::clone(&session.in_flight);
+                let new_sid = generate_http_session_id();
+                if let Ok(mut guard) = sessions.lock() {
+                    if guard.len() >= 256 {
+                        if let Some(evict_key) = guard.keys().next().cloned() {
+                            guard.remove(&evict_key);
+                        }
+                    }
+                    guard.insert(new_sid.clone(), session);
+                }
+                (Some(new_sid), action, in_flight)
+            } else if let Some(sid) = incoming_sid {
+                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(session) = guard.get_mut(&sid) else {
+                    let body = json!({ "error": "Unknown or expired Mcp-Session-Id" }).to_string();
+                    return write_http_response(
+                        &mut stream,
+                        404,
+                        "Not Found",
+                        &[("Content-Type", "application/json")],
+                        body.as_bytes(),
+                    );
+                };
+                let action = session.classify_message(&rpc_req, registry);
+                let in_flight = Arc::clone(&session.in_flight);
+                (Some(sid), action, in_flight)
+            } else {
+                let mut session = McpSession::from_server_config(config, sandbox.clone());
+                let action = session.classify_message(&rpc_req, registry);
+                let in_flight = Arc::clone(&session.in_flight);
+                (None, action, in_flight)
+            };
+
+            let response_opt = match action {
+                IncomingAction::None => None,
+                IncomingAction::Respond(resp) => Some(resp),
+                IncomingAction::ExecuteToolCall {
+                    req_id,
+                    req_key,
+                    req_seq,
+                    params,
+                    ctx,
+                    cancel,
+                } => {
+                    let resp = handle_tool_call(req_id, &params, registry, &ctx, &cancel, None);
+                    remove_in_flight(&in_flight_ref, &req_key, req_seq);
+                    Some(resp)
+                }
+            };
+
+            match response_opt {
+                None => {
+                    let mut hdrs: Vec<(&str, &str)> = Vec::new();
+                    if let Some(sid) = session_id_out.as_deref() {
+                        hdrs.push(("Mcp-Session-Id", sid));
+                    }
+                    write_http_response(&mut stream, 202, "Accepted", &hdrs, b"")
+                }
+                Some(resp) => {
+                    let body = serde_json::to_vec(&resp).unwrap_or_default();
+                    let mut hdrs: Vec<(&str, &str)> = vec![("Content-Type", "application/json")];
+                    if let Some(sid) = session_id_out.as_deref() {
+                        hdrs.push(("Mcp-Session-Id", sid));
+                    }
+                    write_http_response(&mut stream, 200, "OK", &hdrs, &body)
+                }
+            }
+        }
+        _ => write_http_response(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            &[("Allow", "POST, DELETE")],
+            b"",
+        ),
+    }
+}
+
+/// Prints ready-to-paste MCP client configuration snippets for popular AI coding clients
+/// with full v2 options (`--allow-dir`, `--allow-write-dir`, `--recipes-dir`).
+pub fn render_client_config_with_options(
     client: &str,
-    categories: &[ToolCategory],
-    profile: Option<McpProfile>,
-    mode: McpMode,
+    opts: &ClientConfigOptions<'_>,
 ) -> Result<String> {
     let exe = std::env::current_exe()
         .ok()
@@ -571,21 +1460,34 @@ pub fn render_client_config(
         .unwrap_or_else(|| "ferkit".to_owned());
 
     let mut args: Vec<String> = vec!["mcp".to_owned()];
-    if mode != McpMode::All {
+    if opts.mode != McpMode::All {
         args.push("--mode".to_owned());
-        args.push(mode.as_str().to_owned());
+        args.push(opts.mode.as_str().to_owned());
     }
-    if let Some(p) = profile {
+    if let Some(p) = opts.profile {
         args.push("--profile".to_owned());
         args.push(p.as_str().to_owned());
-    } else if !categories.is_empty() {
-        let joined = categories
+    } else if !opts.categories.is_empty() {
+        let joined = opts
+            .categories
             .iter()
             .map(ToolCategory::slug)
             .collect::<Vec<_>>()
             .join(",");
         args.push("--categories".to_owned());
         args.push(joined);
+    }
+    for dir in opts.allow_dirs {
+        args.push("--allow-dir".to_owned());
+        args.push(dir.display().to_string());
+    }
+    for dir in opts.allow_write_dirs {
+        args.push("--allow-write-dir".to_owned());
+        args.push(dir.display().to_string());
+    }
+    if let Some(rdir) = opts.recipes_dir {
+        args.push("--recipes-dir".to_owned());
+        args.push(rdir.display().to_string());
     }
 
     match client {
@@ -595,15 +1497,20 @@ pub fn render_client_config(
             serde_json::to_string(&args)?
         )),
         "claude-code" => {
-            let quoted_cmd = if exe.contains(' ') {
-                format!("\"{exe}\"")
-            } else {
-                exe
+            let quote_arg = |s: &str| {
+                if s.contains(' ') {
+                    format!("\"{s}\"")
+                } else {
+                    s.to_owned()
+                }
             };
-            Ok(format!(
-                "claude mcp add ferkit -- {quoted_cmd} {}",
-                args.join(" ")
-            ))
+            let quoted_cmd = quote_arg(&exe);
+            let joined_args = args
+                .iter()
+                .map(|a| quote_arg(a))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(format!("claude mcp add ferkit -- {quoted_cmd} {joined_args}"))
         }
         "claude-desktop" | "cursor" | "generic" => {
             let doc = json!({
@@ -620,6 +1527,25 @@ pub fn render_client_config(
             "unsupported MCP client `{other}` (valid: claude-code, claude-desktop, cursor, codex, generic)"
         ),
     }
+}
+
+/// Legacy client configuration renderer kept for backwards compatibility.
+#[allow(dead_code)]
+pub fn render_client_config(
+    client: &str,
+    categories: &[ToolCategory],
+    profile: Option<McpProfile>,
+    mode: McpMode,
+) -> Result<String> {
+    render_client_config_with_options(
+        client,
+        &ClientConfigOptions {
+            categories,
+            profile,
+            mode,
+            ..Default::default()
+        },
+    )
 }
 
 /// Stateless helper processing a single JSON-RPC 2.0 message (returns `None` for notifications).
@@ -639,17 +1565,20 @@ fn generic_output_schema() -> Value {
     })
 }
 
-fn build_tool_annotations(idempotent: bool) -> Value {
+fn build_tool_annotations(idempotent: bool, read_only: bool) -> Value {
     json!({
-        "readOnlyHint": true,
+        "readOnlyHint": read_only,
         "destructiveHint": false,
         "idempotentHint": idempotent,
         "openWorldHint": false
     })
 }
 
-fn build_tool_input_schema(tool: &dyn Tool) -> Value {
+fn build_tool_input_schema(tool: &dyn Tool, sandbox: &PathSandbox) -> Value {
+    let allow_read = sandbox.has_read_access();
+    let allow_write = sandbox.has_write_access();
     let mut props = Map::new();
+
     if tool.is_two_pane() {
         let (left_desc, right_desc) = if tool.accepts_directory() {
             (
@@ -675,6 +1604,22 @@ fn build_tool_input_schema(tool: &dyn Tool) -> Value {
             "right".to_owned(),
             json!({ "type": "string", "description": right_desc }),
         );
+        if allow_read {
+            props.insert(
+                "left_path".to_owned(),
+                json!({
+                    "type": "string",
+                    "description": "Sandboxed local path for left / primary input (mutually exclusive with `left`)"
+                }),
+            );
+            props.insert(
+                "right_path".to_owned(),
+                json!({
+                    "type": "string",
+                    "description": "Sandboxed local path for right / secondary input (mutually exclusive with `right`)"
+                }),
+            );
+        }
     } else {
         let input_desc = if tool.accepts_multi_file_manifest() {
             "JSON multi-file manifest (`{\"files\":[{\"data\":\"data:application/pdf;base64,...\"}]}`)"
@@ -687,13 +1632,53 @@ fn build_tool_input_schema(tool: &dyn Tool) -> Value {
             "input".to_owned(),
             json!({ "type": "string", "description": input_desc }),
         );
+        if allow_read {
+            props.insert(
+                "file_path".to_owned(),
+                json!({
+                    "type": "string",
+                    "description": "Sandboxed local file path (mutually exclusive with `input`)"
+                }),
+            );
+            if tool.accepts_multi_file_manifest() {
+                props.insert(
+                    "file_paths".to_owned(),
+                    json!({
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Ordered list of sandboxed local file paths (mutually exclusive with `input` and `file_path`)"
+                    }),
+                );
+            }
+            if tool.accepts_directory() {
+                props.insert(
+                    "dir_path".to_owned(),
+                    json!({
+                        "type": "string",
+                        "description": "Sandboxed local directory path (mutually exclusive with `input` and `file_path`)"
+                    }),
+                );
+            }
+        }
+    }
+
+    if allow_write {
+        props.insert(
+            "output_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local output file path to write the result atomically (bypasses 6 MiB JSON-RPC limit)"
+            }),
+        );
     }
 
     for spec in tool.options_schema() {
         props.insert(spec.key.to_owned(), spec.to_json_schema());
     }
 
-    let required = if tool.is_two_pane() {
+    let required = if allow_read {
+        json!([])
+    } else if tool.is_two_pane() {
         json!(["left", "right"])
     } else if tool.accepts_empty_input() {
         json!([])
@@ -712,73 +1697,208 @@ fn build_tool_input_schema(tool: &dyn Tool) -> Value {
 fn attach_tool_metadata(
     entry: &mut Value,
     idempotent: bool,
+    read_only: bool,
     include_annotations: bool,
     include_output_schema: bool,
 ) {
     if include_annotations {
-        entry["annotations"] = build_tool_annotations(idempotent);
+        entry["annotations"] = build_tool_annotations(idempotent, read_only);
     }
     if include_output_schema {
         entry["outputSchema"] = generic_output_schema();
     }
 }
 
-fn build_pipeline_tool_entry(include_annotations: bool, include_output_schema: bool) -> Value {
+fn build_pipeline_tool_entry(
+    sandbox: &PathSandbox,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Value {
+    let mut props = Map::new();
+    props.insert(
+        "recipe".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Pipe-separated tool chain (e.g. `url-decode | base64-decode | json-query filter='.user'`; mutually exclusive with `recipe_name`)"
+        }),
+    );
+    props.insert(
+        "recipe_name".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Name of a discovered project recipe in `.ferkit/recipes/*.json` (mutually exclusive with `recipe`)"
+        }),
+    );
+    props.insert(
+        "input".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Initial input payload fed into step 1"
+        }),
+    );
+    props.insert(
+        "left".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Optional left / primary input when step 1 is a two-pane tool"
+        }),
+    );
+    props.insert(
+        "right".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Optional right / secondary input when step 1 is a two-pane tool"
+        }),
+    );
+    props.insert(
+        "overrides".to_owned(),
+        json!({
+            "type": "object",
+            "description": "Optional step option overrides object (e.g. `{\"1.indent\": 2, \"sort_keys\": true}`)"
+        }),
+    );
+    props.insert(
+        "include_trace".to_owned(),
+        json!({
+            "type": "boolean",
+            "description": "Include per-step timing and output byte counts in the result"
+        }),
+    );
+    if sandbox.has_read_access() {
+        props.insert(
+            "file_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path fed into step 1 (mutually exclusive with `input`)"
+            }),
+        );
+        props.insert(
+            "left_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path for left input when step 1 is a two-pane tool"
+            }),
+        );
+        props.insert(
+            "right_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path for right input when step 1 is a two-pane tool"
+            }),
+        );
+    }
+    if sandbox.has_write_access() {
+        props.insert(
+            "output_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local output file path to write the final pipeline result atomically"
+            }),
+        );
+    }
+
     let mut entry = json!({
         "name": "ferkit_pipeline",
-        "description": "Execute a multi-step deterministic FerKit recipe pipeline (e.g. `url-decode | base64-decode | json-format`)",
+        "description": "Execute a multi-step deterministic FerKit recipe pipeline (inline `recipe` or saved `recipe_name`)",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "recipe": {
-                    "type": "string",
-                    "description": "Pipe-separated tool chain (e.g. `url-decode | base64-decode | json-query filter='.user'`)"
-                },
-                "input": {
-                    "type": "string",
-                    "description": "Initial input payload fed into step 1"
-                }
-            },
-            "required": ["recipe", "input"],
+            "properties": props,
+            "required": [],
             "additionalProperties": false
         }
     });
     attach_tool_metadata(
         &mut entry,
         false,
+        !sandbox.has_write_access(),
         include_annotations,
         include_output_schema,
     );
     entry
 }
 
-fn build_detect_tool_entry(include_annotations: bool, include_output_schema: bool) -> Value {
+fn build_detect_tool_entry(
+    sandbox: &PathSandbox,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Value {
+    let mut props = Map::new();
+    props.insert(
+        "input".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Sample text or Base64 Data URI (`data:<mime>;base64,...`) to classify"
+        }),
+    );
+    if sandbox.has_read_access() {
+        props.insert(
+            "file_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path to inspect via magic bytes & heuristics (mutually exclusive with `input`)"
+            }),
+        );
+    }
+    let required = if sandbox.has_read_access() {
+        json!([])
+    } else {
+        json!(["input"])
+    };
+
     let mut entry = json!({
         "name": "ferkit_detect",
-        "description": "Run <5ms heuristic Smart Detection on an unknown string to identify JWT, Gzip, X.509 PEM, TOTP, HTTP headers, User-Agent, .env, CIDR, SQL, XML, JSON, YAML, TOML, Cron, Timestamp, Base64, etc.",
+        "description": "Run <5ms heuristic Smart Detection on an unknown string, Data URI, or sandboxed file to identify JWT, Gzip, PNG, PDF, X.509 PEM, TOTP, HTTP headers, .env, CIDR, SQL, XML, JSON, YAML, TOML, Cron, Timestamp, Base64, etc.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "input": {
-                    "type": "string",
-                    "description": "Sample text to classify"
-                }
-            },
-            "required": ["input"],
+            "properties": props,
+            "required": required,
             "additionalProperties": false
         }
     });
-    attach_tool_metadata(&mut entry, true, include_annotations, include_output_schema);
+    attach_tool_metadata(
+        &mut entry,
+        true,
+        !sandbox.has_write_access(),
+        include_annotations,
+        include_output_schema,
+    );
+    entry
+}
+
+fn build_list_recipes_tool_entry(
+    sandbox: &PathSandbox,
+    include_annotations: bool,
+    include_output_schema: bool,
+) -> Value {
+    let mut entry = json!({
+        "name": "ferkit_list_recipes",
+        "description": "List discovered project recipes from `.ferkit/recipes/*.json` allowed by the active category policy.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": false
+        }
+    });
+    attach_tool_metadata(
+        &mut entry,
+        true,
+        !sandbox.has_write_access(),
+        include_annotations,
+        include_output_schema,
+    );
     entry
 }
 
 fn build_mcp_router_tool_list(
+    sandbox: &PathSandbox,
     include_annotations: bool,
     include_output_schema: bool,
 ) -> Vec<Value> {
+    let read_only = !sandbox.has_write_access();
     let mut search_entry = json!({
         "name": "ferkit_search_tools",
-        "description": "Search allowed FerKit tools by keyword or category slug; returns compact tool IDs, names, summaries, and input modes.",
+        "description": "Search allowed FerKit tools by keyword or category slug; returns compact tool IDs, names, aliases, summaries, and input modes.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -805,6 +1925,7 @@ fn build_mcp_router_tool_list(
     attach_tool_metadata(
         &mut search_entry,
         true,
+        read_only,
         include_annotations,
         include_output_schema,
     );
@@ -827,37 +1948,101 @@ fn build_mcp_router_tool_list(
     attach_tool_metadata(
         &mut describe_entry,
         true,
+        read_only,
         include_annotations,
         include_output_schema,
     );
+
+    let mut run_props = Map::new();
+    run_props.insert(
+        "tool".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Tool ID, alias, or MCP name (e.g. `json-format`, `base64-encode`, `text-diff`)"
+        }),
+    );
+    run_props.insert(
+        "input".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Primary input payload for single-pane tools"
+        }),
+    );
+    run_props.insert(
+        "left".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Left / primary payload for two-pane tools"
+        }),
+    );
+    run_props.insert(
+        "right".to_owned(),
+        json!({
+            "type": "string",
+            "description": "Right / secondary payload for two-pane tools"
+        }),
+    );
+    run_props.insert(
+        "options".to_owned(),
+        json!({
+            "type": "object",
+            "description": "Optional key-value options object matching the tool's option schema"
+        }),
+    );
+    if sandbox.has_read_access() {
+        run_props.insert(
+            "file_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local file path for single-pane tools"
+            }),
+        );
+        run_props.insert(
+            "file_paths".to_owned(),
+            json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Ordered list of sandboxed local file paths for multi-file tools"
+            }),
+        );
+        run_props.insert(
+            "dir_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local directory path for directory tools"
+            }),
+        );
+        run_props.insert(
+            "left_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local path for left / primary input on two-pane tools"
+            }),
+        );
+        run_props.insert(
+            "right_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local path for right / secondary input on two-pane tools"
+            }),
+        );
+    }
+    if sandbox.has_write_access() {
+        run_props.insert(
+            "output_path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "Sandboxed local output file path to write the result atomically"
+            }),
+        );
+    }
 
     let mut run_entry = json!({
         "name": "ferkit_run",
         "description": "Execute any single allowed FerKit tool by ID with validated options (use `ferkit_search_tools` and `ferkit_describe_tool` to discover tools and options).",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "tool": {
-                    "type": "string",
-                    "description": "Tool ID, alias, or MCP name (e.g. `json-format`, `base64-encode`, `text-diff`)"
-                },
-                "input": {
-                    "type": "string",
-                    "description": "Primary input payload for single-pane tools"
-                },
-                "left": {
-                    "type": "string",
-                    "description": "Left / primary payload for two-pane tools"
-                },
-                "right": {
-                    "type": "string",
-                    "description": "Right / secondary payload for two-pane tools"
-                },
-                "options": {
-                    "type": "object",
-                    "description": "Optional key-value options object matching the tool's option schema"
-                }
-            },
+            "properties": run_props,
             "required": ["tool"],
             "additionalProperties": false
         }
@@ -865,6 +2050,7 @@ fn build_mcp_router_tool_list(
     attach_tool_metadata(
         &mut run_entry,
         false,
+        read_only,
         include_annotations,
         include_output_schema,
     );
@@ -873,18 +2059,21 @@ fn build_mcp_router_tool_list(
         search_entry,
         describe_entry,
         run_entry,
-        build_pipeline_tool_entry(include_annotations, include_output_schema),
-        build_detect_tool_entry(include_annotations, include_output_schema),
+        build_pipeline_tool_entry(sandbox, include_annotations, include_output_schema),
+        build_detect_tool_entry(sandbox, include_annotations, include_output_schema),
+        build_list_recipes_tool_entry(sandbox, include_annotations, include_output_schema),
     ]
 }
 
 fn build_mcp_tool_list(
     registry: &ToolRegistry,
     allowed_categories: Option<&[ToolCategory]>,
+    sandbox: &PathSandbox,
     include_annotations: bool,
     include_output_schema: bool,
 ) -> Vec<Value> {
-    let mut tools = Vec::with_capacity(registry.list().len() + 2);
+    let read_only = !sandbox.has_write_access();
+    let mut tools = Vec::with_capacity(registry.list().len() + 3);
 
     for tool in registry.list() {
         if let Some(allowed) = allowed_categories {
@@ -896,11 +2085,12 @@ fn build_mcp_tool_list(
         let mut entry = json!({
             "name": mcp_name,
             "description": format!("[{}] {}", tool.name(), tool.summary()),
-            "inputSchema": build_tool_input_schema(tool.as_ref())
+            "inputSchema": build_tool_input_schema(tool.as_ref(), sandbox)
         });
         attach_tool_metadata(
             &mut entry,
             tool.is_deterministic(),
+            read_only,
             include_annotations,
             include_output_schema,
         );
@@ -908,10 +2098,17 @@ fn build_mcp_tool_list(
     }
 
     tools.push(build_pipeline_tool_entry(
+        sandbox,
         include_annotations,
         include_output_schema,
     ));
     tools.push(build_detect_tool_entry(
+        sandbox,
+        include_annotations,
+        include_output_schema,
+    ));
+    tools.push(build_list_recipes_tool_entry(
+        sandbox,
         include_annotations,
         include_output_schema,
     ));
@@ -935,6 +2132,25 @@ fn optional_string_arg<'a>(args: &'a Map<String, Value>, key: &str) -> Result<&'
     }
 }
 
+fn optional_string_arg_opt<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("Invalid params: `{key}` must be a string")),
+    }
+}
+
+fn optional_bool_arg(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("Invalid params: `{key}` must be a boolean")),
+    }
+}
+
 fn reject_unknown_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<(), String> {
     for key in args.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -944,12 +2160,250 @@ fn reject_unknown_keys(args: &Map<String, Value>, allowed: &[&str]) -> Result<()
     Ok(())
 }
 
+fn resolve_optional_output_path(
+    args: &Map<String, Value>,
+    sandbox: &PathSandbox,
+) -> Result<Option<PathBuf>, String> {
+    match optional_string_arg_opt(args, "output_path")? {
+        None => Ok(None),
+        Some(raw) => sandbox.resolve_write_path(raw).map(Some),
+    }
+}
+
+fn resolve_tool_input(
+    tool: &dyn Tool,
+    args: &Map<String, Value>,
+    sandbox: &PathSandbox,
+) -> Result<ToolInput, String> {
+    if tool.is_two_pane() {
+        if args.contains_key("input")
+            || args.contains_key("file_path")
+            || args.contains_key("file_paths")
+            || args.contains_key("dir_path")
+        {
+            return Err(
+                "Invalid params: two-pane tool requires `left`/`right` (or `left_path`/`right_path`) instead of `input`"
+                    .to_owned(),
+            );
+        }
+
+        let left_inline = optional_string_arg_opt(args, "left")?;
+        let left_path_raw = optional_string_arg_opt(args, "left_path")?;
+        if left_inline.is_some() && left_path_raw.is_some() {
+            return Err("Invalid params: `left` and `left_path` are mutually exclusive".to_owned());
+        }
+
+        let right_inline = optional_string_arg_opt(args, "right")?;
+        let right_path_raw = optional_string_arg_opt(args, "right_path")?;
+        if right_inline.is_some() && right_path_raw.is_some() {
+            return Err(
+                "Invalid params: `right` and `right_path` are mutually exclusive".to_owned(),
+            );
+        }
+
+        let left_resolved = match left_path_raw {
+            Some(raw) => Some(sandbox.resolve_read_path(raw)?),
+            None => None,
+        };
+        let right_resolved = match right_path_raw {
+            Some(raw) => Some(sandbox.resolve_read_path(raw)?),
+            None => None,
+        };
+
+        if left_inline.is_none() && left_resolved.is_none() {
+            return Err("Invalid params: missing required argument `left`".to_owned());
+        }
+        if right_inline.is_none() && right_resolved.is_none() {
+            return Err("Invalid params: missing required argument `right`".to_owned());
+        }
+
+        if tool.accepts_binary_pair() {
+            let left_src = match (left_resolved, left_inline) {
+                (Some(path), _) => BinarySource::File(path),
+                (None, Some(s)) => {
+                    BinarySource::from_inline(s).map_err(|e| format!("Invalid params: {e}"))?
+                }
+                (None, None) => {
+                    return Err("Invalid params: missing required argument `left`".to_owned());
+                }
+            };
+            let right_src = match (right_resolved, right_inline) {
+                (Some(path), _) => BinarySource::File(path),
+                (None, Some(s)) => {
+                    BinarySource::from_inline(s).map_err(|e| format!("Invalid params: {e}"))?
+                }
+                (None, None) => {
+                    return Err("Invalid params: missing required argument `right`".to_owned());
+                }
+            };
+            return Ok(ToolInput::BinaryPair {
+                left: left_src,
+                right: right_src,
+            });
+        }
+
+        let left_text = match (left_resolved, left_inline) {
+            (Some(path), _) => fs::read_to_string(&path).map_err(|err| {
+                format!(
+                    "Failed to read `left_path` `{}` as UTF-8 text: {err}",
+                    path.display()
+                )
+            })?,
+            (None, Some(s)) => s.to_owned(),
+            (None, None) => {
+                return Err("Invalid params: missing required argument `left`".to_owned());
+            }
+        };
+        let right_text = match (right_resolved, right_inline) {
+            (Some(path), _) => fs::read_to_string(&path).map_err(|err| {
+                format!(
+                    "Failed to read `right_path` `{}` as UTF-8 text: {err}",
+                    path.display()
+                )
+            })?,
+            (None, Some(s)) => s.to_owned(),
+            (None, None) => {
+                return Err("Invalid params: missing required argument `right`".to_owned());
+            }
+        };
+        return Ok(ToolInput::from_pair(left_text, right_text));
+    }
+
+    // Single-pane tool
+    if args.contains_key("left")
+        || args.contains_key("right")
+        || args.contains_key("left_path")
+        || args.contains_key("right_path")
+    {
+        return Err(
+            "Invalid params: single-pane tool accepts `input` (or sandboxed path) instead of `left`/`right`"
+                .to_owned(),
+        );
+    }
+
+    let input_inline = optional_string_arg_opt(args, "input")?;
+    let file_path_raw = optional_string_arg_opt(args, "file_path")?;
+    let dir_path_raw = optional_string_arg_opt(args, "dir_path")?;
+    let file_paths_val = args.get("file_paths").filter(|v| !v.is_null());
+
+    let provided_count = usize::from(input_inline.is_some())
+        + usize::from(file_path_raw.is_some())
+        + usize::from(dir_path_raw.is_some())
+        + usize::from(file_paths_val.is_some());
+    if provided_count > 1 {
+        return Err(
+            "Invalid params: `input`, `file_path`, `file_paths`, and `dir_path` are mutually exclusive"
+                .to_owned(),
+        );
+    }
+
+    if let Some(fp_val) = file_paths_val {
+        if !tool.accepts_multi_file_manifest() {
+            return Err(format!(
+                "Invalid params: tool `{}` does not accept `file_paths`",
+                tool.id()
+            ));
+        }
+        let Some(arr) = fp_val.as_array() else {
+            return Err("Invalid params: `file_paths` must be an array of strings".to_owned());
+        };
+        if arr.is_empty() {
+            return Err("Invalid params: `file_paths` must not be empty".to_owned());
+        }
+        let mut resolved = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(raw) = item.as_str() else {
+                return Err(
+                    "Invalid params: every entry in `file_paths` must be a string".to_owned(),
+                );
+            };
+            let path = sandbox.resolve_read_path(raw)?;
+            if !path.is_file() {
+                return Err(format!(
+                    "Invalid params: `file_paths` entry `{raw}` is not a regular file"
+                ));
+            }
+            resolved.push(path);
+        }
+        return Ok(ToolInput::from_multi_file(resolved));
+    }
+
+    if let Some(raw_dir) = dir_path_raw {
+        if !tool.accepts_directory() {
+            return Err(format!(
+                "Invalid params: tool `{}` does not accept `dir_path`",
+                tool.id()
+            ));
+        }
+        let path = sandbox.resolve_read_path(raw_dir)?;
+        if !path.is_dir() {
+            return Err(format!(
+                "Invalid params: `dir_path` `{raw_dir}` is not a directory"
+            ));
+        }
+        return Ok(ToolInput::from_directory(path));
+    }
+
+    if let Some(raw_file) = file_path_raw {
+        let path = sandbox.resolve_read_path(raw_file)?;
+        if path.is_dir() {
+            if tool.accepts_directory() {
+                return Ok(ToolInput::from_directory(path));
+            }
+            return Err(format!(
+                "Invalid params: `file_path` `{raw_file}` points to a directory"
+            ));
+        }
+        return Ok(ToolInput::from_file(path));
+    }
+
+    if let Some(s) = input_inline {
+        return Ok(ToolInput::from_text(s));
+    }
+
+    if tool.accepts_empty_input() {
+        Ok(ToolInput::from_text(""))
+    } else {
+        Err("Invalid params: missing required argument `input`".to_owned())
+    }
+}
+
+fn finalize_tool_output(
+    req_id: Value,
+    out: &ToolOutput,
+    output_path: Option<&Path>,
+    ext_hint: Option<&str>,
+    emit_structured: bool,
+) -> Value {
+    if let Some(target) = output_path {
+        let (bytes, mime): (std::borrow::Cow<'_, [u8]>, std::borrow::Cow<'_, str>) =
+            if let Some((b, m)) = out.resolved_binary() {
+                (b, m)
+            } else {
+                (
+                    std::borrow::Cow::Borrowed(out.text.as_bytes()),
+                    std::borrow::Cow::Borrowed("text/plain; charset=utf-8"),
+                )
+            };
+        return match write_atomic_with_summary(target, bytes.as_ref(), mime.as_ref()) {
+            Ok(summary) => {
+                let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+                let wrapped = ToolOutput::with_structured(text, summary);
+                tool_result_ok(req_id, &wrapped, None, emit_structured)
+            }
+            Err(err) => tool_result_err(req_id, err),
+        };
+    }
+    tool_result_ok(req_id, out, ext_hint, emit_structured)
+}
+
 fn handle_tool_call(
     req_id: Value,
     params: &Value,
     registry: &ToolRegistry,
     ctx: &CallContext,
     cancel: &CancellationToken,
+    progress_writer: Option<&SharedWriter>,
 ) -> Value {
     let raw_name = match params.get("name").and_then(Value::as_str) {
         Some(n) => n,
@@ -975,6 +2429,12 @@ fn handle_tool_call(
         }
     };
 
+    let progress_token = params
+        .get("_meta")
+        .and_then(|m| m.get("progressToken"))
+        .filter(|v| v.is_string() || v.is_number())
+        .cloned();
+
     let emit_structured = ctx.emit_structured;
 
     if raw_name == "ferkit_search_tools" {
@@ -985,72 +2445,38 @@ fn handle_tool_call(
         return handle_describe_tool(req_id, args, registry, ctx, emit_structured);
     }
 
+    if raw_name == "ferkit_list_recipes" {
+        return handle_list_recipes(req_id, args, registry, ctx, emit_structured);
+    }
+
     if raw_name == "ferkit_run" {
-        return handle_router_run(req_id, args, registry, ctx, cancel, emit_structured);
+        return handle_router_run(
+            req_id,
+            args,
+            registry,
+            ctx,
+            cancel,
+            emit_structured,
+            progress_writer,
+            progress_token.as_ref(),
+        );
     }
 
     if raw_name == "ferkit_pipeline" {
-        if let Err(msg) = reject_unknown_keys(args, &["recipe", "input"]) {
-            return rpc_err(req_id, -32602, msg);
-        }
-        let recipe = match require_string_arg(args, "recipe") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
-        };
-        let input = match require_string_arg(args, "input") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
-        };
-        let pipeline = match Pipeline::parse(recipe) {
-            Ok(p) => p,
-            Err(err) => return tool_result_err(req_id, err.to_string()),
-        };
-
-        // Enforce `--categories` policy on every step before executing anything.
-        for (idx, step) in pipeline.steps().iter().enumerate() {
-            if let Some(tool) = registry.get(&step.tool_id) {
-                if !ctx.category_allowed(tool.category()) {
-                    return rpc_err(
-                        req_id,
-                        -32602,
-                        format!(
-                            "step #{} tool '{}' ({}) is disallowed by --categories policy",
-                            idx + 1,
-                            tool.id(),
-                            tool.category().slug()
-                        ),
-                    );
-                }
-            }
-        }
-
-        return match pipeline.execute_with_trace(
+        return handle_pipeline_call(
+            req_id,
+            args,
             registry,
-            &ToolInput::from_text(input),
+            ctx,
             cancel,
-            false,
-        ) {
-            Ok(rep) => tool_result_ok(req_id, &rep.final_output, emit_structured),
-            Err(err) => tool_result_err(req_id, err.to_string()),
-        };
+            emit_structured,
+            progress_writer,
+            progress_token.as_ref(),
+        );
     }
 
     if raw_name == "ferkit_detect" {
-        if let Err(msg) = reject_unknown_keys(args, &["input"]) {
-            return rpc_err(req_id, -32602, msg);
-        }
-        let input = match require_string_arg(args, "input") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
-        };
-        let matches: Vec<_> = SmartDetector::detect(registry, input)
-            .into_iter()
-            .filter(|m| ctx.category_allowed(m.category))
-            .collect();
-        let structured = serde_json::to_value(&matches).unwrap_or(Value::Null);
-        let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
-        let out = ToolOutput::with_structured(text, structured);
-        return tool_result_ok(req_id, &out, emit_structured);
+        return handle_detect_call(req_id, args, registry, ctx, emit_structured);
     }
 
     let lookup_id = raw_name
@@ -1071,46 +2497,410 @@ fn handle_tool_call(
         );
     }
 
-    let reserved_keys: &[&str] = if tool.is_two_pane() {
-        &["left", "right"]
+    let mut reserved: Vec<&str> = if tool.is_two_pane() {
+        let mut r = vec!["left", "right"];
+        if ctx.sandbox.has_read_access() {
+            r.push("left_path");
+            r.push("right_path");
+        }
+        r
     } else {
-        &["input"]
+        let mut r = vec!["input"];
+        if ctx.sandbox.has_read_access() {
+            r.push("file_path");
+            if tool.accepts_multi_file_manifest() {
+                r.push("file_paths");
+            }
+            if tool.accepts_directory() {
+                r.push("dir_path");
+            }
+        }
+        r
+    };
+    if ctx.sandbox.has_write_access() {
+        reserved.push("output_path");
+    }
+
+    let schema = tool.options_schema();
+    let opts = match ToolOptions::from_json_object(&schema, args, &reserved) {
+        Ok(o) => o,
+        Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
     };
 
-    let tool_input = if tool.is_two_pane() {
-        let left = match require_string_arg(args, "left") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
+    let output_path = match resolve_optional_output_path(args, &ctx.sandbox) {
+        Ok(p) => p,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let tool_input = match resolve_tool_input(tool.as_ref(), args, &ctx.sandbox) {
+        Ok(inp) => inp,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let start_msg = format!("Running {}", tool.id());
+    emit_progress(progress_writer, progress_token.as_ref(), 0, 1, &start_msg);
+    let exec_result = tool.execute(&tool_input, &opts, cancel);
+    let end_msg = format!("Completed {}", tool.id());
+    emit_progress(progress_writer, progress_token.as_ref(), 1, 1, &end_msg);
+
+    let ext_hint = tool.output_extension(&opts);
+    match exec_result {
+        Ok(out) => finalize_tool_output(
+            req_id,
+            &out,
+            output_path.as_deref(),
+            Some(ext_hint),
+            emit_structured,
+        ),
+        Err(err) => tool_result_err(req_id, err.to_string()),
+    }
+}
+
+fn handle_list_recipes(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    emit_structured: bool,
+) -> Value {
+    if let Err(msg) = reject_unknown_keys(args, &[]) {
+        return rpc_err(req_id, -32602, msg);
+    }
+    let recipes = discover_allowed_recipes(
+        ctx.recipes_dir.as_deref(),
+        ctx.allowed_categories.as_deref(),
+        registry,
+    );
+    let items: Vec<Value> = recipes
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "steps": r.steps,
+                "step_args": r.step_args,
+                "recipe_expr": r.recipe_expr,
+                "path": r.path.display().to_string(),
+            })
+        })
+        .collect();
+    let structured = Value::Array(items);
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
+    let out = ToolOutput::with_structured(text, structured);
+    tool_result_ok(req_id, &out, None, emit_structured)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_pipeline_call(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    cancel: &CancellationToken,
+    emit_structured: bool,
+    progress_writer: Option<&SharedWriter>,
+    progress_token: Option<&Value>,
+) -> Value {
+    let mut allowed = vec![
+        "recipe",
+        "recipe_name",
+        "input",
+        "left",
+        "right",
+        "overrides",
+        "include_trace",
+    ];
+    if ctx.sandbox.has_read_access() {
+        allowed.push("file_path");
+        allowed.push("left_path");
+        allowed.push("right_path");
+    }
+    if ctx.sandbox.has_write_access() {
+        allowed.push("output_path");
+    }
+    if let Err(msg) = reject_unknown_keys(args, &allowed) {
+        return rpc_err(req_id, -32602, msg);
+    }
+
+    let inline_recipe = match optional_string_arg_opt(args, "recipe") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let recipe_name = match optional_string_arg_opt(args, "recipe_name") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    if inline_recipe.is_some() && recipe_name.is_some() {
+        return rpc_err(
+            req_id,
+            -32602,
+            "Invalid params: `recipe` and `recipe_name` are mutually exclusive",
+        );
+    }
+
+    let recipe_expr = match (inline_recipe, recipe_name) {
+        (Some(expr), None) => expr.to_owned(),
+        (None, Some(name)) => {
+            let recipes = discover_allowed_recipes(
+                ctx.recipes_dir.as_deref(),
+                ctx.allowed_categories.as_deref(),
+                registry,
+            );
+            match find_recipe_by_name(&recipes, name) {
+                Some(r) => r.recipe_expr.clone(),
+                None => {
+                    let available = recipes
+                        .iter()
+                        .map(|r| r.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return rpc_err(
+                        req_id,
+                        -32602,
+                        if available.is_empty() {
+                            format!("Unknown project recipe `{name}` (no recipes discovered)")
+                        } else {
+                            format!("Unknown project recipe `{name}` (available: {available})")
+                        },
+                    );
+                }
+            }
+        }
+        (None, None) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: provide either `recipe` or `recipe_name`",
+            );
+        }
+        (Some(_), Some(_)) => unreachable!(),
+    };
+
+    let include_trace = match optional_bool_arg(args, "include_trace") {
+        Ok(b) => b,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let output_path = match resolve_optional_output_path(args, &ctx.sandbox) {
+        Ok(p) => p,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let mut pipeline = match Pipeline::parse(&recipe_expr) {
+        Ok(p) => p,
+        Err(err) => return tool_result_err(req_id, err.to_string()),
+    };
+
+    // Enforce `--categories` policy on every step before executing anything.
+    for (idx, step) in pipeline.steps().iter().enumerate() {
+        if let Some(tool) = registry.get(&step.tool_id) {
+            if !ctx.category_allowed(tool.category()) {
+                return rpc_err(
+                    req_id,
+                    -32602,
+                    format!(
+                        "step #{} tool '{}' ({}) is disallowed by --categories policy",
+                        idx + 1,
+                        tool.id(),
+                        tool.category().slug()
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(ov_val) = args.get("overrides").filter(|v| !v.is_null()) {
+        let Some(ov_map) = ov_val.as_object() else {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: `overrides` must be a JSON object",
+            );
         };
-        let right = match require_string_arg(args, "right") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
+        let mut parsed = Vec::with_capacity(ov_map.len());
+        for (k, v) in ov_map {
+            let val_str = match v {
+                Value::String(s) => s.clone(),
+                Value::Bool(b) => b.to_string(),
+                Value::Number(n) => n.to_string(),
+                _ => {
+                    return rpc_err(
+                        req_id,
+                        -32602,
+                        format!(
+                            "Invalid params: override `{k}` must be a string, number, or boolean"
+                        ),
+                    );
+                }
+            };
+            let spec = format!("{k}={val_str}");
+            match RecipeOverride::parse(&spec) {
+                Ok(ov) => parsed.push(ov),
+                Err(err) => {
+                    return rpc_err(req_id, -32602, format!("Invalid params: {err}"));
+                }
+            }
+        }
+        pipeline = match pipeline.with_option_overrides(registry, &parsed) {
+            Ok(p) => p,
+            Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
         };
-        ToolInput::from_pair(left, right)
-    } else if tool.accepts_empty_input() {
+    }
+
+    let first_tool = pipeline
+        .steps()
+        .first()
+        .and_then(|step| registry.get(&step.tool_id));
+
+    let initial_input = if let Some(tool) = first_tool.as_deref() {
+        match resolve_tool_input(tool, args, &ctx.sandbox) {
+            Ok(inp) => inp,
+            Err(msg) => return rpc_err(req_id, -32602, msg),
+        }
+    } else {
         let input = match optional_string_arg(args, "input") {
             Ok(s) => s,
             Err(msg) => return rpc_err(req_id, -32602, msg),
         };
         ToolInput::from_text(input)
-    } else {
-        let input = match require_string_arg(args, "input") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let step_ids: Vec<String> = pipeline.steps().iter().map(|s| s.tool_id.clone()).collect();
+    let total_steps = step_ids.len().max(1);
+
+    let rep =
+        match pipeline.execute_with_progress(registry, &initial_input, cancel, false, |step_num| {
+            let tool_label = step_ids
+                .get(step_num.saturating_sub(1))
+                .map_or("step", String::as_str);
+            let msg = format!("Step {step_num}/{total_steps}: {tool_label}");
+            emit_progress(progress_writer, progress_token, step_num, total_steps, &msg);
+        }) {
+            Ok(rep) => rep,
+            Err(err) => return tool_result_err(req_id, err.to_string()),
         };
-        ToolInput::from_text(input)
-    };
 
-    let schema = tool.options_schema();
-    let opts = match ToolOptions::from_json_object(&schema, args, reserved_keys) {
-        Ok(o) => o,
-        Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
-    };
-
-    match tool.execute(&tool_input, &opts, cancel) {
-        Ok(out) => tool_result_ok(req_id, &out, emit_structured),
-        Err(err) => tool_result_err(req_id, err.to_string()),
+    if let Some(target) = output_path.as_deref() {
+        let (bytes, mime): (std::borrow::Cow<'_, [u8]>, std::borrow::Cow<'_, str>) =
+            if let Some((b, m)) = rep.final_output.resolved_binary() {
+                (b, m)
+            } else {
+                (
+                    std::borrow::Cow::Borrowed(rep.final_output.text.as_bytes()),
+                    std::borrow::Cow::Borrowed("text/plain; charset=utf-8"),
+                )
+            };
+        return match write_atomic_with_summary(target, bytes.as_ref(), mime.as_ref()) {
+            Ok(mut summary) => {
+                if include_trace {
+                    summary["trace"] = json!({
+                        "total_duration_us": rep.total_duration_us,
+                        "steps": rep.steps,
+                    });
+                }
+                let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+                let wrapped = ToolOutput::with_structured(text, summary);
+                tool_result_ok(req_id, &wrapped, None, emit_structured)
+            }
+            Err(err) => tool_result_err(req_id, err),
+        };
     }
+
+    if include_trace {
+        let mut out = rep.final_output;
+        let base_payload = out
+            .structured
+            .clone()
+            .unwrap_or_else(|| Value::String(out.text.clone()));
+        out.structured = Some(json!({
+            "output": base_payload,
+            "trace": {
+                "total_duration_us": rep.total_duration_us,
+                "steps": rep.steps,
+            }
+        }));
+        return tool_result_ok(req_id, &out, None, emit_structured);
+    }
+
+    tool_result_ok(req_id, &rep.final_output, None, emit_structured)
+}
+
+fn handle_detect_call(
+    req_id: Value,
+    args: &Map<String, Value>,
+    registry: &ToolRegistry,
+    ctx: &CallContext,
+    emit_structured: bool,
+) -> Value {
+    let mut allowed = vec!["input"];
+    if ctx.sandbox.has_read_access() {
+        allowed.push("file_path");
+    }
+    if let Err(msg) = reject_unknown_keys(args, &allowed) {
+        return rpc_err(req_id, -32602, msg);
+    }
+
+    let input_inline = match optional_string_arg_opt(args, "input") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let file_path_raw = match optional_string_arg_opt(args, "file_path") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    if input_inline.is_some() && file_path_raw.is_some() {
+        return rpc_err(
+            req_id,
+            -32602,
+            "Invalid params: `input` and `file_path` are mutually exclusive",
+        );
+    }
+
+    let raw_matches = match (file_path_raw, input_inline) {
+        (Some(raw_path), None) => {
+            let path = match ctx.sandbox.resolve_read_path(raw_path) {
+                Ok(p) => p,
+                Err(msg) => return rpc_err(req_id, -32602, msg),
+            };
+            match SmartDetector::detect_file(registry, &path) {
+                Ok(m) => m,
+                Err(err) => return tool_result_err(req_id, err.to_string()),
+            }
+        }
+        (None, Some(text)) => {
+            if text.starts_with("data:") && text.contains(";base64,") {
+                match BinarySource::from_inline(text) {
+                    Ok(BinarySource::Bytes(bytes)) => SmartDetector::detect_bytes(registry, &bytes),
+                    Ok(BinarySource::File(path)) => {
+                        match SmartDetector::detect_file(registry, &path) {
+                            Ok(m) => m,
+                            Err(err) => return tool_result_err(req_id, err.to_string()),
+                        }
+                    }
+                    Err(err) => return tool_result_err(req_id, err.to_string()),
+                }
+            } else {
+                SmartDetector::detect(registry, text)
+            }
+        }
+        (None, None) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: missing required argument `input`",
+            );
+        }
+        (Some(_), Some(_)) => unreachable!(),
+    };
+
+    let matches: Vec<_> = raw_matches
+        .into_iter()
+        .filter(|m| ctx.category_allowed(m.category))
+        .collect();
+    let structured = serde_json::to_value(&matches).unwrap_or(Value::Null);
+    let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
+    let out = ToolOutput::with_structured(text, structured);
+    tool_result_ok(req_id, &out, None, emit_structured)
 }
 
 fn resolve_tool_ref(registry: &ToolRegistry, raw: &str) -> Option<Arc<dyn Tool>> {
@@ -1185,6 +2975,7 @@ fn handle_search_tools(
     });
     candidates.truncate(limit);
 
+    let supports_file_path = ctx.sandbox.has_read_access();
     let items: Vec<Value> = candidates
         .iter()
         .map(|t| {
@@ -1193,15 +2984,20 @@ fn handle_search_tools(
                 "name": t.name(),
                 "summary": t.summary(),
                 "category": t.category().slug(),
+                "aliases": t.aliases(),
                 "is_two_pane": t.is_two_pane(),
                 "accepts_empty_input": t.accepts_empty_input(),
+                "accepts_binary_pair": t.accepts_binary_pair(),
+                "accepts_directory": t.accepts_directory(),
+                "accepts_multi_file_manifest": t.accepts_multi_file_manifest(),
+                "supports_file_path": supports_file_path,
             })
         })
         .collect();
     let structured = Value::Array(items);
     let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
     let out = ToolOutput::with_structured(text, structured);
-    tool_result_ok(req_id, &out, emit_structured)
+    tool_result_ok(req_id, &out, None, emit_structured)
 }
 
 fn handle_describe_tool(
@@ -1257,14 +3053,15 @@ fn handle_describe_tool(
         "accepts_multi_file_manifest": tool.accepts_multi_file_manifest(),
         "is_deterministic": tool.is_deterministic(),
         "aliases": tool.aliases(),
-        "inputSchema": build_tool_input_schema(tool.as_ref()),
+        "inputSchema": build_tool_input_schema(tool.as_ref(), &ctx.sandbox),
         "options": options_detail,
     });
     let text = serde_json::to_string_pretty(&structured).unwrap_or_default();
     let out = ToolOutput::with_structured(text, structured);
-    tool_result_ok(req_id, &out, emit_structured)
+    tool_result_ok(req_id, &out, None, emit_structured)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_router_run(
     req_id: Value,
     args: &Map<String, Value>,
@@ -1272,8 +3069,21 @@ fn handle_router_run(
     ctx: &CallContext,
     cancel: &CancellationToken,
     emit_structured: bool,
+    progress_writer: Option<&SharedWriter>,
+    progress_token: Option<&Value>,
 ) -> Value {
-    if let Err(msg) = reject_unknown_keys(args, &["tool", "input", "left", "right", "options"]) {
+    let mut allowed = vec!["tool", "input", "left", "right", "options"];
+    if ctx.sandbox.has_read_access() {
+        allowed.push("file_path");
+        allowed.push("file_paths");
+        allowed.push("dir_path");
+        allowed.push("left_path");
+        allowed.push("right_path");
+    }
+    if ctx.sandbox.has_write_access() {
+        allowed.push("output_path");
+    }
+    if let Err(msg) = reject_unknown_keys(args, &allowed) {
         return rpc_err(req_id, -32602, msg);
     }
     let raw_tool = match require_string_arg(args, "tool") {
@@ -1308,44 +3118,14 @@ fn handle_router_run(
         }
     };
 
-    let tool_input = if tool.is_two_pane() {
-        if args.contains_key("input") {
-            return rpc_err(
-                req_id,
-                -32602,
-                "Invalid params: two-pane tool requires `left` and `right` instead of `input`",
-            );
-        }
-        let left = match require_string_arg(args, "left") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
-        };
-        let right = match require_string_arg(args, "right") {
-            Ok(s) => s,
-            Err(msg) => return rpc_err(req_id, -32602, msg),
-        };
-        ToolInput::from_pair(left, right)
-    } else {
-        if args.contains_key("left") || args.contains_key("right") {
-            return rpc_err(
-                req_id,
-                -32602,
-                "Invalid params: single-pane tool accepts `input` instead of `left`/`right`",
-            );
-        }
-        if tool.accepts_empty_input() {
-            let input = match optional_string_arg(args, "input") {
-                Ok(s) => s,
-                Err(msg) => return rpc_err(req_id, -32602, msg),
-            };
-            ToolInput::from_text(input)
-        } else {
-            let input = match require_string_arg(args, "input") {
-                Ok(s) => s,
-                Err(msg) => return rpc_err(req_id, -32602, msg),
-            };
-            ToolInput::from_text(input)
-        }
+    let output_path = match resolve_optional_output_path(args, &ctx.sandbox) {
+        Ok(p) => p,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let tool_input = match resolve_tool_input(tool.as_ref(), args, &ctx.sandbox) {
+        Ok(inp) => inp,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
     };
 
     let schema = tool.options_schema();
@@ -1354,8 +3134,21 @@ fn handle_router_run(
         Err(err) => return rpc_err(req_id, -32602, format!("Invalid params: {err}")),
     };
 
-    match tool.execute(&tool_input, &opts, cancel) {
-        Ok(out) => tool_result_ok(req_id, &out, emit_structured),
+    let start_msg = format!("Running {}", tool.id());
+    emit_progress(progress_writer, progress_token, 0, 1, &start_msg);
+    let exec_result = tool.execute(&tool_input, &opts, cancel);
+    let end_msg = format!("Completed {}", tool.id());
+    emit_progress(progress_writer, progress_token, 1, 1, &end_msg);
+
+    let ext_hint = tool.output_extension(&opts);
+    match exec_result {
+        Ok(out) => finalize_tool_output(
+            req_id,
+            &out,
+            output_path.as_deref(),
+            Some(ext_hint),
+            emit_structured,
+        ),
         Err(err) => tool_result_err(req_id, err.to_string()),
     }
 }
@@ -1365,14 +3158,29 @@ fn mime_to_extension(mime: &str) -> &'static str {
     match base {
         "application/pdf" => "pdf",
         "application/zip" => "zip",
+        "application/x-tar" => "tar",
+        "application/gzip" | "application/x-gzip" => "gz",
+        "application/zstd" => "zst",
+        "application/x-brotli" | "application/brotli" => "br",
+        "text/csv" => "csv",
+        "application/vnd.apache.parquet" | "application/x-parquet" => "parquet",
+        "image/svg+xml" => "svg",
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
         "application/vnd.oasis.opendocument.spreadsheet" => "ods",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/json" => "json",
+        "text/plain" => "txt",
         _ => "bin",
     }
 }
 
-fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Value {
+fn tool_result_ok(
+    req_id: Value,
+    out: &ToolOutput,
+    ext_hint: Option<&str>,
+    emit_structured: bool,
+) -> Value {
     let resolved_image = out
         .resolved_binary()
         .filter(|(_, mime)| mime.starts_with("image/"));
@@ -1385,7 +3193,10 @@ fn tool_result_ok(req_id: Value, out: &ToolOutput, emit_structured: bool) -> Val
         if file.bytes.len() > MAX_MCP_PAYLOAD_BYTES {
             return tool_result_err(req_id, "File exceeds the 6 MiB MCP attachment limit".into());
         }
-        let ext = mime_to_extension(&file.mime);
+        let ext = ext_hint
+            .map(str::trim)
+            .filter(|e| !e.is_empty() && *e != "bin" && *e != "txt")
+            .unwrap_or_else(|| mime_to_extension(&file.mime));
         let mut items = vec![json!({
             "type": "resource",
             "resource": {
@@ -1547,6 +3358,10 @@ mod tests {
             .expect("initialize returns response");
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "ferkit");
         assert_eq!(init_resp["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(
+            init_resp["result"]["capabilities"]["prompts"]["listChanged"],
+            false
+        );
 
         // Unknown future/bogus protocol version falls back to server's latest supported revision
         let fallback_resp = handle_rpc_message(
@@ -1578,7 +3393,7 @@ mod tests {
             )
             .unwrap();
         let tools = list_resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 2);
+        assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 3);
 
         // Verify annotations and outputSchema on 2025-06-18
         let json_fmt = tools
@@ -1631,8 +3446,8 @@ mod tests {
             )
             .unwrap();
         let scoped_tools = scoped_list["result"]["tools"].as_array().unwrap();
-        // 5 TimeSchedule tools + ferkit_pipeline + ferkit_detect
-        assert_eq!(scoped_tools.len(), 7);
+        // 5 TimeSchedule tools + ferkit_pipeline + ferkit_detect + ferkit_list_recipes
+        assert_eq!(scoped_tools.len(), 8);
         let blocked_call = scoped
             .handle_message(
                 &json!({
@@ -1888,7 +3703,7 @@ mod tests {
 
         // 6 MiB text output limit in tool_result_ok
         let oversized_text = ToolOutput::text("x".repeat(MAX_MCP_PAYLOAD_BYTES + 1));
-        let over_resp = tool_result_ok(json!(1), &oversized_text, true);
+        let over_resp = tool_result_ok(json!(1), &oversized_text, None, true);
         assert_eq!(over_resp["result"]["isError"], true);
         assert!(over_resp["result"]["content"][0]["text"]
             .as_str()
@@ -1898,7 +3713,7 @@ mod tests {
         // Generalized non-image binary attachment (arbitrary MIME type) -> MCP EmbeddedResource
         let custom_bin = ToolOutput::text("summary")
             .with_binary(b"hello-bin".to_vec(), "application/octet-stream");
-        let bin_resp = tool_result_ok(json!(2), &custom_bin, false);
+        let bin_resp = tool_result_ok(json!(2), &custom_bin, None, false);
         assert_eq!(bin_resp["result"]["isError"], false);
         assert_eq!(bin_resp["result"]["content"][0]["type"], "resource");
         assert_eq!(
@@ -1918,7 +3733,7 @@ mod tests {
 
         // Empty summary text omits the trailing text item and maps known MIME extensions
         let pdf_bin = ToolOutput::text("").with_binary(b"%PDF-1.7".to_vec(), "application/pdf");
-        let pdf_resp = tool_result_ok(json!(3), &pdf_bin, false);
+        let pdf_resp = tool_result_ok(json!(3), &pdf_bin, None, false);
         assert_eq!(pdf_resp["result"]["isError"], false);
         assert_eq!(pdf_resp["result"]["content"].as_array().unwrap().len(), 1);
         assert_eq!(

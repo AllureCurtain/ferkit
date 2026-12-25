@@ -19,7 +19,7 @@ impl Tool for CodeDiffTool {
         "Structural Code Diff"
     }
     fn summary(&self) -> &'static str {
-        "Compare syntax and locate changes in Rust, JavaScript, TypeScript, TSX and JSON"
+        "Compare syntax and locate changes in Rust, JavaScript, TypeScript, TSX, JSON, Python and Go"
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::TextDiff
@@ -34,6 +34,8 @@ impl Tool for CodeDiffTool {
             "diff",
             "rust",
             "typescript",
+            "python",
+            "go",
         ]
     }
     fn options_schema(&self) -> Vec<OptionSpec> {
@@ -42,7 +44,15 @@ impl Tool for CodeDiffTool {
                 "language",
                 "Language",
                 "Language to parse",
-                vec!["rust", "javascript", "typescript", "tsx", "json"],
+                vec![
+                    "rust",
+                    "javascript",
+                    "typescript",
+                    "tsx",
+                    "json",
+                    "python",
+                    "go",
+                ],
                 "rust",
             ),
             OptionSpec::bool_opt(
@@ -89,6 +99,8 @@ impl Tool for CodeDiffTool {
             "typescript" | "tsx" => "typescript",
             "javascript" => "javascript",
             "json" => "json",
+            "python" => "python",
+            "go" => "go",
             _ => "rust",
         };
         (Some(language), None)
@@ -189,6 +201,10 @@ fn parse_fragments(
     if language == "rust" {
         syn::parse_file(source).map_err(invalid)?;
         rust_tokens(source.parse().map_err(invalid)?, &mut spans);
+    } else if language == "python" {
+        collect_python_tokens(source, cancel, &mut spans)?;
+    } else if language == "go" {
+        collect_go_tokens(source, cancel, &mut spans)?;
     } else {
         let wrapped;
         let (text, mode, offset) = match language {
@@ -813,4 +829,292 @@ fn scan_template_body(
         out.push((start..i, false));
     }
     i
+}
+
+fn push_delim(stack: &mut Vec<char>, open: char) {
+    stack.push(open);
+}
+
+fn pop_delim(stack: &mut Vec<char>, close: char, lang: &str) -> ToolResult<()> {
+    let expected = match close {
+        ')' => '(',
+        ']' => '[',
+        '}' => '{',
+        _ => return Ok(()),
+    };
+    match stack.pop() {
+        Some(open) if open == expected => Ok(()),
+        Some(open) => Err(invalid(format!(
+            "Mismatched {lang} delimiter: expected closing for `{open}`, found `{close}`"
+        ))),
+        None => Err(invalid(format!(
+            "Unmatched closing {lang} delimiter `{close}`"
+        ))),
+    }
+}
+
+fn ensure_balanced(stack: &[char], lang: &str) -> ToolResult<()> {
+    if let Some(&open) = stack.last() {
+        return Err(invalid(format!("Unclosed {lang} delimiter `{open}`")));
+    }
+    Ok(())
+}
+
+fn python_string_prefix_len(src: &str, start: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let b0 = *bytes.get(start)?;
+    let is_prefix1 = matches!(b0, b'r' | b'R' | b'u' | b'U' | b'b' | b'B' | b'f' | b'F');
+    if !is_prefix1 {
+        return None;
+    }
+    if let Some(&b1) = bytes.get(start + 1) {
+        if matches!(b1, b'\'' | b'"') {
+            return Some(1);
+        }
+        let pair = [b0.to_ascii_lowercase(), b1.to_ascii_lowercase()];
+        let is_prefix2 = matches!(&pair, b"rf" | b"fr" | b"rb" | b"br");
+        if is_prefix2 && matches!(bytes.get(start + 2), Some(b'\'' | b'"')) {
+            return Some(2);
+        }
+    }
+    None
+}
+
+fn scan_python_string(src: &str, start: usize, quote_pos: usize) -> ToolResult<usize> {
+    let quote = char_at(src, quote_pos).ok_or_else(|| invalid("Unterminated Python string"))?;
+    let triple = src.get(quote_pos..).is_some_and(|s| {
+        (quote == '"' && s.starts_with("\"\"\"")) || (quote == '\'' && s.starts_with("'''"))
+    });
+    let mut i = quote_pos + if triple { 3 } else { 1 };
+    while let Some(c) = char_at(src, i) {
+        if c == '\\' {
+            i += 1;
+            if let Some(esc) = char_at(src, i) {
+                i += esc.len_utf8();
+            } else {
+                return Err(invalid("Unterminated Python string escape"));
+            }
+            continue;
+        }
+        if triple {
+            if (quote == '"' && src.get(i..).is_some_and(|s| s.starts_with("\"\"\"")))
+                || (quote == '\'' && src.get(i..).is_some_and(|s| s.starts_with("'''")))
+            {
+                return Ok(i + 3);
+            }
+            i += c.len_utf8();
+        } else {
+            if matches!(c, '\n' | '\r') {
+                return Err(invalid(format!(
+                    "Unterminated Python string literal starting at byte {start}"
+                )));
+            }
+            i += c.len_utf8();
+            if c == quote {
+                return Ok(i);
+            }
+        }
+    }
+    Err(invalid(format!(
+        "Unterminated Python string literal starting at byte {start}"
+    )))
+}
+
+const PY_MULTI_OPS: &[&str] = &[
+    "**=", "//=", "<<=", ">>=", "...", "**", "//", "==", "!=", "<=", ">=", "<<", ">>", ":=", "->",
+    "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|=", "^=",
+];
+
+fn collect_python_tokens(
+    src: &str,
+    cancel: &CancellationToken,
+    out: &mut Vec<(Range<usize>, bool)>,
+) -> ToolResult<()> {
+    let mut i = 0usize;
+    let mut delims: Vec<char> = Vec::new();
+    let mut steps = 0usize;
+    while i < src.len() {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+        let Some(c) = char_at(src, i) else {
+            break;
+        };
+        if c.is_whitespace() || c == '\u{FEFF}' {
+            i += c.len_utf8();
+            continue;
+        }
+        if c == '#' {
+            let start = i;
+            while let Some(ch) = char_at(src, i) {
+                if matches!(ch, '\n' | '\r') {
+                    break;
+                }
+                i += ch.len_utf8();
+            }
+            out.push((start..i, true));
+            continue;
+        }
+        if let Some(plen) = python_string_prefix_len(src, i) {
+            let end = scan_python_string(src, i, i + plen)?;
+            out.push((i..end, false));
+            i = end;
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let end = scan_python_string(src, i, i)?;
+            out.push((i..end, false));
+            i = end;
+            continue;
+        }
+        if c.is_ascii_digit()
+            || (c == '.' && char_at(src, i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
+            let end = scan_number_literal(src, i);
+            out.push((i..end, false));
+            i = end;
+            continue;
+        }
+        if c == '_' || c.is_alphabetic() {
+            let start = i;
+            i += c.len_utf8();
+            while let Some(ch) = char_at(src, i) {
+                if ch == '_' || ch.is_alphanumeric() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push((start..i, false));
+            continue;
+        }
+        if let Some(op) = PY_MULTI_OPS
+            .iter()
+            .find(|op| src.get(i..).is_some_and(|s| s.starts_with(**op)))
+        {
+            out.push((i..i + op.len(), false));
+            i += op.len();
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => push_delim(&mut delims, c),
+            ')' | ']' | '}' => pop_delim(&mut delims, c, "Python")?,
+            _ => {}
+        }
+        let end = i + c.len_utf8();
+        out.push((i..end, false));
+        i = end;
+    }
+    ensure_balanced(&delims, "Python")
+}
+
+const GO_MULTI_OPS: &[&str] = &[
+    "&^=", "<<=", ">>=", "...", ":=", "<-", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "&^",
+    "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+];
+
+fn collect_go_tokens(
+    src: &str,
+    cancel: &CancellationToken,
+    out: &mut Vec<(Range<usize>, bool)>,
+) -> ToolResult<()> {
+    let mut i = 0usize;
+    let mut delims: Vec<char> = Vec::new();
+    let mut steps = 0usize;
+    while i < src.len() {
+        steps += 1;
+        if steps.is_multiple_of(4096) {
+            cancel.check()?;
+        }
+        let Some(c) = char_at(src, i) else {
+            break;
+        };
+        if c.is_whitespace() || c == '\u{FEFF}' {
+            i += c.len_utf8();
+            continue;
+        }
+        if src.get(i..).is_some_and(|s| s.starts_with("//")) {
+            let start = i;
+            i += 2;
+            while let Some(ch) = char_at(src, i) {
+                if matches!(ch, '\n' | '\r') {
+                    break;
+                }
+                i += ch.len_utf8();
+            }
+            out.push((start..i, true));
+            continue;
+        }
+        if src.get(i..).is_some_and(|s| s.starts_with("/*")) {
+            let start = i;
+            i += 2;
+            let end_rel = src[i..]
+                .find("*/")
+                .ok_or_else(|| invalid("Unterminated Go block comment"))?;
+            i += end_rel + 2;
+            out.push((start..i, true));
+            continue;
+        }
+        if c == '`' {
+            let start = i;
+            i += 1;
+            let end_rel = src[i..]
+                .find('`')
+                .ok_or_else(|| invalid("Unterminated Go raw string literal"))?;
+            i += end_rel + 1;
+            out.push((start..i, false));
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let end = scan_string_literal(src, i).ok_or_else(|| {
+                invalid(if c == '"' {
+                    "Unterminated Go string literal"
+                } else {
+                    "Unterminated Go rune literal"
+                })
+            })?;
+            out.push((i..end, false));
+            i = end;
+            continue;
+        }
+        if c.is_ascii_digit()
+            || (c == '.' && char_at(src, i + 1).is_some_and(|d| d.is_ascii_digit()))
+        {
+            let end = scan_number_literal(src, i);
+            out.push((i..end, false));
+            i = end;
+            continue;
+        }
+        if c == '_' || c.is_alphabetic() {
+            let start = i;
+            i += c.len_utf8();
+            while let Some(ch) = char_at(src, i) {
+                if ch == '_' || ch.is_alphanumeric() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            out.push((start..i, false));
+            continue;
+        }
+        if let Some(op) = GO_MULTI_OPS
+            .iter()
+            .find(|op| src.get(i..).is_some_and(|s| s.starts_with(**op)))
+        {
+            out.push((i..i + op.len(), false));
+            i += op.len();
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => push_delim(&mut delims, c),
+            ')' | ']' | '}' => pop_delim(&mut delims, c, "Go")?,
+            _ => {}
+        }
+        let end = i + c.len_utf8();
+        out.push((i..end, false));
+        i = end;
+    }
+    ensure_balanced(&delims, "Go")
 }

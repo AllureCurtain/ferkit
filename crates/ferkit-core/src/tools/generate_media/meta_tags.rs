@@ -71,7 +71,7 @@ impl Tool for MetaTagsTool {
     }
 
     fn sample_input(&self) -> Option<ToolSample> {
-        Some(ToolSample::single("title: FerKit — Native Rust + GPUI Developer Toolbox\ndescription: 112 offline developer tools in a single native app, CLI, and MCP server.\nurl: https://ferkit.dev\nimage: https://ferkit.dev/og-card.png\nauthor: @ferkit_dev"))
+        Some(ToolSample::single("title: FerKit — Native Rust + GPUI Developer Toolbox\ndescription: 162 offline developer tools in a single native app, CLI, and MCP server.\nurl: https://ferkit.dev\nimage: https://ferkit.dev/og-card.png\nauthor: @ferkit_dev"))
     }
 
     fn execute(

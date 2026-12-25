@@ -336,10 +336,10 @@ fn mcp_stdio_server_handles_full_jsonrpc_2_0_lifecycle_and_validation() {
     assert_eq!(lines[1]["id"], 2);
     assert!(lines[1]["result"].is_object());
 
-    // 3. tools/list (atomic tools + ferkit_pipeline + ferkit_detect)
+    // 3. tools/list (atomic tools + ferkit_pipeline + ferkit_detect + ferkit_list_recipes)
     assert_eq!(lines[2]["id"], 3);
     let tools = lines[2]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 2);
+    assert_eq!(tools.len(), ferkit_core::FULL_TOOL_COUNT + 3);
     let id_gen = tools.iter().find(|t| t["name"] == "ferkit_id_gen").unwrap();
     assert_eq!(id_gen["inputSchema"]["additionalProperties"], false);
     assert!(id_gen["inputSchema"]["required"]
@@ -479,9 +479,9 @@ fn mcp_stdio_server_category_filtering_scopes_tools_and_rejects_invalid_slugs() 
     // 0. initialize
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
 
-    // 1. tools/list: json-data + time-schedule + 2 meta
+    // 1. tools/list: json-data + time-schedule + 3 meta
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26);
+    assert_eq!(tools.len(), 27);
     assert!(tools.iter().any(|t| t["name"] == "ferkit_json_diff"));
     assert!(!tools.iter().any(|t| t["name"] == "ferkit_hash"));
 
@@ -974,9 +974,9 @@ fn mcp_router_mode_and_profile_isolation_work_end_to_end() {
         .collect();
     assert_eq!(lines.len(), 8);
 
-    // tools/list returns ONLY 5 compact meta-tools
+    // tools/list returns ONLY 6 compact meta-tools
     let tools = lines[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
@@ -986,6 +986,7 @@ fn mcp_router_mode_and_profile_isolation_work_end_to_end() {
             "ferkit_run",
             "ferkit_pipeline",
             "ferkit_detect",
+            "ferkit_list_recipes",
         ]
     );
 

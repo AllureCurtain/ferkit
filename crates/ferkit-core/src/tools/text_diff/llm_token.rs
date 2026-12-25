@@ -109,7 +109,7 @@ impl Tool for LlmTokenTool {
     }
 
     fn sample_input(&self) -> Option<ToolSample> {
-        Some(ToolSample::single("FerKit provides 112 offline developer utilities across desktop GPUI, CLI pipelines, and a built-in MCP server.\n同时支持中英文与代码混合文本的 Token 估算和上下文分块。"))
+        Some(ToolSample::single("FerKit provides 162 offline developer utilities across desktop GPUI, CLI pipelines, and a built-in MCP server.\n同时支持中英文与代码混合文本的 Token 估算和上下文分块。"))
     }
 
     fn execute(

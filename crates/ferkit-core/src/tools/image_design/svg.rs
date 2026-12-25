@@ -82,27 +82,75 @@ fn path_data(data: &str, precision: usize) -> ToolResult<String> {
     }
     Ok(result)
 }
+fn is_unit_opacity(value: &str) -> bool {
+    let v = value.trim();
+    matches!(v, "1" | "1.0" | "100%")
+        || v.parse::<f64>()
+            .is_ok_and(|n| (n - 1.0).abs() < f64::EPSILON)
+}
+
+fn normalize_number_list(value: &str) -> String {
+    value
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn collapse_ws(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn compact_tag(tag: &BytesStart<'_>, precision: usize) -> ToolResult<BytesStart<'static>> {
     let mut clean = BytesStart::new(
         std::str::from_utf8(tag.name().as_ref())
             .map_err(invalid)?
             .to_string(),
     );
+    let is_svg = tag.local_name().as_ref() == b"svg";
+    let is_path = tag.local_name().as_ref() == b"path";
     for attr in tag.attributes() {
         let a = attr.map_err(invalid)?;
-        if tag.local_name().as_ref() == b"path" && a.key.as_ref() == b"d" {
+        if is_path && a.key.as_ref() == b"d" {
             let data = path_data(std::str::from_utf8(&a.value).map_err(invalid)?, precision)?;
             clean.push_attribute(("d", data.as_str()));
+            continue;
+        }
+        // Decode the original quote style before the writer switches to double quotes.
+        let key = std::str::from_utf8(a.key.as_ref()).map_err(invalid)?;
+        let value = quick_xml::escape::unescape(std::str::from_utf8(&a.value).map_err(invalid)?)
+            .map_err(invalid)?;
+        if matches!(key, "fill-opacity" | "stroke-opacity" | "opacity")
+            && is_unit_opacity(value.as_ref())
+        {
+            continue;
+        }
+        if is_svg && key == "version" && value.trim() == "1.1" {
+            continue;
+        }
+        if matches!(key, "viewBox" | "points") {
+            let normalized = normalize_number_list(value.as_ref());
+            clean.push_attribute((key, normalized.as_str()));
+        } else if key == "class" {
+            let collapsed = collapse_ws(value.as_ref());
+            if !collapsed.is_empty() {
+                clean.push_attribute((key, collapsed.as_str()));
+            }
         } else {
-            // Decode the original quote style before the writer switches to double quotes.
-            let key = std::str::from_utf8(a.key.as_ref()).map_err(invalid)?;
-            let value =
-                quick_xml::escape::unescape(std::str::from_utf8(&a.value).map_err(invalid)?)
-                    .map_err(invalid)?;
             clean.push_attribute((key, value.as_ref()));
         }
     }
     Ok(clean)
+}
+
+fn flush_pending_groups(
+    writer: &mut Writer<Vec<u8>>,
+    pending_g: &mut Vec<(usize, BytesStart<'static>)>,
+) -> ToolResult<()> {
+    for (_, group) in pending_g.drain(..) {
+        writer.write_event(Event::Start(group)).map_err(invalid)?;
+    }
+    Ok(())
 }
 
 pub(super) fn optimize(
@@ -115,8 +163,9 @@ pub(super) fn optimize(
     let precision = o.get_i64("precision", 3).clamp(0, 12) as usize;
     let strip = o.get_bool("remove_metadata", true);
     let mut root = false;
-    let mut depth = 0;
+    let mut depth = 0usize;
     let mut preserve_until = None;
+    let mut pending_g: Vec<(usize, BytesStart<'static>)> = Vec::new();
     loop {
         cancel.check()?;
         let event = reader.read_event().map_err(invalid)?;
@@ -140,10 +189,22 @@ pub(super) fn optimize(
                     continue;
                 }
                 let node = compact_tag(tag, precision)?;
+                let is_plain_group = preserve_until.is_none()
+                    && name.as_ref() == b"g"
+                    && node.attributes().next().is_none();
                 if empty {
+                    if is_plain_group {
+                        continue;
+                    }
+                    flush_pending_groups(&mut writer, &mut pending_g)?;
                     Event::Empty(node)
                 } else {
                     depth += 1;
+                    if is_plain_group {
+                        pending_g.push((depth, node));
+                        continue;
+                    }
+                    flush_pending_groups(&mut writer, &mut pending_g)?;
                     if preserve_until.is_none()
                         && (matches!(
                             name.as_ref(),
@@ -165,6 +226,11 @@ pub(super) fn optimize(
                 }
             }
             Event::End(_) => {
+                if pending_g.last().is_some_and(|&(d, _)| d == depth) {
+                    pending_g.pop();
+                    depth -= 1;
+                    continue;
+                }
                 if preserve_until == Some(depth) {
                     preserve_until = None;
                 }
@@ -179,7 +245,10 @@ pub(super) fn optimize(
             Event::Text(_) | Event::CData(_) if depth == 0 => {
                 return Err(invalid("Text outside SVG root"))
             }
-            _ => event,
+            _ => {
+                flush_pending_groups(&mut writer, &mut pending_g)?;
+                event
+            }
         };
         writer.write_event(event).map_err(invalid)?;
     }

@@ -1,5 +1,6 @@
 //! `ferkit` — Fast Unix-pipe & AI-Agent friendly CLI powered by `ferkit-core`.
 
+#![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod mcp;
@@ -14,8 +15,9 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use ferkit_core::{
-    discover_project_recipes, CancellationToken, Pipeline, ProjectRecipe, SmartDetector,
-    ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
+    discover_project_recipes, BinarySource, CancellationToken, Pipeline, ProjectRecipe,
+    RecipeOverride, SmartDetector, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
+    ToolRegistry,
 };
 use serde_json::json;
 
@@ -64,12 +66,12 @@ enum Commands {
         tool: String,
 
         /// Inline input text (omit to read from `--file` or `stdin`)
-        #[arg(conflicts_with = "file")]
+        #[arg(conflicts_with = "files")]
         input: Option<String>,
 
-        /// Read input from a file path
+        /// Read input from one or more file or directory paths (repeatable, e.g. `-f a.pdf -f b.pdf`)
         #[arg(short = 'f', long = "file", conflicts_with = "input")]
-        file: Option<PathBuf>,
+        files: Vec<PathBuf>,
 
         /// Second inline text input (used by two-pane tools like `text-diff`, `json-diff`, `list-compare`, `json-schema-validate`)
         #[arg(long = "right", conflicts_with = "right_file")]
@@ -96,6 +98,14 @@ enum Commands {
         /// Read input from a file path
         #[arg(short = 'f', long = "file", conflicts_with = "input")]
         file: Option<PathBuf>,
+
+        /// Second inline text input when the first pipeline step is a two-pane tool
+        #[arg(long = "right", conflicts_with = "right_file")]
+        right: Option<String>,
+
+        /// Second file path when the first pipeline step is a two-pane tool
+        #[arg(long = "right-file", conflicts_with = "right")]
+        right_file: Option<PathBuf>,
     },
 
     /// Run <5ms Smart Detection on input or stdin (optionally `--apply` top tool immediately)
@@ -125,7 +135,7 @@ enum Commands {
         action: Option<ToolsAction>,
     },
 
-    /// Start a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio for Claude Code / Cursor / Codex
+    /// Start a Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio or HTTP for Claude Code / Cursor / Codex
     Mcp {
         /// Optional comma-separated or repeatable category slugs to expose (`json-data`, `crypto-auth`, `codec`, `network-web`, `text-diff`, `format-dev`, `time-schedule`, `generator`, `table-data`, `image-design`, `file-docs`)
         #[arg(short = 'c', long = "categories", value_delimiter = ',')]
@@ -138,6 +148,22 @@ enum Commands {
         /// Tool exposure mode (`all` exposes every tool; `router` exposes 5 compact meta-tools)
         #[arg(long = "mode", value_enum, default_value_t = mcp::McpMode::All)]
         mode: mcp::McpMode,
+
+        /// Allow read-only filesystem access within these directories (repeatable)
+        #[arg(long = "allow-dir")]
+        allow_dirs: Vec<PathBuf>,
+
+        /// Allow filesystem writes within these directories (repeatable)
+        #[arg(long = "allow-write-dir")]
+        allow_write_dirs: Vec<PathBuf>,
+
+        /// Directory containing `.ferkit/recipes/` to expose as MCP prompts/tools
+        #[arg(long = "recipes-dir")]
+        recipes_dir: Option<PathBuf>,
+
+        /// Optional bind address for Streamable HTTP transport (e.g. `127.0.0.1:8787`)
+        #[arg(long = "http")]
+        http_bind: Option<String>,
 
         #[command(subcommand)]
         action: Option<McpAction>,
@@ -173,6 +199,18 @@ enum McpAction {
         /// Tool exposure mode to embed in the generated MCP args
         #[arg(long = "mode", value_enum)]
         mode: Option<mcp::McpMode>,
+
+        /// Allow read-only filesystem access within these directories (repeatable)
+        #[arg(long = "allow-dir")]
+        allow_dirs: Vec<PathBuf>,
+
+        /// Allow filesystem writes within these directories (repeatable)
+        #[arg(long = "allow-write-dir")]
+        allow_write_dirs: Vec<PathBuf>,
+
+        /// Directory containing `.ferkit/recipes/` to embed in the generated MCP args
+        #[arg(long = "recipes-dir")]
+        recipes_dir: Option<PathBuf>,
     },
 }
 
@@ -200,6 +238,22 @@ enum RecipesAction {
         /// Inline input text (omit to read from `--file` or `stdin`)
         #[arg(conflicts_with = "file")]
         input: Option<String>,
+
+        /// Second inline text input when the first recipe step is a two-pane tool
+        #[arg(long = "right", conflicts_with = "right_file")]
+        right: Option<String>,
+
+        /// Second file path when the first recipe step is a two-pane tool
+        #[arg(long = "right-file", conflicts_with = "right")]
+        right_file: Option<PathBuf>,
+
+        /// Override step options as `[step|tool-id.]key=value` (repeatable)
+        #[arg(short = 'o', long = "opt")]
+        options: Vec<String>,
+
+        /// Override step options from environment variables as `[step|tool-id.]key=ENV_VAR` (repeatable)
+        #[arg(long = "opt-env")]
+        opt_env: Vec<String>,
     },
 }
 
@@ -326,6 +380,59 @@ fn resolve_mcp_categories(
     parse_mcp_categories(categories)
 }
 
+fn parse_recipe_overrides(
+    raw_opts: &[String],
+    raw_opt_envs: &[String],
+) -> Result<Vec<RecipeOverride>> {
+    let mut overrides = Vec::with_capacity(raw_opts.len() + raw_opt_envs.len());
+    for spec in raw_opts {
+        overrides.push(RecipeOverride::parse(spec)?);
+    }
+    for env_spec in raw_opt_envs {
+        let (lhs, env_var) = env_spec.split_once('=').ok_or_else(|| {
+            ToolError::InvalidInput(format!(
+                "invalid `--opt-env` value `{env_spec}` (expected `[target.]key=ENV_VAR_NAME`)"
+            ))
+        })?;
+        let lhs = lhs.trim();
+        let env_var = env_var.trim();
+        if lhs.is_empty() || env_var.is_empty() {
+            return Err(ToolError::InvalidInput(format!(
+                "invalid `--opt-env` value `{env_spec}` (expected `[target.]key=ENV_VAR_NAME`)"
+            ))
+            .into());
+        }
+        let val = std::env::var(env_var).with_context(|| {
+            format!("environment variable `{env_var}` referenced by `--opt-env {lhs}={env_var}` is not set")
+        })?;
+        overrides.push(RecipeOverride::parse(&format!("{lhs}={val}"))?);
+    }
+    Ok(overrides)
+}
+
+fn detect_input_best(
+    registry: &ToolRegistry,
+    tool_input: &ToolInput,
+    want_json: bool,
+) -> Option<&'static str> {
+    if !want_json {
+        return None;
+    }
+    match tool_input {
+        ToolInput::File(_)
+        | ToolInput::Bytes(_)
+        | ToolInput::MultiFile(_)
+        | ToolInput::Directory(_)
+        | ToolInput::Pair { .. }
+        | ToolInput::BinaryPair { .. }
+        | ToolInput::RopePair { .. } => None,
+        other => other
+            .try_borrow_text()
+            .ok()
+            .and_then(|s| SmartDetector::detect_best(registry, &s).map(|m| m.tool_id)),
+    }
+}
+
 fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
     if cli.describe {
         reject_unsupported_output_flags(cli, "--describe")?;
@@ -348,7 +455,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         Commands::Run {
             tool,
             input,
-            file,
+            files,
             right,
             right_file,
             options,
@@ -366,50 +473,67 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 .collect();
             let tool_opts = ToolOptions::from_pairs(&schema, pair_refs)?;
 
-            let tool_input =
-                if resolved.accepts_binary_pair() && (right.is_some() || right_file.is_some()) {
-                    use ferkit_core::BinarySource;
-                    let left = match file {
-                        Some(path) => BinarySource::File(path.clone()),
-                        None => match input.as_deref() {
-                            Some(text) => BinarySource::from_inline(text)?,
-                            None => {
-                                BinarySource::Bytes(read_tool_input_optional(None)?.try_to_bytes()?)
-                            }
-                        },
-                    };
-                    let right = match right_file {
-                        Some(path) => BinarySource::File(path.clone()),
-                        None => BinarySource::from_inline(right.as_deref().unwrap_or_default())?,
-                    };
-                    ToolInput::BinaryPair { left, right }
-                } else if right.is_some() || right_file.is_some() {
-                    let left_text = read_input_optional(input.as_deref(), file.as_deref())?;
-                    let right_text = read_right_input(right.as_deref(), right_file.as_deref())?;
-                    ToolInput::from_pair(left_text, right_text)
-                } else if let Some(p) = file.as_deref() {
-                    // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
-                    ToolInput::from_file(p)
-                } else {
-                    read_run_input(input.as_deref(), resolved.id(), cli.output)?
-                };
-
-            // Only run SmartDetector when JSON metadata actually includes `detected_type`.
-            let detected = if cli.output == OutputFormat::Json {
-                match &tool_input {
-                    ToolInput::File(_)
-                    | ToolInput::Bytes(_)
-                    | ToolInput::Pair { .. }
-                    | ToolInput::BinaryPair { .. }
-                    | ToolInput::RopePair { .. } => None,
-                    other => other
-                        .try_borrow_text()
-                        .ok()
-                        .and_then(|s| SmartDetector::detect_best(registry, &s).map(|m| m.tool_id)),
+            let tool_input = if files.len() > 1 {
+                if right.is_some() || right_file.is_some() {
+                    anyhow::bail!("cannot combine multiple --file flags with --right/--right-file");
                 }
+                if resolved.accepts_multi_file_manifest() {
+                    ToolInput::from_multi_file(files.clone())
+                } else if resolved.is_two_pane() && files.len() == 2 {
+                    if resolved.accepts_binary_pair() {
+                        ToolInput::BinaryPair {
+                            left: BinarySource::File(files[0].clone()),
+                            right: BinarySource::File(files[1].clone()),
+                        }
+                    } else {
+                        let left_text = fs::read_to_string(&files[0]).with_context(|| {
+                            format!("failed to read input file `{}`", files[0].display())
+                        })?;
+                        let right_text = fs::read_to_string(&files[1]).with_context(|| {
+                            format!("failed to read input file `{}`", files[1].display())
+                        })?;
+                        ToolInput::from_pair(left_text, right_text)
+                    }
+                } else {
+                    anyhow::bail!(
+                        "tool `{}` does not accept multiple `--file` inputs (received {} files)",
+                        resolved.id(),
+                        files.len()
+                    );
+                }
+            } else if files.len() == 1 && right.is_none() && right_file.is_none() {
+                if resolved.accepts_directory() && files[0].is_dir() {
+                    ToolInput::from_directory(&files[0])
+                } else {
+                    // Pass file handle directly so streaming tools (hash, hex-encode) run in O(1) memory.
+                    ToolInput::from_file(&files[0])
+                }
+            } else if resolved.accepts_binary_pair() && (right.is_some() || right_file.is_some()) {
+                let left = match files.first() {
+                    Some(path) => BinarySource::File(path.clone()),
+                    None => match input.as_deref() {
+                        Some(text) => BinarySource::from_inline(text)?,
+                        None => {
+                            BinarySource::Bytes(read_tool_input_optional(None)?.try_to_bytes()?)
+                        }
+                    },
+                };
+                let right = match right_file {
+                    Some(path) => BinarySource::File(path.clone()),
+                    None => BinarySource::from_inline(right.as_deref().unwrap_or_default())?,
+                };
+                ToolInput::BinaryPair { left, right }
+            } else if right.is_some() || right_file.is_some() {
+                let left_text =
+                    read_input_optional(input.as_deref(), files.first().map(PathBuf::as_path))?;
+                let right_text = read_right_input(right.as_deref(), right_file.as_deref())?;
+                ToolInput::from_pair(left_text, right_text)
             } else {
-                None
+                read_run_input(input.as_deref(), resolved.as_ref(), cli.output)?
             };
+
+            let detected =
+                detect_input_best(registry, &tool_input, cli.output == OutputFormat::Json);
 
             let start = Instant::now();
             let out = resolved.execute(&tool_input, &tool_opts, &CancellationToken::new())?;
@@ -431,9 +555,19 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             recipe,
             input,
             file,
+            right,
+            right_file,
         } => {
             let pipeline = Pipeline::parse(recipe)?;
-            execute_pipeline(cli, registry, &pipeline, input.as_deref(), file.as_deref())?;
+            execute_pipeline(
+                cli,
+                registry,
+                &pipeline,
+                input.as_deref(),
+                file.as_deref(),
+                right.as_deref(),
+                right_file.as_deref(),
+            )?;
         }
 
         Commands::Recipes { action } => match action {
@@ -448,6 +582,10 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 dir,
                 file,
                 input,
+                right,
+                right_file,
+                options,
+                opt_env,
             } => {
                 let root = resolve_recipe_root(dir.as_deref())?;
                 let recipes = discover_project_recipes(&root, registry);
@@ -466,8 +604,18 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                         anyhow::anyhow!("recipe `{name}` not found (available: {available})")
                     }
                 })?;
-                let pipeline = Pipeline::parse(&recipe.recipe_expr)?;
-                execute_pipeline(cli, registry, &pipeline, input.as_deref(), file.as_deref())?;
+                let overrides = parse_recipe_overrides(options, opt_env)?;
+                let pipeline = Pipeline::parse(&recipe.recipe_expr)?
+                    .with_option_overrides(registry, &overrides)?;
+                execute_pipeline(
+                    cli,
+                    registry,
+                    &pipeline,
+                    input.as_deref(),
+                    file.as_deref(),
+                    right.as_deref(),
+                    right_file.as_deref(),
+                )?;
             }
         },
 
@@ -477,9 +625,35 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             } else {
                 reject_conflicting_raw_binary(cli)?;
             }
-            let raw = read_input_required(input.as_deref(), file.as_deref())?;
+
             let start = Instant::now();
-            let matches = SmartDetector::detect(registry, &raw);
+            let (matches, apply_input) = if let Some(path) = file.as_deref() {
+                let matches = SmartDetector::detect_file(registry, path)?;
+                (matches, ToolInput::from_file(path))
+            } else if let Some(text) = input.as_deref() {
+                let matches = SmartDetector::detect(registry, text);
+                (matches, ToolInput::from_text(text))
+            } else if !io::stdin().is_terminal() {
+                let mut bytes = Vec::new();
+                io::stdin()
+                    .read_to_end(&mut bytes)
+                    .context("failed to read stdin")?;
+                if bytes.is_empty() {
+                    anyhow::bail!(
+                        "no input provided (pass an inline argument, `--file <path>`, or pipe via stdin)"
+                    );
+                }
+                let matches = SmartDetector::detect_bytes(registry, &bytes);
+                let tool_input = match String::from_utf8(bytes) {
+                    Ok(text) => ToolInput::from_text(text),
+                    Err(err) => ToolInput::from_bytes(err.into_bytes()),
+                };
+                (matches, tool_input)
+            } else {
+                anyhow::bail!(
+                    "no input provided (pass an inline argument, `--file <path>`, or pipe via stdin)"
+                );
+            };
             let detect_ms = start.elapsed().as_secs_f64() * 1000.0;
 
             if *apply {
@@ -491,11 +665,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     .ok_or_else(|| ToolError::UnknownTool(top.tool_id.to_owned()))?;
                 let opts = ToolOptions::from_defaults(&resolved.options_schema());
                 let exec_start = Instant::now();
-                let out = resolved.execute(
-                    &ToolInput::from_text(raw),
-                    &opts,
-                    &CancellationToken::new(),
-                )?;
+                let out = resolved.execute(&apply_input, &opts, &CancellationToken::new())?;
                 let duration_ms = detect_ms + exec_start.elapsed().as_secs_f64() * 1000.0;
                 emit_tool_output(
                     resolved.id(),
@@ -580,6 +750,10 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             categories,
             profile,
             mode,
+            allow_dirs,
+            allow_write_dirs,
+            recipes_dir,
+            http_bind,
             action,
             jobs,
         } => {
@@ -590,6 +764,9 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     categories: sub_categories,
                     profile: sub_profile,
                     mode: sub_mode,
+                    allow_dirs: sub_allow_dirs,
+                    allow_write_dirs: sub_allow_write_dirs,
+                    recipes_dir: sub_recipes_dir,
                 }) => {
                     let combined: Vec<String> = categories
                         .iter()
@@ -609,20 +786,51 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     }
                     let parsed = parse_mcp_categories(&combined)?.unwrap_or_default();
                     let effective_mode = sub_mode.unwrap_or(*mode);
+                    let combined_allow_dirs: Vec<PathBuf> = allow_dirs
+                        .iter()
+                        .chain(sub_allow_dirs.iter())
+                        .cloned()
+                        .collect();
+                    let combined_allow_write_dirs: Vec<PathBuf> = allow_write_dirs
+                        .iter()
+                        .chain(sub_allow_write_dirs.iter())
+                        .cloned()
+                        .collect();
+                    let effective_recipes_dir =
+                        match (recipes_dir.as_deref(), sub_recipes_dir.as_deref()) {
+                            (Some(a), Some(b)) if a != b => {
+                                anyhow::bail!("conflicting `--recipes-dir` values provided");
+                            }
+                            (a, b) => b.or(a),
+                        };
+                    let opts = mcp::ClientConfigOptions {
+                        categories: &parsed,
+                        profile: effective_profile,
+                        mode: effective_mode,
+                        allow_dirs: &combined_allow_dirs,
+                        allow_write_dirs: &combined_allow_write_dirs,
+                        recipes_dir: effective_recipes_dir,
+                    };
                     writeln!(
                         io::stdout().lock(),
                         "{}",
-                        mcp::render_client_config(
-                            client,
-                            &parsed,
-                            effective_profile,
-                            effective_mode,
-                        )?
+                        mcp::render_client_config_with_options(client, &opts)?
                     )?;
                 }
                 None => {
                     let filter = resolve_mcp_categories(categories, *profile)?;
-                    mcp::run_stdio_server(registry, filter, *mode, *jobs)?;
+                    mcp::run_server(
+                        registry,
+                        mcp::McpServerConfig {
+                            allowed_categories: filter,
+                            mode: *mode,
+                            jobs: *jobs,
+                            allow_dirs: allow_dirs.clone(),
+                            allow_write_dirs: allow_write_dirs.clone(),
+                            recipes_dir: recipes_dir.clone(),
+                            http_bind: http_bind.clone(),
+                        },
+                    )?;
                 }
             }
         }
@@ -645,6 +853,8 @@ fn execute_pipeline(
     pipeline: &Pipeline,
     input: Option<&str>,
     file: Option<&Path>,
+    right: Option<&str>,
+    right_file: Option<&Path>,
 ) -> Result<()> {
     reject_conflicting_raw_binary(cli)?;
     let first = pipeline
@@ -652,12 +862,52 @@ fn execute_pipeline(
         .first()
         .and_then(|s| registry.get(&s.tool_id));
     let first_accepts_empty = first.as_ref().is_some_and(|t| t.accepts_empty_input());
-    let tool_input = if let Some(p) = file {
-        ToolInput::from_file(p)
+    let tool_input = if right.is_some() || right_file.is_some() {
+        let Some(first_tool) = first.as_ref() else {
+            let first_id = pipeline
+                .steps()
+                .first()
+                .map(|s| s.tool_id.as_str())
+                .unwrap_or_default();
+            return Err(ToolError::UnknownTool(first_id.to_owned()).into());
+        };
+        if !first_tool.is_two_pane() {
+            anyhow::bail!(
+                "`--right`/`--right-file` requires the first pipeline step (`{}`) to be a two-pane tool",
+                first_tool.id()
+            );
+        }
+        if first_tool.accepts_binary_pair() {
+            let left = match file {
+                Some(path) => BinarySource::File(path.to_path_buf()),
+                None => match input {
+                    Some(text) => BinarySource::from_inline(text)?,
+                    None => BinarySource::Bytes(read_tool_input_optional(None)?.try_to_bytes()?),
+                },
+            };
+            let right_src = match right_file {
+                Some(path) => BinarySource::File(path.to_path_buf()),
+                None => BinarySource::from_inline(right.unwrap_or_default())?,
+            };
+            ToolInput::BinaryPair {
+                left,
+                right: right_src,
+            }
+        } else {
+            let left_text = read_input_optional(input, file)?;
+            let right_text = read_right_input(right, right_file)?;
+            ToolInput::from_pair(left_text, right_text)
+        }
+    } else if let Some(p) = file {
+        if first.as_ref().is_some_and(|t| t.accepts_directory()) && p.is_dir() {
+            ToolInput::from_directory(p)
+        } else {
+            ToolInput::from_file(p)
+        }
     } else if input.is_none()
         && !io::stdin().is_terminal()
         && cli.output == OutputFormat::Text
-        && first.as_ref().is_some_and(|t| can_stream(t.id()))
+        && first.as_ref().is_some_and(|t| t.supports_streaming_stdin())
     {
         use std::io::BufRead;
         if !first_accepts_empty && io::stdin().lock().fill_buf()?.is_empty() {
@@ -673,17 +923,7 @@ fn execute_pipeline(
     };
 
     let want_json = cli.output == OutputFormat::Json;
-    let detected = if want_json {
-        match &tool_input {
-            ToolInput::File(_) | ToolInput::Bytes(_) => None,
-            other => other
-                .try_borrow_text()
-                .ok()
-                .and_then(|s| SmartDetector::detect_best(registry, &s).map(|m| m.tool_id)),
-        }
-    } else {
-        None
-    };
+    let detected = detect_input_best(registry, &tool_input, want_json);
 
     let report =
         pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), want_json)?;
@@ -972,18 +1212,15 @@ fn parse_kv_flags(raw_flags: &[String]) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn can_stream(id: &str) -> bool {
-    matches!(
-        id,
-        "hash" | "hex-encode" | "base64-encode" | "jsonl-convert" | "csv-query"
-    )
-}
-
-fn read_run_input(inline: Option<&str>, id: &str, format: OutputFormat) -> Result<ToolInput> {
+fn read_run_input(
+    inline: Option<&str>,
+    tool: &dyn Tool,
+    format: OutputFormat,
+) -> Result<ToolInput> {
     if inline.is_none()
         && !io::stdin().is_terminal()
         && format == OutputFormat::Text
-        && can_stream(id)
+        && tool.supports_streaming_stdin()
     {
         return Ok(ToolInput::Stdin);
     }
@@ -1041,16 +1278,6 @@ fn read_input_optional(inline: Option<&str>, file: Option<&std::path::Path>) -> 
         return Ok(buf);
     }
     Ok(String::new())
-}
-
-fn read_input_required(inline: Option<&str>, file: Option<&std::path::Path>) -> Result<String> {
-    let text = read_input_optional(inline, file)?;
-    if text.is_empty() && inline.is_none() && file.is_none() {
-        anyhow::bail!(
-            "no input provided (pass an inline argument, `--file <path>`, or pipe via stdin)"
-        );
-    }
-    Ok(text)
 }
 
 fn read_right_input(inline: Option<&str>, file: Option<&std::path::Path>) -> Result<String> {

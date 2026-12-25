@@ -167,12 +167,18 @@ impl Tool for CodeFormatTool {
                     .map_err(|e| ToolError::InvalidInput(e.to_string()))?
             }
             ("scss", "minify") => minify_scss(&raw, cancel)?,
-            ("css", "pretty") => format_css(&raw, indent, cancel)?,
+            ("css", "pretty") => {
+                let mut opts = malva::config::FormatOptions::default();
+                opts.layout.indent_width = indent;
+                match malva::format_text(&raw, malva::Syntax::Css, &opts) {
+                    Ok(formatted) => formatted.trim_end().to_owned(),
+                    Err(_) => format_css(&raw, indent, cancel)?,
+                }
+            }
             ("css", "minify") => minify_css(&raw, cancel)?,
             ("html", "pretty") => format_html(&raw, indent, cancel)?,
             ("html", "minify") => minify_html(&raw, cancel)?,
-            ("js", "pretty") => format_js(&raw, indent, cancel)?,
-            ("js", "minify") => minify_js(&raw, cancel)?,
+            ("js", "pretty" | "minify") => format_or_minify_js_ast(&raw, mode, indent, cancel)?,
             (_, other_mode) if other_mode != "pretty" && other_mode != "minify" => {
                 return Err(ToolError::InvalidOption {
                     key: "mode".to_owned(),
@@ -200,19 +206,142 @@ impl Tool for CodeFormatTool {
     }
 }
 
+fn format_or_minify_js_ast(
+    raw: &str,
+    mode: &str,
+    indent: usize,
+    cancel: &CancellationToken,
+) -> ToolResult<String> {
+    use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
+    use oxc_span::SourceType;
+
+    // Preserve verbatim spacing inside nested `${ ... }` templates, hashbang + semicolon
+    // minification contracts, ternary `? .5` literals, and ASI-significant line breaks.
+    let preserve_lexical = raw.contains("${ ")
+        || (mode == "minify"
+            && (raw.contains("? .")
+                || raw.starts_with("#!")
+                || has_asi_significant_breaks(raw, cancel)?));
+
+    if !preserve_lexical {
+        let sources = [SourceType::mjs(), SourceType::cjs(), SourceType::default()];
+        for source in sources {
+            cancel.check()?;
+            let alloc = oxc_allocator::Allocator::default();
+            let parsed = oxc_parser::Parser::new(&alloc, raw, source).parse();
+            if parsed.errors.is_empty() {
+                cancel.check()?;
+                let opts = if mode == "minify" {
+                    CodegenOptions::minify()
+                } else {
+                    CodegenOptions {
+                        indent_char: IndentChar::Space,
+                        indent_width: indent,
+                        ..Default::default()
+                    }
+                };
+                return Ok(Codegen::new()
+                    .with_options(opts)
+                    .build(&parsed.program)
+                    .code
+                    .trim_end()
+                    .to_owned());
+            }
+        }
+    }
+
+    if mode == "minify" {
+        minify_js(raw, cancel)
+    } else {
+        format_js(raw, indent, cancel)
+    }
+}
+
+fn has_asi_significant_breaks(src: &str, cancel: &CancellationToken) -> ToolResult<bool> {
+    if !src.contains('\n') && !src.contains('\r') {
+        return Ok(false);
+    }
+    let tokens = lex_js(src, cancel)?;
+    let mut prev: Option<JsToken> = None;
+    let mut carry_line_break = false;
+    for mut tok in tokens {
+        match tok.kind {
+            JsKind::Shebang => continue,
+            JsKind::LineComment => {
+                carry_line_break = true;
+                continue;
+            }
+            JsKind::BlockComment => {
+                if token_text(src, &tok).chars().any(is_line_term) {
+                    carry_line_break = true;
+                }
+                continue;
+            }
+            _ => {
+                if carry_line_break {
+                    tok.line_break_before = true;
+                    carry_line_break = false;
+                }
+            }
+        }
+        if let Some(ref prev_tok) = prev {
+            if tok.line_break_before && !can_drop_line_break(prev_tok, &tok, src) {
+                return Ok(true);
+            }
+        }
+        prev = Some(tok);
+    }
+    Ok(false)
+}
+
 fn detect_code_lang(raw: &str) -> &'static str {
     let t = raw.trim();
-    if t.starts_with("<!") || t.starts_with('<') && t.contains('>') {
+    if t.starts_with("<!") || (t.starts_with('<') && t.contains('>')) {
         return "html";
     }
-    if t.contains("function ")
+    let has_ts_cue = t.contains("interface ")
+        || (t.contains("type ") && t.contains(" = "))
+        || t.contains(": string")
+        || t.contains(": number")
+        || t.contains(": boolean")
+        || t.contains(": void")
+        || t.contains(": any")
+        || t.contains(": unknown")
+        || t.contains(": never")
+        || t.contains(": React.")
+        || t.contains(": JSX.")
+        || t.contains("as const")
+        || t.contains("readonly ")
+        || t.contains("implements ")
+        || t.contains("enum ");
+    let has_js_cue = t.contains("function ")
         || t.contains("const ")
         || t.contains("let ")
         || t.contains("=>")
         || t.contains("import ")
-        || t.contains("export ")
-    {
+        || t.contains("export ");
+    let has_jsx_cue = t.contains("/>") || (t.contains("</") && t.contains('>'));
+    if has_js_cue || has_ts_cue {
+        if has_ts_cue && has_jsx_cue {
+            return "tsx";
+        }
+        if has_ts_cue {
+            return "typescript";
+        }
+        if has_jsx_cue {
+            return "jsx";
+        }
         return "js";
+    }
+    let has_scss_cue = t.contains("@mixin ")
+        || t.contains("@include ")
+        || t.contains("@extend ")
+        || t.contains("&:")
+        || t.contains("&.")
+        || t.contains("&-")
+        || (t.contains('$') && t.contains(':') && t.contains(';'));
+    if has_scss_cue {
+        return "scss";
     }
     if t.contains('{') && t.contains(':') && t.contains('}') {
         return "css";

@@ -78,7 +78,7 @@ impl Tool for EmailInspectTool {
     }
 
     fn sample_input(&self) -> Option<ToolSample> {
-        Some(ToolSample::single("From: FerKit Alerts <alerts@ferkit.dev>\nTo: dev@example.com\nSubject: =?UTF-8?B?RmVyS2l0IOaegeiAgeiviuW8oA==?=\nDate: Fri, 18 Dec 2026 09:00:00 +0000\nMessage-ID: <20261218.01@ferkit.dev>\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\nAll 112 offline developer tools passed CI cleanly."))
+        Some(ToolSample::single("From: FerKit Alerts <alerts@ferkit.dev>\nTo: dev@example.com\nSubject: =?UTF-8?B?RmVyS2l0IOaegeiAgeiviuW8oA==?=\nDate: Fri, 18 Dec 2026 09:00:00 +0000\nMessage-ID: <20261218.01@ferkit.dev>\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\nAll 162 offline developer tools passed CI cleanly."))
     }
 
     fn execute(
