@@ -6,14 +6,14 @@
 
 FerKit 将开发者日常、安全审计、云原生与 API 研发最高频的 **162 个离线原子工具**（涵盖 JSON 修复/扁平化与体积分析/JSONPath/语义 Diff/RFC 6902 & Merge Patch 应用/Draft 4~2020-12 Schema 校验/`jq` 查询、PHP 序列化与移动多语言资源转换、MessagePack/CBOR/Protobuf Wire 无 Schema 解码、JSON 一键推导 Rust/TS/Go/Python/Zod/SQL/Kotlin/Java/C#/GraphQL/Protobuf/JSON Schema、XML/YAML/TOML/CSV/INI/Properties/Query 与表格/SQL INSERT/LaTeX 互转、`.env` 脱敏互转与双栏对比、10 万行级 Histogram Diff 与文本相似度、JWT/SAML/OAuth2 PKCE/ASN.1 BER·DER/SSH 公钥 Randomart、密钥扫描与脱敏、HAR 抓包脱敏与分析、数据库连接串/SPF·DMARC·PTR/URL 构建/CIDR 子网划分/国际电话号码解析、Glob 通配符与 Nginx·Logfmt·NDJSON 日志聚合、中文盘古混排/人民币大写/词组级简繁转换、LLM Token 精确 BPE 计数与分块、MyBatis/JDBC SQL 参数绑定、SemVer 范围匹配、HTML/SVG 转 React JSX、IANA 时区夏令时与 SLA 停机预算、iCalendar `.ics`/RRULE、目录树/ASCII 表格/离线 `.gitignore` 与 SEO Meta/Open Graph、15 主题离线速查表、二维码/条形码/真实 EXIF 与图像处理、PDF 合并拆分检视渲染、DOCX/Markdown 互转、压缩包与目录对比去重、Git/依赖包差异与基准统计等）整合进单一纯 Rust 核心引擎（`ferkit-core`），同时提供：
 
-- **Unix 管道友好的 CLI（`ferkit`）**：支持 `stdin/stdout`（支持原始二进制字节管道输入，如 `qr-generate --raw-binary | qr-decode`）、`-n`/`--no-newline`、`--file` 文件输入（哈希等工具支持流式读取）、`--right`/`--right-file` 双栏对比输入、`-O`/`--out <FILE>` 输出直写文件（自动解码 PNG/JPEG/SVG 等二进制结果）与 `--raw-binary` 原始字节直出 stdout、多步串联配方（`ferkit pipe`）、基于 64 KiB 前缀的剪贴板/输入智能识别（`ferkit detect`）、一键导出 MCP 客户端配置（`ferkit mcp print-config`）、Shell 自动补全（`ferkit completions zsh|bash|fish`）与 `--output json` 结构化输出；设置 `FERKIT_LOG=info|debug` 可开启 `tracing` 诊断日志
-- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 暴露全部 **162 个原子工具 + `ferkit_pipeline` + `ferkit_detect`（共 164 个 MCP 工具）**，支持 **`--categories` 按分类按需裁剪工具集**（`ferkit_pipeline` 与 `ferkit_detect` 同样严格执行该白名单）、`initialize` 状态机校验与协议版本协商、**非阻塞 `notifications/cancelled` 取消协作**、按版本门控 `structuredContent`（图片结果通过标准 `ImageContent` 返回且自动去重避免 base64 双倍膨胀）、全量工具 `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint` / `openWorldHint`）以及严格 Schema 参数校验，支持 `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex` 一键生成配置
-- **GPUI + GPUI Kit 1.0 桌面端（`ferkit-gui`）**：支持 **5 语言（中/繁/英/日/韩）YAML 资源文件（`rust-i18n` 编译期嵌入 + `sys-locale` Windows/macOS/Linux 原生语言检测 + 全量覆盖率单测）与跨语言模糊搜索**、**设置面板（`Cmd+,` / `Ctrl+,`：语言、主题、剪贴板自动识别开关、可配置全局唤醒热键、清理历史与重置选项）**、**常用工具星标收藏置顶（`★`）与最近使用**、**按标签页独立隔离的参数与缓冲区**、**19 个双栏对比视图（`text-diff` / `json-diff` / `json-patch-apply` / `json-schema-validate` / `list-compare` / `text-similarity` / `sql-bind` / `env-diff` / `file-compare` / `yaml-diff` / `text-template` / `code-diff` / `openapi-diff` / `csv-join` / `csv-diff` / `image-diff` / `image-watermark` / `directory-diff` / `package-diff`）与原生虚拟滚动 Diff 视图**、**智能 `Swap & Flip` 一键输出回填并反转编解码工具或方向**、**拖拽与打开任意本地二进制/文本文件（PNG/JPEG/WebP/Gzip/Zstd 等直接以 `ToolInput::File` 零转换执行）**、**可输入数值步进器（`NumberInput`）与可搜索下拉框（`Select`）及密钥掩码切换**、**亮暗主题切换与后台防抖原子写盘配置持久化（窗口位置/尺寸、侧边栏宽度/折叠、分栏比例及过滤密钥后的非敏感工具选项与流水线配方，`FERKIT_LOG=info|debug` 诊断日志）**、**正则编辑器实时区间高亮**、**支持任意 162 工具搜索添加与配方保存/单步参数编辑及中间输出预览的可视化 Pipeline 编排器**、**底部实时状态栏**与**零轮询事件驱动全局热键剪贴板识别**
+- **Unix 管道友好的 CLI（`ferkit`）**：支持 `stdin/stdout`（含原始二进制字节管道输入，如 `qr-generate --raw-binary | qr-decode`）、`-n`/`--no-newline`、可重复 `-f`/`--file` 多文件与目录输入（如 `pdf-merge -f a.pdf -f b.pdf -O merged.pdf`）及 64 KiB 流式读取、`--right`/`--right-file` 双栏对比输入、`-O`/`--out <FILE>` 输出直写文件（自动解码 PNG/JPEG/SVG 等二进制结果）与 `--raw-binary` 原始字节直出 stdout、多步串联管道（`ferkit pipe` 支持以双栏工具起头并在步骤间自动透传二进制附件）、`.ferkit/recipes/` 项目配方执行（`ferkit recipes run` 支持 `-o key=val` / `1.key=val` / `tool-id.key=val` 参数覆盖、`--opt-env key=ENV_VAR` 环境变量注入密钥避免泄露进 shell 历史及 `--right`/`--right-file`）、64 KiB 有界二进制文件魔数检测（`ferkit detect -f <file>` 与 `--apply` 一键执行最高置信度工具）、一键导出 MCP 客户端配置（`ferkit mcp print-config`）、Shell 自动补全（`ferkit completions zsh|bash|fish`）与 `--output json` 结构化输出；设置 `FERKIT_LOG=info|debug` 可开启 `tracing` 诊断日志
+- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 或零依赖本地 Streamable HTTP（`ferkit mcp --http 127.0.0.1:8787`，仅回环绑定 + `Origin` 校验防 DNS 重绑定 + session 数量上限）暴露全部 **162 个原子工具 + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes`（共 165 个 MCP 工具）**；支持 **`--mode router`** 渐进发现模式（仅暴露 **6 个元工具**：`ferkit_search_tools`、`ferkit_describe_tool`、`ferkit_run`、`ferkit_pipeline`、`ferkit_detect`、`ferkit_list_recipes`）、**`--profile <core|web|crypto|data|docs|minimal|full>`** 场景预设、**`--categories`** 分类白名单、**`PathSandbox` 文件权限控制**（默认零本地读盘；按需启用 `--allow-dir <DIR>` 只读白名单防 `..` 与符号链接逃逸，以及 `--allow-write-dir <DIR>` 原子写盘突破大二进制体积限制、返回 SHA-256 摘要并诚实翻转 `readOnlyHint`）、`.ferkit/recipes/`（支持 `--recipes-dir`）接入 MCP `prompts/list` & `prompts/get` 与 `ferkit_list_recipes`、`ferkit_pipeline` 支持 `recipe_name` + `overrides` + 双栏输入 + `include_trace`、`_meta.progressToken` 进度通知、非阻塞 `notifications/cancelled` 取消协作、非图片二进制产出返回标准 `EmbeddedResource` + 图片返回去重 `ImageContent`、全量工具 `annotations` 与严格 Schema 校验，以及 `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex`（同步生成 `--mode` / `--profile` / `--categories` / `--allow-dir` / `--allow-write-dir` / `--recipes-dir` 参数）
+- **GPUI + GPUI Kit 1.1 桌面端（`ferkit-gui`）**：支持 **5 语言（中/繁/英/日/韩）YAML 资源文件（`rust-i18n` 编译期嵌入 + `sys-locale` 原生语言检测）与跨语言模糊搜索**、**设置面板（`Cmd+,` / `Ctrl+,`）**、**常用工具星标收藏置顶（`★`）与最近使用**、**按标签页独立隔离的参数与缓冲区及 LRU 标签结果缓存回收（保留最近 3 个活跃标签缓存）**、**脱敏本地执行历史回放（最多 30 条，一键升格为 Pipeline 步骤）**、**19 个双栏对比视图（`text-diff` / `json-diff` / `json-patch-apply` / `json-schema-validate` / `list-compare` / `text-similarity` / `sql-bind` / `env-diff` / `file-compare` / `yaml-diff` / `text-template` / `code-diff` / `openapi-diff` / `csv-join` / `csv-diff` / `image-diff` / `image-watermark` / `directory-diff` / `package-diff`）与原生虚拟滚动 Diff 视图**、**智能 `Swap & Flip`**、**拖拽与打开任意本地二进制/文本文件（`ToolInput::File`）**、**多文件附件条（如 `pdf-merge` 支持拖拽追加/排序/删除，不把大 Base64 塞进编辑器）**与**拖入二进制文件到非二进制工具时的后台智能识别与一键切换推荐横幅**、**专用交互视图（压缩包目录树与选择提取、目录对比树、重复文件组、PDF 翻页、大 Markdown 分块目录、调色板、图像对比滑块/缩放、拖拽裁剪、水印定位/透明度/边距、渐变/阴影预设控制条、`regex-test` 捕获组表与回跳、`cron-explain` 预设与字段构建、`file-compare` 十六进制差异导航、`code/openapi/yaml-diff` 结构化变更与 Breaking 筛选、`keycode-info` 实时按键捕获、虚拟化 JSON 树与 10 万行 CSV 表格）**、**自动加载 `.ferkit/recipes/*.json` 的可视化 Pipeline 编排器**、亮暗主题与后台防抖原子写盘配置持久化（过滤敏感选项）以及零轮询事件驱动全局热键剪贴板识别
 
 ## 环境要求（MSRV）
 
 - `ferkit-core` / `ferkit-cli` / `ferkit-bench`：Rust **1.89+**
-- `ferkit-gpui`（GPUI 桌面端）：Rust **1.100+**（`gpui-kit 1.0` 的 `gpui-macros 0.3.0` 使用 Rust 1.100 才稳定的 `str::trim_prefix_suffix`，1.99 及以下无法编译）
+- `ferkit-gpui`（GPUI 桌面端）：Rust **1.100+**（`gpui-kit 1.1` 的 `gpui-macros` 使用 Rust 1.100 才稳定的 `str::trim_prefix_suffix`，1.99 及以下无法编译）
 
 ## Cargo Features（按领域裁剪 `ferkit-core`）
 
@@ -58,6 +58,7 @@ ferkit/
 ├── deny.toml                   # cargo-deny 许可证/来源/重复依赖策略
 ├── .cargo/audit.toml           # cargo-audit 忽略策略（仅离线/未维护提示）
 ├── CONTRIBUTING.md             # 5 分钟新增一个工具的开发指南
+├── SECURITY.md                 # 离线安全边界与漏洞私下报告流程
 ├── scripts/gen-icons.py        # SVG 源稿 → PNG / .icns / .ico 图标生成脚本
 ├── scripts/bundle-macos.sh     # 一键构建 Universal `.app`（.icns + DMG + 公证钩子 + ad-hoc/Developer ID 签名）
 ├── assets/icons/               # 正式图标资源（SVG 源稿与生成的 PNG/.icns/.ico）
@@ -81,8 +82,8 @@ ferkit/
     │       ├── image_design/   # ImageDesign 工具
     │       ├── file_docs/      # FileDocs 工具
     │       ├── samples.rs / util.rs / mod.rs
-    ├── ferkit-cli/             # `ferkit` 命令行 + `ferkit mcp` (支持 `--categories` 裁剪) + `ferkit completions`
-    ├── ferkit-gpui/            # `ferkit-gui` GPUI 桌面应用（模块化 workspace / 收藏夹 / 多标签隔离 / 双栏对比与原生 Diff / 拖拽二进制 / Pipeline 画布 / Headless 测试 / 5 语言 YAML）
+    ├── ferkit-cli/             # `ferkit` 命令行 + `ferkit mcp`（`--mode router` / `--profile` / `--categories` / `--http` / `PathSandbox`）+ `ferkit completions`
+    ├── ferkit-gpui/            # `ferkit-gui` GPUI 桌面应用（模块化 workspace / 收藏夹 / 多标签 LRU 隔离 / 双栏原生 Diff / 专用交互视图 / Pipeline 画布 / Headless 测试 / 5 语言 YAML）
     └── ferkit-bench/           # Criterion 基准套件（覆盖 11 大类代表工具、SmartDetector 64 KiB 采样与 Pipeline 串联）
 ```
 
@@ -94,13 +95,13 @@ ferkit/
 | **Auth, Hashing & Certs (17)** | `x509-decode` (PEM 证书链 / DER SSL 解析) · `asn1-decode` (基于 `asn1-rs` + `oid-registry` 的递归 ASN.1 BER/DER TLV 与 X.509 OID 解码) · `ssh-key` (OpenSSH 公钥/`known_hosts` 指纹、Randomart 与 RFC 4716) · `jwt-decode` (防算法混淆验签) · `jwt-sign` (12 算法 JWT 签发) · `saml-decode` (SAML 2.0 URL+Base64+Deflate 解码与声明提取) · `oauth-pkce` (OAuth 2.0 PKCE S256 生成/派生/校验与授权 URL) · `secret-scan` (离线扫描并脱敏 AWS/GitHub/Stripe/JWT/私钥等敏感凭证) · `hash` (SHA-2/3, Keccak-256, BLAKE2b/3, 国密 SM3, MD5, CRC32, Adler32, Murmur3, Luhn, IBAN, 识别, HMAC, 流式哈希) · `password-hash` (Argon2id & Bcrypt) · `aes-gcm` (AES-256-GCM / ChaCha20-Poly1305 / 国密 SM4-CBC，CBC 拒绝非空 AAD，`zeroize` 擦除密钥缓冲) · `totp` (RFC 6238 TOTP 与 RFC 4226 HOTP、`otpauth://totp/` & `otpauth://hotp/` 生成/解析) · `webhook-verify` (Stripe/GitHub/Slack/Standard Webhooks 常量时间验签) · `keygen` (Ed25519/ECDSA/RSA 密钥对) · `pem-jwk` (PEM ↔ JWK/JWKS & CSR) · `basic-auth` · `kdf-derive` (PBKDF2/HKDF/Scrypt/Argon2id) |
 | **Encoders & Compression (21)** | `gzip-compress` · `gzip-decompress` (Gzip/Zlib/Deflate/Brotli/Zstd & Zip-Bomb 防护) · `base64-encode` · `base64-decode` (Data URI & MIME 嗅探) · `url-encode` · `url-decode` · `hex-encode` · `hex-decode` · `html-encode` · `html-decode` (完整 HTML5 命名/数字/十六进制实体解码) · `unicode-escape` · `unicode-unescape` · `string-escape` (JSON/Shell/SQL) · `base-codec` (Base32/58/62/Ascii85/Bech32/Bech32m) · `text-binary` (二进制/十进制/Hexdump/端序翻转) · `classic-cipher` (ROT13/47/Caesar/XOR/Morse/NATO) · `punycode-qp` (IDNA/QP RFC 2045/RFC 2047) · `byte-codec` (Protobuf Varint/ZigZag、Base45、Rust/C/Python 字节数组、Data URI 检视) · `email-inspect` (RFC 5322 / MIME `.eml` 解析与邮箱规范化) · `cookie-parse` (RFC 6265 `Cookie` / `Set-Cookie` 解析审计与构建) · `charset-convert` |
 | **Network, URL & HTTP (15)** | `curl-parse` (cURL → JSON/`fetch`/`reqwest`/`requests`/`go-http`/`java-okhttp`/`kotlin`/`swift`/`axios`/`php`/`csharp` 共 11 目标) · `url-parse` · `url-build` (键值/JSON 构建排序编码 URL) · `ip-cidr` (IPv4/IPv6 子网计算) · `ip-subnet-split` (CIDR 等分划分子网、重叠检测与包含判断) · `http-status` · `http-headers` (Cookie 提取 & OWASP 安全头审计) · `user-agent` · `url-defang` (IOC Defang/SafeLinks/UTM 清理) · `net-lookup` (IPv4 转换/IP 段归并/ULA/MAC OUI/MIME/端口) · `har-sanitize` (HAR 抓包敏感信息脱敏与慢请求分析) · `db-conn-str` (Postgres/MySQL/Redis/Mongo/SQLite 连接串解析与构建) · `dns-records` (SPF/DMARC/DKIM/CAA 解析、IP→PTR 与 DMARC 生成) · `openapi-diff` · `phone-format` (国际/本地电话号码解析、地区识别与 E.164/RFC3966 格式化) |
-| **Text, Regex & Diff (18)** | `text-diff` (Histogram/Myers) · `text-similarity` (双栏 Levenshtein/Dice/Jaccard/余弦相似度) · `regex-test` (实时高亮与替换，线性时间防 ReDoS 退化) · `glob-test` (`.gitignore` / Glob 路径通配符批量测试) · `log-parse` (Nginx/Logfmt/NDJSON 日志解析与聚合) · `case-convert` · `slugify` · `line-tools` · `text-stats` · `cjk-text` (盘古中英加空格、全/半角、人民币财务大写、词组级简繁互转与脚本统计) · `llm-token` (离线启发式估算或 `tiktoken` 精确 BPE 计数、可配置单价/上下文窗口与重叠分块) · `list-compare` (双栏集合运算) · `list-convert` (批量转 SQL `IN`/JSON/YAML/Rust/Python/Go) · `text-extract` (离线提取 IOC/URL/Email/哈希/JWT/UUID) · `text-clean` (去 ANSI、PII 脱敏、去零宽字符) · `unicode-inspect` · `file-compare` · `code-diff` |
-| **SQL, XML, Markdown & Dev (24)** | `sql-format` · `sql-bind` (双栏 MyBatis/JDBC `?`/`$1`/`:param` SQL 参数绑定与格式化，严格校验数值字面量并输出 warning) · `xml-format` · `markdown-html` · `html-to-markdown` · `svg-jsx` (HTML/SVG → React JSX/TSX 组件、SVG 压缩与 CSS Data URI) · `code-format` (CSS/SCSS/HTML/JS/TS/JSX/TSX 格式化) · `semver-tool` (SemVer 2.0.0 解析/升级/排序/npm & Cargo 范围匹配) · `env-diff` (双栏 `.env` 配置对比与密钥脱敏) · `docker-compose` (`docker run` ↔ `compose.yaml`) · `color-convert` (`#HEX`/RGB/HSL/OKLCH/CMYK、Tailwind 50–950 色阶与双色 WCAG AA/AAA 对比度) · `number-base` · `chmod-calc` · `math-bitwise` (公式/位运算/IEEE-754/单位换算) · `cheatsheet` (15 主题离线速查：Git/Docker/K8s/jq/Nginx/Vim/tmux/SQL/Markdown/Regex/HTTP/Chmod/Cron/ASCII/ANSI) · `xml-query` · `text-template` · `sql-transpile` · `keycode-info` · `benchmark` (多组耗时均值/中位数/标准差/P95/P99 对比) · `git-log-format` · `git-branch-name` · `package-diff` (双栏 Cargo/npm 依赖差异) · `human-readable` (数字/字节/时长/单位格式化与反向解析) |
+| **Text, Regex & Diff (18)** | `text-diff` (Histogram/Myers) · `text-similarity` (双栏 Levenshtein/Dice/Jaccard/余弦相似度) · `regex-test` (实时高亮与替换，线性时间防 ReDoS 退化) · `glob-test` (`.gitignore` / Glob 路径通配符批量测试) · `log-parse` (Nginx/Logfmt/NDJSON 日志解析与聚合) · `case-convert` · `slugify` · `line-tools` · `text-stats` · `cjk-text` (盘古中英加空格、全/半角、人民币财务大写、词组级简繁互转与脚本统计) · `llm-token` (离线启发式估算或 `tiktoken` 精确 BPE 计数、可配置单价/上下文窗口与重叠分块) · `list-compare` (双栏集合运算) · `list-convert` (批量转 SQL `IN`/JSON/YAML/Rust/Python/Go) · `text-extract` (离线提取 IOC/URL/Email/哈希/JWT/UUID) · `text-clean` (去 ANSI、PII 脱敏、去零宽字符) · `unicode-inspect` · `file-compare` · `code-diff` (7 语言结构化 Diff：Rust/JS/TS/TSX/JSON/Python/Go) |
+| **SQL, XML, Markdown & Dev (24)** | `sql-format` · `sql-bind` (双栏 MyBatis/JDBC `?`/`$1`/`:param` SQL 参数绑定与格式化，严格校验数值字面量并输出 warning) · `xml-format` · `markdown-html` · `html-to-markdown` · `svg-jsx` (HTML/SVG → React JSX/TSX 组件、SVG 压缩与 CSS Data URI) · `code-format` (JS/TS/JSX/TSX `oxc`、CSS/SCSS `malva` 及 HTML 格式化) · `semver-tool` (SemVer 2.0.0 解析/升级/排序/npm & Cargo 范围匹配) · `env-diff` (双栏 `.env` 配置对比与密钥脱敏) · `docker-compose` (`docker run` ↔ `compose.yaml`) · `color-convert` (`#HEX`/RGB/HSL/OKLCH/CMYK、Tailwind 50–950 色阶与双色 WCAG AA/AAA 对比度) · `number-base` · `chmod-calc` · `math-bitwise` (公式/位运算/IEEE-754/单位换算) · `cheatsheet` (15 主题离线速查：Git/Docker/K8s/jq/Nginx/Vim/tmux/SQL/Markdown/Regex/HTTP/Chmod/Cron/ASCII/ANSI) · `xml-query` · `text-template` · `sql-transpile` · `keycode-info` · `benchmark` (多组耗时均值/中位数/标准差/P95/P99 对比) · `git-log-format` · `git-branch-name` · `package-diff` (双栏 Cargo/npm 依赖差异) · `human-readable` (数字/字节/时长/单位格式化与反向解析) |
 | **Time & Cron (5)** | `timestamp` (秒/毫秒/微秒/纳秒/ISO-8601、批量转换与时间差值) · `timezone-convert` (基于 IANA 数据库的全球时区与夏令时转换) · `cron-explain` (5 段 Unix & 6/7 段 Quartz/AWS Cron) · `duration-sla` (ISO-8601/人类时长、SRE SLA 停机预算与传输带宽 ETA) · `ical-tool` (RFC 5545 `.ics` 日历解析、`RRULE` 展开与事件生成) |
 | **IDs, QR & Generators (12)** | `id-gen` (UUID v4/v7 / ULID / NanoID / KSUID / Snowflake / ObjectId) · `id-inspect` · `password-gen` (强密码/Token/BIP-39 中英文助记词/熵审计) · `qr-generate` (Unicode/SVG/PNG/Wi-Fi、Logo/配色/圆角) · `qr-decode` · `barcode-gen` (Code 128 / Code 39 / EAN-13 / EAN-8 / UPC-A / Data Matrix) · `svg-placeholder` · `image-inspect` (基于 `kamadak-exif` 的真实 EXIF/GPS/方向/曝光读取、ICC 色彩分析、元数据剥离/缩放与 AVIF 导出) · `ascii-tree` (路径/缩进目录树与 Unicode/ASCII 框线表格) · `gitignore-gen` (15+ 技术栈离线 `.gitignore`/`.dockerignore` 组合器) · `meta-tags` (SEO Meta/Open Graph/Twitter Card/JSON-LD/`robots.txt`) · `lorem-gen` (占位文本 & Mock 用户 JSON) |
 | **Tables & Data Analysis (10)** | `csv-query` · `csv-stats` · `csv-join` · `csv-diff` · `csv-pivot` · `excel-convert` · `parquet-viewer` · `data-dedup` · `fixed-width` · `data-profile` |
 | **Images & Design (10)** | `image-diff` · `image-compress` · `image-crop` · `image-palette` · `image-watermark` · `favicon-gen` · `svg-optimize` · `color-blindness` · `gradient-gen` · `css-shadow` |
-| **Files & Documents (11)** | `path-convert` (Windows/Unix/File URI/UNC 路径互转) · `pdf-merge` · `pdf-split` · `pdf-inspect` · `pdf-to-image` · `docx-markdown` · `markdown-preview` · `archive-inspect` (ZIP/TAR/TAR.GZ) · `file-type` (魔数真实格式识别) · `directory-diff` (双栏目录对比) · `duplicate-files` (重复文件检测与空间估算) |
+| **Files & Documents (11)** | `path-convert` (Windows/Unix/File URI/UNC 路径互转) · `pdf-merge` · `pdf-split` · `pdf-inspect` · `pdf-to-image` · `docx-markdown` · `markdown-preview` · `archive-inspect` (ZIP/TAR/TAR.GZ/TAR.ZST) · `file-type` (魔数真实格式识别) · `directory-diff` (双栏目录对比) · `duplicate-files` (重复文件检测与空间估算) |
 
 ## 安装与升级
 
@@ -124,6 +125,13 @@ cargo run -p ferkit-cli -- tools describe json-schema-gen
 # 双栏 JSON 语义 Diff（生成 RFC 6902 JSON Patch）
 cargo run -p ferkit-cli -- run json-diff '{"a":1,"b":2}' --right '{"a":1,"b":3,"c":4}' -o format=json-patch
 
+# 多文件与目录输入：可重复传 -f/--file，或直接传入目录
+cargo run -p ferkit-cli -- run pdf-merge -f a.pdf -f b.pdf -O merged.pdf
+cargo run -p ferkit-cli -- run duplicate-files -f ./assets
+
+# 64 KiB 有界二进制文件魔数检测并一键 --apply 执行最高置信度工具
+cargo run -p ferkit-cli -- detect -f ./archive.tar.zst --apply
+
 # 从任意 JSON 载荷一键推导带 #[serde(rename)] 的 Rust 结构体
 cargo run -p ferkit-cli -- run json-schema-gen -o target=rust-serde -o root_name=PaymentEvent \
   '{"orderId":"ord_01","type":"checkout.paid","amountCents":4900}'
@@ -135,41 +143,47 @@ cargo run -p ferkit-cli -- -n run hash --file ./Cargo.lock -o algorithm=sha256
 cargo run -p ferkit-cli -- run webhook-verify -o provider=stripe -o secret=whsec_test_123 \
   '{"id":"evt_1","type":"checkout.session.completed"}'
 
-# 生成二维码 PNG 并直接写出二进制文件（无需手动解析 Data URI）
+# 生成二维码 PNG 并直接写出二进制文件，或以原始二进制字节直出 stdout
 cargo run -p ferkit-cli -- run qr-generate "https://ferkit.dev" -o render=png-data-uri -O qr.png
-
-# 生成二维码 PNG 并以原始二进制字节直出 stdout
 cargo run -p ferkit-cli -- run qr-generate "https://ferkit.dev" -o render=png-data-uri --raw-binary > qr.png
 
-# 生成二维码 Data URI 并直接管道离线解码回原文
+# 管道工作流：步骤间自动透传二进制附件，或以双栏工具起头（--right/--right-file）
 cargo run -p ferkit-cli -- pipe "qr-generate render=png-data-uri | qr-decode" "https://ferkit.dev"
+cargo run -p ferkit-cli -- pipe "json-diff format=json-patch | json-format" '{"a":1}' --right '{"a":2}'
 
-# 列出并执行项目目录 .ferkit/recipes/ 下的团队共享配方
+# 列出并执行 .ferkit/recipes/ 项目配方（支持作用域参数覆盖与环境变量注入密钥）
 cargo run -p ferkit-cli -- recipes list
-cargo run -p ferkit-cli -- recipes run <recipe-name> "input payload"
+cargo run -p ferkit-cli -- recipes run <recipe-name> "input payload" \
+  -o 1.indent=4 -o webhook-verify.provider=stripe --opt-env secret=WEBHOOK_SECRET
 
 # 生成 Zsh / Bash / Fish 自动补全脚本
 cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 ```
 
-> 注：CLI 中 `-o key=value` 用于设置工具选项，`-O <FILE>` / `--out <FILE>` 用于将结果写入文件，`--raw-binary` 将二进制结果直接输出到 stdout；`ferkit recipes list` / `ferkit recipes run` 用于发现并执行 `.ferkit/recipes/` 中的项目配方。
+> 注：`-f`/`--file` 可重复传参或指向目录；`-o key=value`（`recipes run` 还支持 `1.key=val` / `tool-id.key=val`）用于设置工具选项；`--opt-env key=ENV_VAR` 通过环境变量注入密钥避免泄露进 shell 历史；`-O <FILE>` / `--out <FILE>` 将结果直写文件；`--raw-binary` 将原始二进制字节直出 stdout；`ferkit detect -f <file> --apply` 支持 64 KiB 魔数检测并一键执行最高置信度工具。
 
 ### 2. 挂载为 Claude Code / Cursor / Codex 的 MCP Server
 
-支持全量挂载（164 个 MCP 工具）、`--mode router` 渐进式发现（仅暴露 5 个元工具，大幅节省上下文 Token）、`--profile <core|web|crypto|data|docs|minimal|full>` 场景预设，或使用 `--categories` 按分类按需裁剪；非图片类二进制产出（如 PDF、DOCX、XLSX、ZIP 及压缩包）会以标准 MCP `EmbeddedResource` 二进制附件（`blob` + `mimeType`）返回，图片类产出则以去重 `ImageContent` 返回。也可直接用 `ferkit mcp print-config` 一键生成各客户端配置：
+支持全量挂载（**165 个 MCP 工具**：162 个原子工具 + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes`）、`--mode router` 渐进发现模式（仅暴露 **6 个元工具**：`ferkit_search_tools`、`ferkit_describe_tool`、`ferkit_run`、`ferkit_pipeline`、`ferkit_detect`、`ferkit_list_recipes`，大幅节省上下文 Token）、`--profile <core|web|crypto|data|docs|minimal|full>` 场景预设，或 `--categories` 分类白名单。
+
+- **`PathSandbox` 与大文件安全写盘**：默认零本地读盘；按需启用 `--allow-dir <DIR>`（只读白名单，防 `..` 与符号链接逃逸）和 `--allow-write-dir <DIR>`（原子写盘突破大二进制载荷体积限制并返回 SHA-256 摘要，同时诚实翻转 `readOnlyHint`）。
+- **配方、进度与二进制附件**：`.ferkit/recipes/`（支持 `--recipes-dir`）接入 MCP `prompts/list` & `prompts/get` 与 `ferkit_list_recipes`；`ferkit_pipeline` 支持 `recipe_name` + `overrides` + 双栏输入 + `include_trace`；支持 `_meta.progressToken` 进度通知；非图片二进制产出（PDF、DOCX、XLSX、ZIP 等）返回标准 `EmbeddedResource` 附件（`blob` + `mimeType`），图片返回去重 `ImageContent`。
+- **零依赖本地 Streamable HTTP**：支持 `ferkit mcp --http 127.0.0.1:8787`（仅回环绑定 + `Origin` 校验防 DNS 重绑定 + session 数量上限）。
 
 ```bash
-# 推荐：渐进式路由模式（仅暴露 5 个元工具，按需发现并调用全部 162 个工具，显著节省上下文 Token）
+# 推荐：渐进式路由模式（仅暴露 6 个元工具，按需发现并调用全部 162 个工具与项目配方）
 ferkit mcp --mode router
-ferkit mcp print-config --client claude-code --mode router
+ferkit mcp print-config --client claude-code --mode router --allow-dir ./fixtures --recipes-dir .
 
 # 按场景预设裁剪（可选：core | web | crypto | data | docs | minimal | full）
 ferkit mcp --profile web
-ferkit mcp print-config --client cursor --profile core
+ferkit mcp print-config --client cursor --profile core --allow-write-dir ./out
 
-# 将 Codex 输出的 TOML 合并到 ~/.codex/config.toml
+# 本地 Streamable HTTP 传输（仅回环绑定 + Origin 校验 + session 上限）
+ferkit mcp --http 127.0.0.1:8787 --mode router
+
+# 一键生成 Codex TOML（合并到 ~/.codex/config.toml）或 Claude Code / Cursor / Claude Desktop 配置
 ferkit mcp print-config --client codex --categories json-data,codec
-# 一键生成 Claude Code / Cursor / Claude Desktop 配置片段
 ferkit mcp print-config --client claude-code --categories json-data,crypto-auth,codec
 ferkit mcp print-config --client cursor --categories json-data,crypto-auth,codec
 ```
@@ -205,7 +219,7 @@ FERKIT_NOTARY_PROFILE="ferkit-notary" ./scripts/bundle-macos.sh
 桌面端核心快捷键与交互（macOS 使用 `Cmd` / `Option`，Windows/Linux 使用 `Ctrl` / `Alt`）：
 - `Cmd+K` / `Ctrl+K`：呼出 162 工具模糊搜索命令面板（`↑` / `↓` 滚动跟随、`Enter` 打开、`Esc` 关闭，命中字符高亮）
 - `Cmd+T` / `Cmd+W`：新建独立缓冲区与独立选项状态的标签页 / 关闭当前标签页
-- `Cmd+O` / `Cmd+S` / **拖拽文件入窗口**：打开或拖拽本地文本/二进制文件（图片/压缩包自动以 `ToolInput::File` 挂载；双栏工具支持一次拖入 2 个文件）；根据输出语言自动匹配扩展名后台异步保存输出
+- `Cmd+O` / `Cmd+S` / **拖拽文件入窗口**：打开或拖拽本地文本/二进制文件（`ToolInput::File`；双栏工具支持一次拖入 2 个文件；`pdf-merge` 等多文件工具提供**多文件附件条**支持拖拽追加/排序/删除，不把大 Base64 塞进编辑器）；将二进制文件拖入非二进制工具时会触发后台智能识别并弹出**一键切换推荐横幅**；根据输出语言自动匹配扩展名后台异步保存输出
 - **智能 `Swap & Flip`**：在成对工具（如 `base64-encode` ↔ `base64-decode`、`markdown-html` ↔ `html-to-markdown`）或带方向选项工具上点击即可将输出回填输入并自动翻转方向；双栏对比工具一键 `Swap L⇄R`
 - `Cmd+Shift+C` / `Cmd+Shift+K` / `Cmd+Shift+V`：复制输出 / 清空当前输入输出（双栏模式同时清空左右两侧） / 刷新剪贴板智能识别
 - `Cmd+Shift+D` / `Ctrl+Shift+D`：切换暗色（Dark）与亮色（Light）主题（与窗口位置/尺寸、侧边栏宽度/折叠、分栏比例、收藏夹、流水线参数及过滤密钥后的非敏感工具选项一并后台防抖原子写盘到 OS 配置目录：macOS 为 `~/Library/Application Support/ferkit/state.json`，Windows 为 `%APPDATA%\ferkit\state.json`，Linux 为 `~/.config/ferkit/state.json`）
@@ -213,13 +227,17 @@ FERKIT_NOTARY_PROFILE="ferkit-notary" ./scripts/bundle-macos.sh
 - `Cmd+Enter` / `Ctrl+Enter`：立即执行当前工具或流水线
 - `Option+Space`（macOS/Linux）/ `Ctrl+Alt+Space`（Windows，可在设置中调整）：零轮询事件驱动全局热键唤醒窗口并按设置刷新剪贴板 **Smart Detection** 推荐横幅
 
-### 桌面工作区
+### 桌面工作区与专用交互视图
 
 - 首次启动的「使用指南」可从标题栏重新打开，显示当前工具的示例和参数说明。设置支持自定义全局唤醒键。
-- 标签各自保留编辑器、撤销历史、工作流步骤和执行结果。关闭含编辑内容的标签前会提示。可在设置中启用「恢复草稿和光标位置」，编辑过的文本会明文写入本机 `state.json`，可能含敏感内容。默认关闭，关闭后下次保存配置会移除草稿。附件和结果仅保留在当前会话中。
-- 双栏可拖入两份文件。超过 16 MiB 的文本以附件加载，界面仅显示前 16 KiB 预览，执行比较时后台按块读取完整 UTF-8 文本。编辑预览会解除附件关联。比较算法和输出仍需与输入或结果大小相关的内存。
+- 标签各自保留编辑器、撤销历史、工作流步骤和执行结果，并启用 **LRU 标签结果缓存回收**（保留最近 3 个活跃标签缓存）。关闭含编辑内容的标签前会提示。**脱敏本地执行历史回放**最多保留 30 条记录，支持一键回放或升格为 Pipeline 步骤。可在设置中启用「恢复草稿和光标位置」，编辑过的文本会明文写入本机 `state.json`，默认关闭，关闭后下次保存配置会移除草稿。
+- 双栏可拖入两份文件。超过 16 MiB 的文本以附件加载，界面仅显示前 16 KiB 预览，执行比较时后台按块读取完整 UTF-8 文本。编辑预览会解除附件关联。
 - 运行期间可查看耗时、流水线步骤进度并点击「取消」。工具在下一处取消检查停止，过期结果会被丢弃。
-- 在工作流步骤点击「参数」使用表单，也可直接输入 `key=value`。配方以 JSON 导入新标签，导出时过滤 Schema 标为敏感的参数。复制 CLI 命令会包含当前参数，仅在可信环境使用。
+- 在工作流步骤点击「参数」使用表单，也可直接输入 `key=value`；Pipeline 画布会自动加载 `.ferkit/recipes/*.json` 项目配方。配方以 JSON 导入新标签，导出时过滤 Schema 标为敏感的参数。
+- **专用交互视图**：
+  - **文件 / 文档**：压缩包目录树与选择提取、目录对比树、重复文件组、PDF 翻页预览、大 Markdown 分块目录。
+  - **图像 / 设计**：调色板色块、图像对比滑块与缩放、拖拽裁剪、水印定位/透明度/边距控制、渐变/阴影预设控制条。
+  - **开发 / 对比**：`regex-test` 捕获组表与回跳、`cron-explain` 预设与字段构建、`file-compare` 十六进制差异导航、`code-diff` / `openapi-diff` / `yaml-diff` 结构化变更与 Breaking 筛选、`keycode-info` 实时按键捕获、虚拟化 JSON 树与 10 万行 CSV 表格。
 
 ## 质量保障、基准与发布
 
@@ -232,14 +250,16 @@ cargo test --workspace
 # 发布构建启动验证，Python 3.11+，使用隔离工作区
 python3 scripts/verify-install.py target/release
 
-# 前台帧率基准（在目标刷新率下运行，测试期间保持窗口可见且有焦点）
+# 前台帧率基准（7 个 120 Hz 场景；测试期间保持窗口可见且有焦点）
 cargo run --locked --release -p ferkit-gpui --features frame-bench -- --frame-bench
 
 # MSRV 验证（CI 同时校验 ferkit-gpui @ 1.100）
 cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets
+cargo +1.100 check -p ferkit-gpui --all-targets
 
-# 属性测试 / 边界回归 / Criterion 基准（覆盖 11 大类工具 + SmartDetector + Pipeline）
-cargo test -p ferkit-core --test roundtrip_proptests --test edge_cases
+# 属性测试 / 差异与契约回归 / Criterion 基准（覆盖 11 大类工具 + SmartDetector + Pipeline）
+cargo test -p ferkit-core --test roundtrip_proptests --test edge_cases --test differential_regressions --test core_v2_contracts --test tools_depth
+cargo test -p ferkit-cli --test cli_v2 --test mcp_v2
 cargo bench -p ferkit-bench
 cargo bench -p ferkit-bench -- --test   # CI 烟测，快速验证全部 benchmark 可运行
 
@@ -248,9 +268,9 @@ cargo deny check bans licenses sources
 cargo audit --deny warnings
 ```
 
-- **测试与属性验证**：`roundtrip_proptests.rs` 覆盖全部 8 对 `inverse_tool_id` 与编解码 Round-trip；`edge_cases.rs` 覆盖空输入、1 MiB 取消联动、5000 层嵌套 JSON、非法 UTF-8 文件、Unicode 代理对/孤立代理、RTL/零宽字符、DST 边界、ReDoS 线性时间与畸形解码输入。
+- **测试与属性验证**：`roundtrip_proptests.rs` 覆盖全部 8 对 `inverse_tool_id` 与编解码 Round-trip；`edge_cases.rs` 覆盖空输入、1 MiB 取消联动、5000 层嵌套 JSON、非法 UTF-8 文件、Unicode 代理对/孤立代理、RTL/零宽字符、DST 边界、ReDoS 线性时间与畸形解码输入；`differential_regressions.rs` 覆盖上游差异回归矩阵（OpenAPI `oasdiff` 规则、7 语言结构化代码 Diff、表格分析与 SVG 保留）；`core_v2_contracts.rs`、`tools_depth.rs`、`cli_v2.rs` 与 `mcp_v2.rs` 覆盖 v2 多文件/目录/沙盒/路由/Streamable HTTP/项目配方契约。
 - **CI 门禁**：`.github/workflows/ci.yml` 在 macOS / Windows / Linux 运行 fmt、clippy（`-D warnings`）、core/CLI/MCP 测试、GPUI Headless 测试、Windows 原子配置覆写回归、MSRV（1.89 / 1.100）以及 `cargo-deny` + `cargo-audit`。
-- **前台帧率**。在 120 Hz 显示器上运行上面的 `frame-bench` 命令，依次测量工作区重绘、滚动 10,000 条 JSON 记录和连续输入。每项预热 60 帧，采样 360 次，按 GPUI 提交帧间隔数和实际用时计算 FPS，并报告帧间隔分位数及 CPU 绘制耗时。失焦或窗口被完全遮挡会使测试无效。macOS 可在命令前加 `MTL_HUD_ENABLED=1 MTL_HUD_LOG_ENABLED=1` 查看 Metal 的呈现时间。
+- **前台帧率**。在 120 Hz 显示器上运行上面的 `frame-bench` 命令，依次测量 **7 个前台 120 Hz 场景**：工作区重绘、1 万条 JSON 滚动、连续输入、命令面板搜索、2 万行 CSV 表格滚动、2 千节点 JSON 树与 >260 KiB 大 Markdown 预览。每项预热 60 帧，采样 360 次，按 GPUI 提交帧间隔数和实际用时计算 FPS，并报告帧间隔分位数及 CPU 绘制耗时。失焦或窗口被完全遮挡会使测试无效。macOS 可在命令前加 `MTL_HUD_ENABLED=1 MTL_HUD_LOG_ENABLED=1` 查看 Metal 的呈现时间。
 - **发版演练**：在 Actions 手动运行 Release，检查六份打包产物和校验和。演练包含 DMG 挂载、MSI 安装升级卸载、AppImage 解包、CLI 与真实窗口启动。桌面启动检查记录 60 次窗口回调间隔，后台窗口可能受到 GPUI 节能限帧。
 - **发布流水线**：`.github/workflows/release.yml` 在推送 `v*` tag 时构建 macOS Universal DMG、Windows MSI（WiX）与 ZIP、Linux AppImage 与 tar.gz，并生成 `SHA256SUMS.txt` 发布到 GitHub Release。
 - **工程红线**：全工作区 `#![forbid(unsafe_code)]`；工具执行离线、零遥测（JSON Schema 校验关闭远程 `$ref` 拉取）；生产代码启用 `#![cfg_attr(not(test), deny(clippy::unwrap_used))]`；工具选项与输出保持向后兼容，敏感选项永不落入持久化配置。

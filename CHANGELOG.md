@@ -5,17 +5,22 @@
 ## [0.1.0] · 待发布
 
 ### Added
-- 内置 **162 个离线工具**（覆盖 **11 大分类**、含 **19 个双栏工具**）、Unix 管道友好的 CLI、暴露 **164 个 MCP 工具**的 `ferkit mcp` 与 5 语种（中/繁/英/日/韩）GPUI 桌面端。
-- MCP Server 新增渐进式路由模式 `--mode router`（5 个元工具按需发现，大幅节省 Agent 上下文 Token）以及 `--profile <core|web|crypto|data|docs|minimal|full>` 场景预设裁剪。
-- 隔离多标签工作流，支持参数表单、配方导入导出、取消运行和可选草稿恢复。
-- 为 CLI 增加流式输入、管道提前关闭处理、Codex 配置生成与可选 MCP 并发。
-- 增加 macOS、Windows、Linux 安装包演练和启动验证；更新检查默认关闭。
+- **全形态离线工具箱**：内置 **162 个离线工具**（覆盖 **11 大分类**、含 **19 个双栏工具**）、Unix 管道友好 CLI、`ferkit mcp`（全量 **165 个 MCP 工具** / `--mode router` **6 个元工具** / `--profile` 预设 / `--categories` 严格白名单）与 5 语种（中/繁/英/日/韩）GPUI 桌面端（已升级至 `gpui-kit 1.1.0`）。
+- **Core API v2 与轻量子特性**：新增 `ToolInput::MultiFile` / `ToolInput::Directory` 一等公民输入、64 KiB 有界二进制魔数 `SmartDetector`、Pipeline 自动二进制附件透传与 `RecipeOverride` 参数覆盖；按领域与重依赖拆分轻量子特性（`table-data-core`/`parquet-viewer`、`file-docs-core`/`pdf-render`、`generate-media-core`/`avif`、`tiktoken`）。
+- **CLI v2**：支持可重复 `-f`/`--file` 多文件与目录输入、`ferkit recipes list|run`（支持 `-o` 覆盖、`--opt-env` 环境变量密钥注入与 `--right`/`--right-file`）、`ferkit pipe` 双栏起头与二进制透传、`ferkit detect` 二进制文件识别与 `--apply`、流式输入、管道提前关闭处理、`-O`/`--out`、`--raw-binary`、`print-config`（含 Codex）与 Shell 自动补全。
+- **MCP v2**：新增 `PathSandbox`（`--allow-dir` / `--allow-write-dir` 沙箱）、`.ferkit/recipes/` 接入 `prompts/list` & `prompts/get` 与 `ferkit_list_recipes`、`_meta.progressToken` 进度通知、非图片二进制 `EmbeddedResource` 附件、零依赖本地 Streamable HTTP（`--http`）、并发 `--jobs` 与非阻塞 `notifications/cancelled` 取消。
+- **GPUI 桌面端与专用交互视图**：隔离多标签工作流与 **LRU 标签结果缓存回收**（保留最近 3 个活跃标签）、参数表单、配方导入导出、取消运行与可选草稿恢复；**脱敏本地执行历史回放**（最多 30 条，支持一键升格为 Pipeline 步骤）；Pipeline 自动加载 `.ferkit/recipes/*.json`；多文件附件条（如 `pdf-merge` 拖拽追加/排序/删除）；拖入二进制文件到非二进制工具时的后台智能识别与一键切换推荐横幅；`keycode-info` 实时按键捕获、虚拟化 JSON 树与 10 万行 CSV 表格；以及文件/图像/开发专用交互视图（压缩包目录树与选择提取、目录对比树、重复文件组、PDF 多页翻页、大 Markdown 分块目录、图像调色板/对比滑块/拖拽裁剪/水印控制/渐变阴影控制条、正则捕获组表与回跳、Cron 构建器、十六进制文件对比、结构化 Diff 变更列表与 Breaking 筛选）。
+- **工程保障与分发**：新增上游差异回归矩阵（`differential_regressions.rs`）、7 场景 120 Hz 前台 `frame-bench`、macOS/Windows/Linux 三端安装包演练与启动验证、更新检查默认关闭、Homebrew/Scoop/Winget 清单模板与 `scripts/update-manifests.py`，以及可选 Apple Developer ID 签名公证与 Windows Authenticode 代码签名钩子。
 
 ### Security
 - 禁止图片/二维码等工具把文本输入隐式当作本地文件路径读盘，统一改用显式 `--file` / `ToolInput::File` 并施加字节上限。
-- 为 DOCX 与 XLSX/ODS 解析增加 ZIP 条目数与未压缩总字节预检，拦截解压炸弹；为 `unpivot`、目录清单与单文件扫描补齐资源上限。
+- 为 DOCX 与 XLSX/ODS 解析增加 ZIP 条目数与未压缩总字节预检，拦截解压炸弹；为 `.tar.zst` 增加解压炸弹防护，并为 `unpivot`、目录清单与单文件扫描补齐资源上限。
 - 强化草稿持久化体积限制与配置文件 `0600` 权限保护，敏感参数永不落盘。
+- MCP v2 新增 `PathSandbox`（默认零本地读盘，`--allow-dir` 规范化路径防御 `..` 与符号链接逃逸，`--allow-write-dir` 原子写盘并诚实翻转 `readOnlyHint`）。
+- 本地 Streamable HTTP（`ferkit mcp --http`）强制回环绑定，校验 `Origin` 头防 DNS 重绑定，并限制 session 数量上限。
+- CLI `ferkit recipes run --opt-env` 支持通过环境变量注入密钥，避免敏感参数落入命令行历史。
 
 ### Changed & Fixed
 - 重构 `pdf-split` 为按需抽取目标页及可达间接对象，消除多页拆分时的整本克隆放大，并补齐多页 JPEG 预览图。
-- 完善桌面端 5 语种 i18n 覆盖与渲染/交互性能优化，修复文件加载覆盖另一标签、双栏对比读取占位提示、执行失败后仍显示旧结果等问题。
+- 核心工具深度升级：`code-format` JS/CSS 接入 `oxc` / `malva`、`image-compress` 新增纯 Rust PNG 降色型与量化逼近 `target_bytes`、`image-watermark` 升级为逐字符字体回退、`svg-optimize` 清理冗余默认属性与空 `<g>`、`code-diff` 扩展 Python 与 Go、`archive-inspect` 新增 `.tar.zst`、`cjk-text` 扩充歧义短语词库。
+- 完善桌面端 5 语种 i18n 覆盖与渲染/交互性能优化，修复 `curl-parse` 多字节 UTF-8 字符边界切分、文件加载覆盖另一标签、双栏对比读取占位提示、执行失败后仍显示旧结果等问题。
