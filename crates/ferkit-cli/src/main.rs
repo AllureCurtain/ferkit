@@ -8,6 +8,7 @@ mod hooks;
 mod mcp;
 mod open_gui;
 mod scan;
+mod setup;
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
@@ -194,6 +195,37 @@ enum Commands {
         action: HookAction,
     },
 
+    /// One-command AI Coding Agent setup (MCP Router config, bundled SKILL.md, optional hooks)
+    Setup {
+        /// Target AI client (`claude-code`, `cursor`, `codex`, `claude-desktop`)
+        #[arg(long)]
+        client: String,
+
+        /// Project directory to configure (defaults to current working directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+
+        /// Also install safety hooks for supported clients (`claude-code`, `cursor`)
+        #[arg(long = "with-hooks")]
+        with_hooks: bool,
+
+        /// Allow read-only filesystem access within these directories (repeatable)
+        #[arg(long = "allow-dir")]
+        allow_dirs: Vec<PathBuf>,
+
+        /// Allow filesystem writes within these directories (repeatable)
+        #[arg(long = "allow-write-dir")]
+        allow_write_dirs: Vec<PathBuf>,
+
+        /// Directory containing `.ferkit/recipes/` to embed in the MCP server args
+        #[arg(long = "recipes-dir")]
+        recipes_dir: Option<PathBuf>,
+
+        /// Preview planned changes without writing any files
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+
     /// Offline repository secret & PII scanner with Text, JSON, and SARIF 2.1.0 output (exits 3 on findings)
     Scan {
         /// Files or directories to scan (defaults to `.`)
@@ -237,11 +269,11 @@ enum Commands {
         #[arg(short = 'o', long = "opt")]
         options: Vec<String>,
 
-        /// Open the GUI without auto-running immediately
+        /// Open the tool in the GUI without immediately running it
         #[arg(long = "no-run")]
         no_run: bool,
 
-        /// Print the planned `ferkit-gui` invocation without spawning a window
+        /// Print the planned `ferkit-gui` invocation without launching it
         #[arg(long = "dry-run")]
         dry_run: bool,
     },
@@ -1103,7 +1135,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 let mut buf = String::new();
                 io::stdin()
                     .read_to_string(&mut buf)
-                    .context("failed to read stdin")?;
+                    .context("failed to read hook payload from stdin")?;
                 return hooks::run_check_tool_use(&buf);
             }
             HookAction::CheckPrompt => {
@@ -1111,7 +1143,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 let mut buf = String::new();
                 io::stdin()
                     .read_to_string(&mut buf)
-                    .context("failed to read stdin")?;
+                    .context("failed to read hook payload from stdin")?;
                 return hooks::run_check_prompt(&buf);
             }
             HookAction::PreCommit { files } => {
@@ -1119,6 +1151,29 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 return hooks::run_pre_commit(files, cli.output == OutputFormat::Json);
             }
         },
+
+        Commands::Setup {
+            client,
+            dir,
+            with_hooks,
+            allow_dirs,
+            allow_write_dirs,
+            recipes_dir,
+            dry_run,
+        } => {
+            reject_unsupported_output_flags(cli, "setup")?;
+            let root = resolve_recipe_root(dir.as_deref())?;
+            setup::run_setup(
+                client,
+                &root,
+                *with_hooks,
+                allow_dirs,
+                allow_write_dirs,
+                recipes_dir.as_deref(),
+                *dry_run,
+                cli.output == OutputFormat::Json,
+            )?;
+        }
 
         Commands::Scan {
             paths,
