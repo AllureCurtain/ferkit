@@ -1,0 +1,11 @@
+{
+  "name": "openapi-breaking-gate",
+  "steps": [
+    "openapi-diff",
+    "json-query"
+  ],
+  "step_args": [
+    "output=json",
+    "filter='{breaking_count, total_changes, breaking: [.changes[] | select(.severity == \"breaking\")]}'"
+  ]
+}

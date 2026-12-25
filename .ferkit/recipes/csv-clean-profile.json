@@ -1,0 +1,11 @@
+{
+  "name": "csv-clean-profile",
+  "steps": [
+    "data-dedup",
+    "data-profile"
+  ],
+  "step_args": [
+    "delimiter=auto header=true keys=[1] keep=first",
+    "delimiter=auto header=true"
+  ]
+}

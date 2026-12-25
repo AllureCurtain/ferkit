@@ -1,0 +1,11 @@
+{
+  "name": "json-to-rust-types",
+  "steps": [
+    "json-repair",
+    "json-schema-gen"
+  ],
+  "step_args": [
+    "indent=2",
+    "target=rust-serde root_name=RootPayload"
+  ]
+}

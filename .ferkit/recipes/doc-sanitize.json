@@ -1,0 +1,13 @@
+{
+  "name": "doc-sanitize",
+  "steps": [
+    "text-clean",
+    "text-clean",
+    "secret-scan"
+  ],
+  "step_args": [
+    "mode=strip-invisible",
+    "mode=mask-pii",
+    "mode=redact"
+  ]
+}

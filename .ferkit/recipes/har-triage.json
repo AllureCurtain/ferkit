@@ -1,0 +1,11 @@
+{
+  "name": "har-triage",
+  "steps": [
+    "har-sanitize",
+    "har-sanitize"
+  ],
+  "step_args": [
+    "mode=sanitize strip_bodies=true",
+    "mode=analyze"
+  ]
+}

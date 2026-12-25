@@ -1,0 +1,13 @@
+{
+  "name": "payload-decode-format",
+  "steps": [
+    "url-decode",
+    "base64-decode",
+    "json-format"
+  ],
+  "step_args": [
+    "",
+    "output_format=utf8",
+    "indent=2 sort_keys=true"
+  ]
+}

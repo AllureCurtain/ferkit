@@ -1,0 +1,13 @@
+{
+  "name": "env-security-audit",
+  "steps": [
+    "env-convert",
+    "secret-scan",
+    "json-format"
+  ],
+  "step_args": [
+    "from=dotenv to=json mask_secrets=true",
+    "mode=redact",
+    "indent=2 sort_keys=true"
+  ]
+}

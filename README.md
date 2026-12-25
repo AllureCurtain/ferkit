@@ -2,122 +2,100 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**MIT / Apache-2.0 · Cross-Platform (macOS / Windows / Linux) · `#![forbid(unsafe_code)]` · 100% Offline, Zero Telemetry · CLI + MCP Server + GPUI Desktop Toolbox**
+**An offline, zero-dependency, deterministic Rust toolbox and versionable pipeline engine — shared by human developers and AI Coding Agents.**
 
-FerKit bundles **162 offline atomic developer tools** across **11 categories** (including **19 two-pane comparison tools**) into a single pure-Rust engine (`ferkit-core`) — covering JSON repair/flattening/size breakdown/JSONPath/semantic Diff/RFC 6902 & Merge Patch/Draft 4–2020-12 Schema validation/`jq` queries, schema-less MessagePack/CBOR/Protobuf Wire decoding, codegen from JSON (Rust, TypeScript, Go, Python, Zod, SQL, Kotlin, Java, C#, GraphQL, Protobuf, JSON Schema), XML/YAML/TOML/CSV/INI/Properties/Query & table/SQL INSERT/LaTeX conversion, `.env` redaction & diffing, 100K-line Histogram diff & text similarity, JWT/SAML/OAuth2 PKCE/ASN.1 BER·DER/SSH Randomart, secret scanning & redaction, HAR sanitization, DB connection strings/SPF·DMARC·PTR/CIDR splitting/phone parsing, glob matching & Nginx/Logfmt/NDJSON log aggregation, CJK typography & conversion, exact BPE LLM token counting & chunking, MyBatis/JDBC SQL binding, SemVer ranges, HTML/SVG to React JSX, IANA timezones & SLA downtime budgets, iCalendar `.ics`/RRULE, QR/barcodes/EXIF & image editing, PDF merge/split/inspect/render, DOCX/Markdown conversion, archive/directory diff & deduplication, Git/package diffing, and benchmark statistics.
+**MIT / Apache-2.0 · macOS / Windows / Linux · `#![forbid(unsafe_code)]` · 100% Offline, Zero Telemetry · CLI + MCP Server + GPUI Desktop**
 
-All 162 tools are delivered in three native form factors:
+<p align="center">
+  <img src="./assets/screenshots/01-openapi-diff-dark.png" alt="FerKit GPUI Desktop — OpenAPI 3.0 Breaking-Change Diff (Dark)" width="900" />
+</p>
 
-- **Unix-pipe-friendly CLI (`ferkit`)**: Supports `stdin`/`stdout` (including raw binary pipes such as `qr-generate --raw-binary | qr-decode`), `-n`/`--no-newline`, repeatable `-f`/`--file` multi-file & directory inputs (e.g. `pdf-merge -f a.pdf -f b.pdf`) plus 64 KiB streaming reads, `--right`/`--right-file` two-pane inputs, `-O`/`--out <FILE>` direct file output (auto-decoding PNG/JPEG/SVG data URIs), `--raw-binary` raw stdout output, multi-step recipes (`ferkit pipe` starting with two-pane tools and auto-chaining binary attachments across steps), `.ferkit/recipes/` execution (`ferkit recipes run` with `-o key=val` / `1.key=val` / `tool-id.key=val` overrides, `--opt-env key=ENV_VAR` secret injection, and `--right`/`--right-file`), 64 KiB bounded binary magic-byte detection (`ferkit detect -f <file>` with `--apply`), one-command MCP client config generation (`ferkit mcp print-config`), shell completions (`ferkit completions zsh|bash|fish`), structured `--output json`, and `FERKIT_LOG=info|debug` diagnostics.
-- **Native MCP Server for AI Coding Agents (`ferkit mcp`)**: Exposes all **162 atomic tools + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes` (165 MCP tools total)** over JSON-RPC 2.0 `stdio` or zero-dependency local Streamable HTTP (`--http 127.0.0.1:8787`, loopback-only with `Origin` validation against DNS rebinding and a session cap). Supports **`--mode router`** (progressive discovery via **6 meta-tools**: `ferkit_search_tools`, `ferkit_describe_tool`, `ferkit_run`, `ferkit_pipeline`, `ferkit_detect`, `ferkit_list_recipes`), **`--profile <core|web|crypto|data|docs|minimal|full>`** presets, **`--categories`** allowlists, **`PathSandbox`** file permissions (zero local disk reads by default; opt-in `--allow-dir <DIR>` read-only allowlist blocking `..` and symlink escapes, plus `--allow-write-dir <DIR>` atomic writes returning SHA-256 digests and honestly flipping `readOnlyHint`), `.ferkit/recipes/` (`--recipes-dir`) surfaced via MCP `prompts/list` & `prompts/get` and `ferkit_list_recipes`, `ferkit_pipeline` (`recipe_name` + `overrides` + two-pane input + `include_trace`), `_meta.progressToken` progress notifications, non-blocking `notifications/cancelled`, `EmbeddedResource` for non-image binaries + deduplicated `ImageContent` for images, full tool `annotations`, strict schema validation, and `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex` (forwarding `--mode` / `--profile` / `--categories` / `--allow-dir` / `--allow-write-dir` / `--recipes-dir`).
-- **Native GPUI + GPUI Kit 1.1 Desktop App (`ferkit-gui`)**: Features **5 locales** (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`) via compile-time YAML bundles (`rust-i18n` + `sys-locale`) with cross-language fuzzy search, a Settings panel (`Cmd+,` / `Ctrl+,`), pinned favorites (`★`) & recents, per-tab isolated buffers & options with **LRU result-cache eviction** (keeping the 3 most recently active tab caches), **sanitized local execution history replay** (up to 30 entries, one-click promotion to a Pipeline step), **19 two-pane comparison views** (`text-diff`, `json-diff`, `json-patch-apply`, `json-schema-validate`, `list-compare`, `text-similarity`, `sql-bind`, `env-diff`, `file-compare`, `yaml-diff`, `text-template`, `code-diff`, `openapi-diff`, `csv-join`, `csv-diff`, `image-diff`, `image-watermark`, `directory-diff`, `package-diff`) with a virtualized native diff view, smart **Swap & Flip**, drag-and-drop for local text/binary files (`ToolInput::File`), a **multi-file attachment strip** (e.g. `pdf-merge` drag-append/reorder/remove without bloating the editor with Base64), background binary smart detection with a one-click switch banner, **dedicated interactive views** (archive tree & selective extract, directory diff tree, duplicate file groups, PDF pagination, large Markdown chunked outline, color palette, image compare slider/zoom, drag-to-crop, watermark & gradient/shadow controls, `regex-test` capture-group table with jump-back, `cron-explain` presets & field builder, `file-compare` hex diff navigation, `code`/`openapi`/`yaml-diff` structured changes & Breaking filter, `keycode-info` live keystroke capture, virtualized JSON tree, and 100K-row CSV grid), a visual Pipeline builder across all 162 tools auto-loading `.ferkit/recipes/*.json`, dark/light themes with debounced atomic config persistence (stripping secret options), and a zero-polling event-driven global hotkey for clipboard smart detection.
+## Why FerKit in the AI Era?
 
-## Requirements (MSRV)
+1. **Offline Secret Boundary**: Process `.env`, HAR captures, JWTs, X.509 certificates, PII logs/CSVs, and PDFs 100% locally with `zeroize` key wiping — sensitive data never touches a web tool or cloud LLM.
+2. **Deterministic Hands for AI Agents**: Give Claude Code, Cursor, and Codex byte-exact local execution from one binary (`ferkit mcp --mode router` exposes just **6 meta-tools** to cut context tokens by >95%, least-privilege `PathSandbox`, official Agent Skill [`skills/ferkit/SKILL.md`](./skills/ferkit/SKILL.md), and versioned [`.ferkit/recipes/`](./.ferkit/recipes/)), replacing brittle one-off Python/Node scripts.
+3. **Native Speed, Zero Runtime Deps**: Single pure-Rust CLI (**30 MiB**) + 120 Hz GPUI desktop app (**50 MiB**) handling 100K-row CSV/Diffs, multi-file drag-and-drop, and dedicated interactive views — no Python, Node, `jq`, or ImageMagick required.
 
-- `ferkit-core` / `ferkit-cli` / `ferkit-bench`: Rust **1.89+**
-- `ferkit-gpui` (GPUI desktop app): Rust **1.100+** (`gpui-macros` from `gpui-kit 1.1` uses `str::trim_prefix_suffix`, stabilized in Rust 1.100)
+### Capability Boundary: FerKit vs. LLM Reasoning
 
-## Cargo Features (Domain Subsetting for `ferkit-core`)
-
-`full` is enabled by default and includes all 162 tools plus exact `tiktoken` BPE counting:
-
-| Feature | Description | `ToolCategory` |
+| Dimension | Hand to **FerKit** | Keep with **LLM Reasoning** |
 | :--- | :--- | :--- |
-| `json-data` | 19 tools for JSON, YAML, TOML, CSV, Schema, and tables | `JsonData` |
-| `crypto-auth` | 17 tools for X.509, JWT, SSH, hashing, symmetric crypto, passwords, and KDFs | `CryptoAuth` |
-| `codec` | 21 tools for Base64, URL, Hex, HTML, Unicode, compression, Base encodings, email, and cookies | `Codec` |
-| `network-web` | 15 tools for URL, HTTP, CIDR, DNS, HAR, DB connection strings, and phone numbers | `NetworkWeb` |
-| `text-diff` | 18 tools for diffing, regex, glob, similarity, logs, CJK text, and LLM tokens | `TextDiff` |
-| `format-dev` | 24 tools for SQL, XML, Markdown, code formatting, SemVer, Docker, Git, package diff, and cheatsheets | `FormatDev` |
-| `time-schedule` | 5 tools for timestamps, timezones, Cron, SLA budgets, and iCalendar | `TimeSchedule` |
-| `generate-media` | 12 tools for IDs, passwords, QR, barcodes, SVG, image EXIF, and generators (`generate-media-core` + `avif`) | `Generator` |
-| `generate-media-core` / `avif` | Lightweight `generate-media` subset without AVIF encoding (`generate-media-core`), plus opt-in `avif` image export | `Generator` |
-| `table-data` | 10 tools for CSV, Excel, Parquet, fixed-width files, and data profiling (`table-data-core` + `parquet-viewer`) | `TableData` |
-| `table-data-core` / `parquet-viewer` | Lightweight CSV/Excel/fixed-width/profiling subset without Arrow/Parquet (`table-data-core`), plus opt-in `parquet-viewer` | `TableData` |
-| `image-design` | 10 tools for image diff, compression, cropping, watermarks, favicons, and CSS | `ImageDesign` |
-| `file-docs` | 11 tools for PDF, DOCX/Markdown, archives, file type detection, path conversion, directory diff, and dedup (`file-docs-core` + `pdf-render`) | `FileDocs` |
-| `file-docs-core` / `pdf-render` | Lightweight PDF/DOCX/archive/file-ops subset without raster PDF rendering (`file-docs-core`), plus opt-in `pdf-render` (`hayro`) | `FileDocs` |
-| `tiktoken` | Optional `tiktoken-rs` (`o200k_base` / `cl100k_base` exact BPE tokenization); included in `full` | — |
-| `full` | All 11 domain features (162 tools) + `tiktoken` (default) | — |
+| **Sensitive local data** (`.env`, HAR, JWT, certs, PII logs/CSV, PDF) | Sanitize, redact, and inspect 100% offline before anything enters a prompt | Interpret the *already-redacted* summary or failure pattern |
+| **Byte-exact transforms** (Base64/URL/Hex, hashes, HMAC, JSON5 repair, `jq`) | Deterministic, RFC-compliant output with zero hallucination | Choose *which* transform or query solves the problem |
+| **Multi-step workflows** | Execute reproducible, versioned [`.ferkit/recipes/*.json`](./.ferkit/recipes/) chains in one call | Author or review recipes from user intent |
+| **Structured & binary files** (OpenAPI YAML, CSV/Excel/Parquet, PDF, images) | Zero-dependency native Rust parsing, diffing, and profiling | Explain business impact of diffs or anomalies |
+| **Networked / semantic work** | Out of scope (strictly offline by design) | Architecture, code refactoring, prose, live web research |
 
-```toml
-[dependencies]
-# Embed only JSON and Codec toolchains to keep compile times and dependencies minimal
-ferkit-core = { path = "crates/ferkit-core", default-features = false, features = ["json-data", "codec"] }
-```
+> See [Agent Integration & Recipes Guide (`docs/AGENT_GUIDE.md`)](./docs/AGENT_GUIDE.md) and the [Official Agent Skill (`skills/ferkit/SKILL.md`)](./skills/ferkit/SKILL.md) for full integration patterns, security guardrails, and recipe documentation.
 
-```bash
-cargo check -p ferkit-core --no-default-features --features json-data,codec
-cargo check -p ferkit-core --no-default-features --features text-diff   # llm-token falls back to heuristic estimation without tiktoken
-```
+### One Engine (`ferkit-core`), Three Native Form Factors
 
-## Workspace Architecture
+- **Unix-pipe-friendly CLI (`ferkit`)**: `stdin`/`stdout` (including raw binary pipes like `qr-generate --raw-binary | qr-decode`), `-n`/`--no-newline`, repeatable `-f`/`--file` multi-file & directory inputs plus 64 KiB streaming reads, `--right`/`--right-file` two-pane inputs, `-O`/`--out <FILE>`, `--raw-binary`, `ferkit pipe` (supporting two-pane start & auto-chained binary attachments), `ferkit recipes list|run` (`-o` overrides, `--opt-env` secret injection), `ferkit detect -f <file> --apply`, `ferkit mcp print-config`, shell completions (`zsh|bash|fish`), structured `--output json`, and `FERKIT_LOG=info|debug`.
+- **Native MCP Server (`ferkit mcp`)**: Exposes all **162 atomic tools + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes` (165 tools total)** over JSON-RPC 2.0 `stdio` or zero-dependency local Streamable HTTP (`--http 127.0.0.1:8787`, loopback-only with `Origin` check and session cap). Supports **`--mode router`** (**6 meta-tools**), **`--profile <core|web|crypto|data|docs|minimal|full>`**, **`--categories`**, **`PathSandbox`** (zero disk reads by default; opt-in `--allow-dir` & atomic `--allow-write-dir` with SHA-256 digests), `.ferkit/recipes/` via MCP `prompts/list` & `prompts/get`, `_meta.progressToken`, non-blocking `notifications/cancelled`, `EmbeddedResource` + deduplicated `ImageContent`, and `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex`.
+- **Native GPUI + GPUI Kit 1.1 Desktop App (`ferkit-gui`)**: **5 locales** (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`) with cross-language fuzzy search, Settings (`Cmd+,`/`Ctrl+,`), pinned favorites (`★`) & recents, isolated multi-tab buffers with **LRU cache eviction** (3 active tabs), **sanitized local execution history** (30 entries, one-click promotion to Pipeline), **19 two-pane comparison views** with virtualized native Diff, smart **Swap & Flip**, drag-and-drop with multi-file attachment strip & background binary detection, **dedicated interactive views** (archive tree, directory diff, duplicate groups, PDF pagination, large Markdown outline, color palette, image slider/crop/watermark, regex capture table, cron builder, hex diff, structured diff Breaking filter, live keycode capture, virtualized JSON tree, 100K-row CSV grid), visual Pipeline builder auto-loading `.ferkit/recipes/*.json`, dark/light themes, and event-driven global hotkey clipboard detection.
 
-```text
-ferkit/
-├── Cargo.toml                    # Workspace manifest (unsafe_code = "forbid", Thin LTO release profile, unified deps)
-├── rustfmt.toml                  # Shared Rust formatting rules
-├── deny.toml                     # cargo-deny license, source, and duplicate crate policy
-├── .cargo/audit.toml             # cargo-audit ignore policy (offline/unmaintained advisories only)
-├── CONTRIBUTING.md               # Guide to adding a new tool and running checks
-├── SECURITY.md                   # Offline security boundaries and private vulnerability reporting
-├── scripts/gen-icons.py          # SVG source -> PNG / .icns / .ico generator
-├── scripts/bundle-macos.sh       # Universal FerKit.app + DMG bundler (ad-hoc or Developer ID + notarization hooks)
-├── assets/icons/                 # Official SVG source and generated PNG/.icns/.ico icons
-├── wix/ferkit.wxs                # Windows per-user MSI installer definition (WiX)
-├── LICENSE-MIT / LICENSE-APACHE
-├── THIRD_PARTY_NOTICES.md        # Third-party open-source notices and attributions
-├── .github/workflows/ci.yml      # macOS / Windows / Linux fmt, clippy, tests, MSRV, cargo-deny & cargo-audit
-├── .github/workflows/release.yml # Tag-triggered v* release builds (DMG, MSI/ZIP, AppImage/tar.gz + SHA256SUMS)
-└── crates/
-    ├── ferkit-core/              # Pure-Rust core engine (zero UI deps: 162 tools in 11 domain modules, Schema, SmartDetector, Pipeline, Rope)
-    │   └── src/tools/
-    │       ├── json_data/        # JsonData tools
-    │       ├── codec/            # Codec tools
-    │       ├── crypto_auth/      # CryptoAuth tools
-    │       ├── network_web/      # NetworkWeb tools
-    │       ├── text_diff/        # TextDiff tools
-    │       ├── format_dev/       # FormatDev tools
-    │       ├── time_schedule/    # TimeSchedule tools
-    │       ├── generate_media/   # Generator tools
-    │       ├── table_data/       # TableData tools
-    │       ├── image_design/     # ImageDesign tools
-    │       ├── file_docs/        # FileDocs tools
-    │       ├── samples.rs / util.rs / mod.rs
-    ├── ferkit-cli/               # `ferkit` CLI + `ferkit mcp` (`--mode router`, `--profile`, `--categories`, `--http`, `PathSandbox`) + `ferkit completions`
-    ├── ferkit-gpui/              # `ferkit-gui` GPUI desktop app (modular workspace, favorites, multi-tab LRU isolation, 2-pane native diff, dedicated interactive views, visual Pipeline, headless tests, 5-locale YAML)
-    └── ferkit-bench/             # Criterion benchmark suite (all 11 categories, SmartDetector 64 KiB sampling, Pipeline chains)
-```
+## Desktop Showcase
 
-## All 162 Offline Tools Across 11 Categories
-
-| Category | Built-in Tool IDs |
-| :--- | :--- |
-| **JSON & Data Formats (19)** | `json-format` · `json-query` (`jq`/`jaq`) · `json-path` (RFC 9535 JSONPath: `$..`/`[*]`/slices/filters & path listing) · `json-repair` (repairs JSON5/LLM/Python dicts, comments, single quotes, trailing commas) · `json-flatten` (flatten/unflatten/size breakdown) · `json-patch-apply` (atomic RFC 6902 Patch & RFC 7396 Merge Patch) · `data-convert` (JSON/YAML/TOML/CSV/XML/Query/INI/Properties) · `binary-codec` (schema-less MsgPack / CBOR / Protobuf Wire decoding) · `json-schema-gen` (infers Rust/TS/Go/Python/Zod/SQL/Kotlin/Java/C#/GraphQL/Protobuf/JSON Schema) · `env-convert` (`.env` ↔ JSON/YAML/TOML/Export/Docker with redaction) · `json-diff` (two-pane semantic JSON diff & RFC 6902 Patch) · `json-schema-validate` (two-pane offline Draft 4–2020-12 Schema validator) · `table-convert` (tables ↔ MD/ASCII/Unicode/HTML/SQL INSERT/CSV/TSV/JSON/LaTeX + Excel clipboard & transpose) · `php-serialize` (PHP `serialize()`/arrays ↔ JSON) · `i18n-convert` (Android XML / iOS `.strings` / Gettext `.po` / JSON) · `jsonl-convert` · `json-tree` · `json-mock` · `yaml-diff` |
-| **Auth, Hashing & Certs (17)** | `x509-decode` (PEM cert chains / DER SSL) · `asn1-decode` (recursive ASN.1 BER/DER TLV & X.509 OID decoding via `asn1-rs` + `oid-registry`) · `ssh-key` (OpenSSH public keys/`known_hosts` fingerprints, Randomart & RFC 4716) · `jwt-decode` (algorithm-confusion-safe verification) · `jwt-sign` (12-algorithm JWT signing) · `saml-decode` (SAML 2.0 URL+Base64+Deflate decode & claims extraction) · `oauth-pkce` (OAuth 2.0 PKCE S256 generate/derive/verify & auth URL) · `secret-scan` (offline scan & redact AWS/GitHub/Stripe/JWT/private keys) · `hash` (SHA-2/3, Keccak-256, BLAKE2b/3, SM3, MD5, CRC32, Adler32, Murmur3, Luhn, IBAN, hash ID, HMAC, streaming) · `password-hash` (Argon2id & Bcrypt) · `aes-gcm` (AES-256-GCM / ChaCha20-Poly1305 / SM4-CBC with `zeroize` key wiping) · `totp` (RFC 6238 TOTP & RFC 4226 HOTP, `otpauth://totp/` & `otpauth://hotp/`) · `webhook-verify` (constant-time Stripe/GitHub/Slack/Standard Webhooks verification) · `keygen` (Ed25519/ECDSA/RSA keypairs) · `pem-jwk` (PEM ↔ JWK/JWKS & CSR) · `basic-auth` · `kdf-derive` (PBKDF2/HKDF/Scrypt/Argon2id) |
-| **Encoders & Compression (21)** | `gzip-compress` · `gzip-decompress` (Gzip/Zlib/Deflate/Brotli/Zstd with zip-bomb guard) · `base64-encode` · `base64-decode` (Data URI & MIME sniffing) · `url-encode` · `url-decode` · `hex-encode` · `hex-decode` · `html-encode` · `html-decode` (full HTML5 named/numeric/hex entities) · `unicode-escape` · `unicode-unescape` · `string-escape` (JSON/Shell/SQL) · `base-codec` (Base32/58/62/Ascii85/Bech32/Bech32m) · `text-binary` (binary/decimal/hexdump/endianness swap) · `classic-cipher` (ROT13/47/Caesar/XOR/Morse/NATO) · `punycode-qp` (IDNA / Quoted-Printable RFC 2045 & RFC 2047) · `byte-codec` (Protobuf Varint/ZigZag, Base45, Rust/C/Python byte arrays, Data URI inspect) · `email-inspect` (RFC 5322 / MIME `.eml` parser & address normalization) · `cookie-parse` (RFC 6265 `Cookie` / `Set-Cookie` audit & builder) · `charset-convert` |
-| **Network, URL & HTTP (15)** | `curl-parse` (cURL → 11 targets: JSON, `fetch`, `reqwest`, `requests`, `go-http`, `java-okhttp`, `kotlin`, `swift`, `axios`, `php`, `csharp`) · `url-parse` · `url-build` (sorted/encoded URL builder from KV or JSON) · `ip-cidr` (IPv4/IPv6 subnet calculator) · `ip-subnet-split` (CIDR splitting, overlap & containment checks) · `http-status` · `http-headers` (Cookie extraction & OWASP security header audit) · `user-agent` · `url-defang` (IOC defang, SafeLinks & UTM stripping) · `net-lookup` (IPv4 conversion, range merge, ULA, MAC OUI, MIME, ports) · `har-sanitize` (HAR secret redaction & slow-request breakdown) · `db-conn-str` (Postgres/MySQL/Redis/Mongo/SQLite connection strings) · `dns-records` (SPF/DMARC/DKIM/CAA parsing, IP→PTR & DMARC generator) · `openapi-diff` · `phone-format` (international/local phone parsing, region lookup, E.164/RFC 3966) |
-| **Text, Regex & Diff (18)** | `text-diff` (Histogram/Myers) · `text-similarity` (two-pane Levenshtein/Dice/Jaccard/Cosine similarity) · `regex-test` (live highlights & replace with linear-time ReDoS safety) · `glob-test` (batch `.gitignore` / glob matcher) · `log-parse` (Nginx/Logfmt/NDJSON log parsing & aggregation) · `case-convert` · `slugify` · `line-tools` · `text-stats` · `cjk-text` (CJK-Latin spacing, full/half-width, RMB uppercase, phrase-level Simplified/Traditional conversion & script stats) · `llm-token` (heuristic or exact `tiktoken` BPE counts, configurable pricing/context windows & overlapping chunks) · `list-compare` (two-pane set operations) · `list-convert` (batch convert to SQL `IN`, JSON, YAML, Rust, Python, Go) · `text-extract` (offline IOC/URL/Email/Hash/JWT/UUID extraction) · `text-clean` (strip ANSI, redact PII, remove zero-width chars) · `unicode-inspect` · `file-compare` · `code-diff` (structural diff across 7 languages: Rust/JS/TS/TSX/JSON/Python/Go) |
-| **SQL, XML, Markdown & Dev (24)** | `sql-format` · `sql-bind` (two-pane MyBatis/JDBC `?`/`$1`/`:param` parameter binding & formatting with strict numeric validation and warnings) · `xml-format` · `markdown-html` · `html-to-markdown` · `svg-jsx` (HTML/SVG → React JSX/TSX, SVG minification & CSS Data URI) · `code-format` (JS/TS/JSX/TSX via `oxc`, CSS/SCSS via `malva`, and HTML) · `semver-tool` (SemVer 2.0.0 parse/bump/sort & npm/Cargo range matching) · `env-diff` (two-pane `.env` diff & secret redaction) · `docker-compose` (`docker run` ↔ `compose.yaml`) · `color-convert` (`#HEX`/RGB/HSL/OKLCH/CMYK, Tailwind 50–950 scales & WCAG AA/AAA contrast) · `number-base` · `chmod-calc` · `math-bitwise` (expressions, bitwise ops, IEEE-754, unit conversion) · `cheatsheet` (15 offline topics: Git, Docker, K8s, jq, Nginx, Vim, tmux, SQL, Markdown, Regex, HTTP, Chmod, Cron, ASCII, ANSI) · `xml-query` · `text-template` · `sql-transpile` · `keycode-info` · `benchmark` (mean/median/stddev/P95/P99 comparison) · `git-log-format` · `git-branch-name` · `package-diff` (two-pane Cargo/npm dependency diff) · `human-readable` (numbers/bytes/durations/units format & parse) |
-| **Time & Cron (5)** | `timestamp` (s/ms/µs/ns/ISO-8601, batch convert & deltas) · `timezone-convert` (IANA timezone & DST conversion) · `cron-explain` (5-field Unix & 6/7-field Quartz/AWS Cron) · `duration-sla` (ISO-8601/human durations, SRE SLA downtime budgets & transfer ETA) · `ical-tool` (RFC 5545 `.ics` parsing, `RRULE` expansion & event generation) |
-| **IDs, QR & Generators (12)** | `id-gen` (UUID v4/v7, ULID, NanoID, KSUID, Snowflake, ObjectId) · `id-inspect` · `password-gen` (strong passwords, tokens, English/Chinese BIP-39 mnemonics & entropy audit) · `qr-generate` (Unicode/SVG/PNG/Wi-Fi, logo/colors/rounded corners) · `qr-decode` · `barcode-gen` (Code 128, Code 39, EAN-13, EAN-8, UPC-A, Data Matrix) · `svg-placeholder` · `image-inspect` (EXIF/GPS/orientation/exposure via `kamadak-exif`, ICC profile analysis, metadata stripping/resizing & AVIF export) · `ascii-tree` (path/indented directory trees & Unicode/ASCII box tables) · `gitignore-gen` (offline `.gitignore`/`.dockerignore` composer for 15+ stacks) · `meta-tags` (SEO Meta, Open Graph, Twitter Card, JSON-LD, `robots.txt`) · `lorem-gen` (placeholder copy & mock user JSON) |
-| **Tables & Data Analysis (10)** | `csv-query` · `csv-stats` · `csv-join` · `csv-diff` · `csv-pivot` · `excel-convert` · `parquet-viewer` · `data-dedup` · `fixed-width` · `data-profile` |
-| **Images & Design (10)** | `image-diff` · `image-compress` · `image-crop` · `image-palette` · `image-watermark` · `favicon-gen` · `svg-optimize` · `color-blindness` · `gradient-gen` · `css-shadow` |
-| **Files & Documents (11)** | `path-convert` (Windows/Unix/File URI/UNC path conversion) · `pdf-merge` · `pdf-split` · `pdf-inspect` · `pdf-to-image` · `docx-markdown` · `markdown-preview` · `archive-inspect` (ZIP/TAR/TAR.GZ/TAR.ZST) · `file-type` (magic-byte format detection) · `directory-diff` (two-pane directory comparison) · `duplicate-files` (duplicate detection & reclaimable space estimate) |
-
-## Installation & Upgrades
-
-Download prebuilt binaries from [Releases](https://github.com/AllureCurtain/ferkit/releases) and verify downloads against the release's `SHA256SUMS.txt`. To build from source instead, run `cargo build --locked --release -p ferkit-cli -p ferkit-gpui` from the repository root (`target/release/`).
-
-- **macOS (Universal arm64 + x86_64)**: Open the Universal DMG and drag `FerKit.app` into `/Applications`. The bundled CLI is located at `/Applications/FerKit.app/Contents/MacOS/ferkit`; a standalone universal CLI tarball (`ferkit-*-macos-universal.tar.gz`) is also provided.
-- **Windows x64**: Run the per-user MSI installer (reopen your terminal to use `ferkit` on `PATH`), or extract the portable ZIP archive. Uninstall MSI installations via Windows **Installed Apps**.
-- **Linux x64**: Make the `AppImage` executable and launch it, or extract the `.tar.gz` archive and run `./ferkit-gui` and `./ferkit`. The desktop app requires a graphical session and a working GPU driver.
-- **Package Manager Manifests (`packaging/`)**: Ready-to-publish templates are maintained under `packaging/` for **Homebrew** (`packaging/homebrew/ferkit.rb` CLI Formula & `packaging/homebrew/ferkit-cask.rb` macOS Cask), **Scoop** (`packaging/scoop/ferkit.json`), and **Winget** (`packaging/winget/AllureCurtain.FerKit*.yaml`, v1.6.0 schema). After a release builds `SHA256SUMS.txt`, refresh all versions and SHA-256 digests in one step via `python3 scripts/update-manifests.py --version <VERSION> --checksums path/to/SHA256SUMS.txt` (supports `--dry-run`).
-- **Upgrades & Offline Privacy**: Quit the running app before installing a newer MSI or replacing the bundle. The optional **Check for Updates** button in Settings queries the GitHub Releases API on demand and opens the download page when a newer release exists; startup update checks are disabled by default. All tool execution, clipboard detection, recipes, and drafts run strictly locally.
+| OpenAPI 3.0 Breaking-Change Diff (Dark) | Visual Recipe Pipeline & `.ferkit/recipes/` (Dark) |
+| :---: | :---: |
+| ![OpenAPI 3.0 Diff](./assets/screenshots/01-openapi-diff-dark.png)<br>Two-pane OpenAPI 3.0 compatibility diff with structured `2 breaking` filter (`1.83 ms`). | ![Recipe Pipeline](./assets/screenshots/02-pipeline-recipes-dark.png)<br>Running `env-security-audit` with 8 `.ferkit/recipes/` chips, equivalent `ferkit pipe` CLI, and live redacted JSON. |
+| **Interactive JSON Tree (Dark)** | **Command Palette `Cmd+K` Fuzzy Search (Light)** |
+| ![JSON Tree](./assets/screenshots/03-json-tree-dark.png)<br>Syntax-highlighted source paired with a virtualized JSON tree (`Select / Pointer / JSONPath / Copy value`). | ![Light Command Palette](./assets/screenshots/04-light-command-palette.png)<br>Light theme `Cmd+K` fuzzy search for `diff` (39 matches with highlighted characters) over CSS Color & WCAG preview. |
 
 ## Quickstart
 
-### 1. CLI, Codegen, Webhook Verification & Pipelines
+### 1. Agent Skill, Out-of-the-Box `.ferkit/recipes/` & MCP Router
+
+Install the official Agent Skill by copying or symlinking [`skills/ferkit`](./skills/ferkit/SKILL.md) into your agent's skills directory (for example `.claude/skills/ferkit`, `.cursor/skills/ferkit`, or your workspace skills folder), then mount FerKit in progressive **Router mode** (only 6 meta-tools):
+
+```bash
+# Generate ready-to-paste MCP config (claude-code | claude-desktop | cursor | codex | generic)
+ferkit mcp print-config \
+  --client claude-code \
+  --mode router \
+  --allow-dir ./fixtures \
+  --allow-write-dir ./tmp/ferkit-out \
+  --recipes-dir .
+
+# Or start local Streamable HTTP MCP (loopback-only with Origin validation)
+ferkit mcp --http 127.0.0.1:8787 --mode router --recipes-dir .
+```
+
+```json
+{
+  "mcpServers": {
+    "ferkit": {
+      "command": "ferkit",
+      "args": ["mcp", "--mode", "router"]
+    }
+  }
+}
+```
+
+Run any of the **8 bundled project recipes** under [`.ferkit/recipes/`](./.ferkit/recipes/) from CLI, CI, GPUI, or MCP (`ferkit_list_recipes` / `ferkit_pipeline`):
+
+```bash
+# Discover all 8 bundled project recipes
+ferkit recipes list --dir .
+
+# Scrub auth/cookies from a HAR capture, then summarize slow requests & status codes
+ferkit recipes run har-triage -f capture.har
+
+# Mask secret-named .env keys to JSON, redact embedded credentials, and sort keys
+ferkit recipes run env-security-audit -f .env.local -O env-audit.json
+
+# Diff two OpenAPI 3.x specs and extract breaking changes + counts for CI/PR gates
+ferkit recipes run openapi-breaking-gate -f openapi-v1.yaml --right-file openapi-v2.yaml
+
+# Repair malformed JSON/JSON5 and generate serde Rust structs (or switch to TS/Go/Zod)
+ferkit recipes run json-to-rust-types -f payload.json5 -o target=typescript -o root_name=ApiResponse
+```
+
+> All 8 recipes (`har-triage`, `env-security-audit`, `openapi-breaking-gate`, `json-to-rust-types`, `log-incident-triage`, `csv-clean-profile`, `payload-decode-format`, `doc-sanitize`) are documented with full examples in [`docs/AGENT_GUIDE.md`](./docs/AGENT_GUIDE.md). Use `--opt-env [step|tool-id.]key=ENV_VAR` to inject secret options without touching shell history or Git.
+>
+> For `--mode all`, scope exposed tools with `--profile <core|web|crypto|data|docs|minimal|full>` or `--categories <slugs>`. The MCP server uses 1 worker thread by default; pass `--jobs 4` (1–8) for concurrent execution (queue cap: 32 pending requests, returning `-32000` when saturated).
+
+### 2. CLI, Codegen, Webhook Verification & Pipelines
 
 ```bash
 # List all 162 registered tools or inspect a single tool's JSON Schema
@@ -153,55 +131,11 @@ cargo run -p ferkit-cli -- run qr-generate "https://ferkit.dev" -o render=png-da
 cargo run -p ferkit-cli -- pipe "qr-generate render=png-data-uri | qr-decode" "https://ferkit.dev"
 cargo run -p ferkit-cli -- pipe "json-diff format=json-patch | json-format" '{"a":1}' --right '{"a":2}'
 
-# Discover and run project-local recipes (.ferkit/recipes/) with scoped overrides & env-injected secrets
-cargo run -p ferkit-cli -- recipes list
-cargo run -p ferkit-cli -- recipes run <recipe-name> "input payload" \
-  -o 1.indent=4 -o webhook-verify.provider=stripe --opt-env secret=WEBHOOK_SECRET
-
 # Generate Zsh / Bash / Fish shell completions
 cargo run -p ferkit-cli -- completions zsh > ~/.zfunc/_ferkit
 ```
 
-> Note: `-f`/`--file` can be repeated for multi-file tools or pointed at a directory; `-o key=value` (and `1.key=val` / `tool-id.key=val` in `recipes run`) sets options; `--opt-env key=ENV_VAR` injects secrets from environment variables without leaking them into shell history; `-O <FILE>` / `--out <FILE>` writes output to a file; `--raw-binary` streams raw binary bytes to stdout; and `ferkit detect -f <file> --apply` detects and runs the top-confidence tool in one step.
-
-### 2. MCP Server for Claude Code / Cursor / Claude Desktop / Codex
-
-Mount all **165 MCP tools** (`162 atomic tools + ferkit_pipeline + ferkit_detect + ferkit_list_recipes`), use `--mode router` for progressive discovery via **6 meta-tools** (`ferkit_search_tools`, `ferkit_describe_tool`, `ferkit_run`, `ferkit_pipeline`, `ferkit_detect`, `ferkit_list_recipes` — recommended to keep LLM context compact), pick a preset with `--profile <core|web|crypto|data|docs|minimal|full>`, or filter by `--categories`.
-
-- **`PathSandbox` & Large Binaries**: Local disk access is disabled by default. Opt in with `--allow-dir <DIR>` (read-only allowlist preventing `..` and symlink escapes) and `--allow-write-dir <DIR>` (atomic disk writes that bypass large binary payload limits, return SHA-256 digests, and honestly flip `readOnlyHint`).
-- **Recipes, Progress & Rich Attachments**: Project recipes under `.ferkit/recipes/` (configurable via `--recipes-dir`) are exposed through MCP `prompts/list`, `prompts/get`, and `ferkit_list_recipes`. `ferkit_pipeline` accepts `recipe_name`, `overrides`, two-pane inputs, and `include_trace`. Long-running calls honor `_meta.progressToken` progress notifications; non-image binary outputs (PDF, DOCX, XLSX, ZIP, etc.) return standard `EmbeddedResource` attachments (`blob` + `mimeType`) alongside deduplicated `ImageContent` for images.
-- **Zero-Dependency Local Streamable HTTP**: Serve MCP over local HTTP via `ferkit mcp --http 127.0.0.1:8787` (loopback-only binding, `Origin` validation against DNS rebinding, and bounded session count).
-
-```bash
-# Recommended: progressive router mode (6 meta-tools to discover and invoke all 162 tools + recipes)
-ferkit mcp --mode router
-ferkit mcp print-config --client claude-code --mode router --allow-dir ./fixtures --recipes-dir .
-
-# Scope by preset profile (core | web | crypto | data | docs | minimal | full)
-ferkit mcp --profile web
-ferkit mcp print-config --client cursor --profile core --allow-write-dir ./out
-
-# Local Streamable HTTP transport (loopback-only with Origin check & session limit)
-ferkit mcp --http 127.0.0.1:8787 --mode router
-
-# Generate Codex TOML (merge into ~/.codex/config.toml) or Claude/Cursor JSON snippets
-ferkit mcp print-config --client codex --categories json-data,codec
-ferkit mcp print-config --client claude-code --categories json-data,crypto-auth,codec
-ferkit mcp print-config --client cursor --categories json-data,crypto-auth,codec
-```
-
-```json
-{
-  "mcpServers": {
-    "ferkit": {
-      "command": "ferkit",
-      "args": ["mcp", "--mode", "router"]
-    }
-  }
-}
-```
-
-The MCP server runs with a single worker thread by default. Pass `ferkit mcp --jobs 4` (1–8) for concurrent execution; responses correlate by JSON-RPC request ID. Up to 32 pending requests are queued, returning `-32000` when saturated.
+> Note: `-f`/`--file` can be repeated for multi-file tools or pointed at a directory; `-o key=value` (and `1.key=val` / `tool-id.key=val` in `recipes run`) sets options; `--opt-env key=ENV_VAR` injects secrets from environment variables; `-O <FILE>` / `--out <FILE>` writes output to a file; `--raw-binary` streams raw binary bytes to stdout; and `ferkit detect -f <file> --apply` detects and runs the top-confidence tool in one step.
 
 ### 3. GPUI Desktop App (`ferkit-gui`) & macOS Bundling
 
@@ -240,6 +174,122 @@ Core desktop shortcuts (`Cmd`/`Option` on macOS, `Ctrl`/`Alt` on Windows/Linux):
   - **Files & Documents**: Archive directory tree with selective extraction, directory diff tree, duplicate file groups, PDF page-by-page navigation, and large Markdown chunked outline.
   - **Image & Design**: Extracted color palette swatches, before/after comparison slider & zoom, drag-to-crop overlay, watermark position/opacity/margin controls, and gradient/shadow preset bars.
   - **Dev & Diff**: `regex-test` capture-group table with source jump-back, `cron-explain` presets & field builder, `file-compare` hex diff navigation, `code-diff` / `openapi-diff` / `yaml-diff` structured change list with Breaking filter, `keycode-info` live keystroke capture, virtualized JSON tree, and 100K-row CSV data grid.
+
+## Full Tool Catalog (162 Offline Tools Across 11 Categories)
+
+<details>
+<summary><strong>Click to expand all 162 built-in offline tools across 11 categories (including 19 two-pane tools)</strong></summary>
+
+| Category | Built-in Tool IDs |
+| :--- | :--- |
+| **JSON & Data Formats (19)** | `json-format` · `json-query` (`jq`/`jaq`) · `json-path` (RFC 9535 JSONPath: `$..`/`[*]`/slices/filters & path listing) · `json-repair` (repairs JSON5/LLM/Python dicts, comments, single quotes, trailing commas) · `json-flatten` (flatten/unflatten/size breakdown) · `json-patch-apply` (atomic RFC 6902 Patch & RFC 7396 Merge Patch) · `data-convert` (JSON/YAML/TOML/CSV/XML/Query/INI/Properties) · `binary-codec` (schema-less MsgPack / CBOR / Protobuf Wire decoding) · `json-schema-gen` (infers Rust/TS/Go/Python/Zod/SQL/Kotlin/Java/C#/GraphQL/Protobuf/JSON Schema) · `env-convert` (`.env` ↔ JSON/YAML/TOML/Export/Docker with redaction) · `json-diff` (two-pane semantic JSON diff & RFC 6902 Patch) · `json-schema-validate` (two-pane offline Draft 4–2020-12 Schema validator) · `table-convert` (tables ↔ MD/ASCII/Unicode/HTML/SQL INSERT/CSV/TSV/JSON/LaTeX + Excel clipboard & transpose) · `php-serialize` (PHP `serialize()`/arrays ↔ JSON) · `i18n-convert` (Android XML / iOS `.strings` / Gettext `.po` / JSON) · `jsonl-convert` · `json-tree` · `json-mock` · `yaml-diff` |
+| **Auth, Hashing & Certs (17)** | `x509-decode` (PEM cert chains / DER SSL) · `asn1-decode` (recursive ASN.1 BER/DER TLV & X.509 OID decoding via `asn1-rs` + `oid-registry`) · `ssh-key` (OpenSSH public keys/`known_hosts` fingerprints, Randomart & RFC 4716) · `jwt-decode` (algorithm-confusion-safe verification) · `jwt-sign` (12-algorithm JWT signing) · `saml-decode` (SAML 2.0 URL+Base64+Deflate decode & claims extraction) · `oauth-pkce` (OAuth 2.0 PKCE S256 generate/derive/verify & auth URL) · `secret-scan` (offline scan & redact AWS/GitHub/Stripe/JWT/private keys) · `hash` (SHA-2/3, Keccak-256, BLAKE2b/3, SM3, MD5, CRC32, Adler32, Murmur3, Luhn, IBAN, hash ID, HMAC, streaming) · `password-hash` (Argon2id & Bcrypt) · `aes-gcm` (AES-256-GCM / ChaCha20-Poly1305 / SM4-CBC with `zeroize` key wiping) · `totp` (RFC 6238 TOTP & RFC 4226 HOTP, `otpauth://totp/` & `otpauth://hotp/`) · `webhook-verify` (constant-time Stripe/GitHub/Slack/Standard Webhooks verification) · `keygen` (Ed25519/ECDSA/RSA keypairs) · `pem-jwk` (PEM ↔ JWK/JWKS & CSR) · `basic-auth` · `kdf-derive` (PBKDF2/HKDF/Scrypt/Argon2id) |
+| **Encoders & Compression (21)** | `gzip-compress` · `gzip-decompress` (Gzip/Zlib/Deflate/Brotli/Zstd with zip-bomb guard) · `base64-encode` · `base64-decode` (Data URI & MIME sniffing) · `url-encode` · `url-decode` · `hex-encode` · `hex-decode` · `html-encode` · `html-decode` (full HTML5 named/numeric/hex entities) · `unicode-escape` · `unicode-unescape` · `string-escape` (JSON/Shell/SQL) · `base-codec` (Base32/58/62/Ascii85/Bech32/Bech32m) · `text-binary` (binary/decimal/hexdump/endianness swap) · `classic-cipher` (ROT13/47/Caesar/XOR/Morse/NATO) · `punycode-qp` (IDNA / Quoted-Printable RFC 2045 & RFC 2047) · `byte-codec` (Protobuf Varint/ZigZag, Base45, Rust/C/Python byte arrays, Data URI inspect) · `email-inspect` (RFC 5322 / MIME `.eml` parser & address normalization) · `cookie-parse` (RFC 6265 `Cookie` / `Set-Cookie` audit & builder) · `charset-convert` |
+| **Network, URL & HTTP (15)** | `curl-parse` (cURL → 11 targets: JSON, `fetch`, `reqwest`, `requests`, `go-http`, `java-okhttp`, `kotlin`, `swift`, `axios`, `php`, `csharp`) · `url-parse` · `url-build` (sorted/encoded URL builder from KV or JSON) · `ip-cidr` (IPv4/IPv6 subnet calculator) · `ip-subnet-split` (CIDR splitting, overlap & containment checks) · `http-status` · `http-headers` (Cookie extraction & OWASP security header audit) · `user-agent` · `url-defang` (IOC defang, SafeLinks & UTM stripping) · `net-lookup` (IPv4 conversion, range merge, ULA, MAC OUI, MIME, ports) · `har-sanitize` (HAR secret redaction & slow-request breakdown) · `db-conn-str` (Postgres/MySQL/Redis/Mongo/SQLite connection strings) · `dns-records` (SPF/DMARC/DKIM/CAA parsing, IP→PTR & DMARC generator) · `openapi-diff` · `phone-format` (international/local phone parsing, region lookup, E.164/RFC 3966) |
+| **Text, Regex & Diff (18)** | `text-diff` (Histogram/Myers) · `text-similarity` (two-pane Levenshtein/Dice/Jaccard/Cosine similarity) · `regex-test` (live highlights & replace with linear-time ReDoS safety) · `glob-test` (batch `.gitignore` / glob matcher) · `log-parse` (Nginx/Logfmt/NDJSON log parsing & aggregation) · `case-convert` · `slugify` · `line-tools` · `text-stats` · `cjk-text` (CJK-Latin spacing, full/half-width, RMB uppercase, phrase-level Simplified/Traditional conversion & script stats) · `llm-token` (heuristic or exact `tiktoken` BPE counts, configurable pricing/context windows & overlapping chunks) · `list-compare` (two-pane set operations) · `list-convert` (batch convert to SQL `IN`, JSON, YAML, Rust, Python, Go) · `text-extract` (offline IOC/URL/Email/Hash/JWT/UUID extraction) · `text-clean` (strip ANSI, redact PII, remove zero-width chars) · `unicode-inspect` · `file-compare` · `code-diff` (structural diff across 7 languages: Rust/JS/TS/TSX/JSON/Python/Go) |
+| **SQL, XML, Markdown & Dev (24)** | `sql-format` · `sql-bind` (two-pane MyBatis/JDBC `?`/`$1`/`:param` parameter binding & formatting with strict numeric validation and warnings) · `xml-format` · `markdown-html` · `html-to-markdown` · `svg-jsx` (HTML/SVG → React JSX/TSX, SVG minification & CSS Data URI) · `code-format` (JS/TS/JSX/TSX via `oxc`, CSS/SCSS via `malva`, and HTML) · `semver-tool` (SemVer 2.0.0 parse/bump/sort & npm/Cargo range matching) · `env-diff` (two-pane `.env` diff & secret redaction) · `docker-compose` (`docker run` ↔ `compose.yaml`) · `color-convert` (`#HEX`/RGB/HSL/OKLCH/CMYK, Tailwind 50–950 scales & WCAG AA/AAA contrast) · `number-base` · `chmod-calc` · `math-bitwise` (expressions, bitwise ops, IEEE-754, unit conversion) · `cheatsheet` (15 offline topics: Git, Docker, K8s, jq, Nginx, Vim, tmux, SQL, Markdown, Regex, HTTP, Chmod, Cron, ASCII, ANSI) · `xml-query` · `text-template` · `sql-transpile` · `keycode-info` · `benchmark` (mean/median/stddev/P95/P99 comparison) · `git-log-format` · `git-branch-name` · `package-diff` (two-pane Cargo/npm dependency diff) · `human-readable` (numbers/bytes/durations/units format & parse) |
+| **Time & Cron (5)** | `timestamp` (s/ms/µs/ns/ISO-8601, batch convert & deltas) · `timezone-convert` (IANA timezone & DST conversion) · `cron-explain` (5-field Unix & 6/7-field Quartz/AWS Cron) · `duration-sla` (ISO-8601/human durations, SRE SLA downtime budgets & transfer ETA) · `ical-tool` (RFC 5545 `.ics` parsing, `RRULE` expansion & event generation) |
+| **IDs, QR & Generators (12)** | `id-gen` (UUID v4/v7, ULID, NanoID, KSUID, Snowflake, ObjectId) · `id-inspect` · `password-gen` (strong passwords, tokens, English/Chinese BIP-39 mnemonics & entropy audit) · `qr-generate` (Unicode/SVG/PNG/Wi-Fi, logo/colors/rounded corners) · `qr-decode` · `barcode-gen` (Code 128, Code 39, EAN-13, EAN-8, UPC-A, Data Matrix) · `svg-placeholder` · `image-inspect` (EXIF/GPS/orientation/exposure via `kamadak-exif`, ICC profile analysis, metadata stripping/resizing & AVIF export) · `ascii-tree` (path/indented directory trees & Unicode/ASCII box tables) · `gitignore-gen` (offline `.gitignore`/`.dockerignore` composer for 15+ stacks) · `meta-tags` (SEO Meta, Open Graph, Twitter Card, JSON-LD, `robots.txt`) · `lorem-gen` (placeholder copy & mock user JSON) |
+| **Tables & Data Analysis (10)** | `csv-query` · `csv-stats` · `csv-join` · `csv-diff` · `csv-pivot` · `excel-convert` · `parquet-viewer` · `data-dedup` · `fixed-width` · `data-profile` |
+| **Images & Design (10)** | `image-diff` · `image-compress` · `image-crop` · `image-palette` · `image-watermark` · `favicon-gen` · `svg-optimize` · `color-blindness` · `gradient-gen` · `css-shadow` |
+| **Files & Documents (11)** | `path-convert` (Windows/Unix/File URI/UNC path conversion) · `pdf-merge` · `pdf-split` · `pdf-inspect` · `pdf-to-image` · `docx-markdown` · `markdown-preview` · `archive-inspect` (ZIP/TAR/TAR.GZ/TAR.ZST) · `file-type` (magic-byte format detection) · `directory-diff` (two-pane directory comparison) · `duplicate-files` (duplicate detection & reclaimable space estimate) |
+
+</details>
+
+## Installation & Upgrades
+
+Download prebuilt binaries from [Releases](https://github.com/AllureCurtain/ferkit/releases) and verify downloads against the release's `SHA256SUMS.txt`. To build from source instead, run `cargo build --locked --release -p ferkit-cli -p ferkit-gpui` from the repository root (`target/release/`).
+
+- **macOS (Universal arm64 + x86_64)**: Open the Universal DMG and drag `FerKit.app` into `/Applications`. The bundled CLI is located at `/Applications/FerKit.app/Contents/MacOS/ferkit`; a standalone universal CLI tarball (`ferkit-*-macos-universal.tar.gz`) is also provided.
+- **Windows x64**: Run the per-user MSI installer (reopen your terminal to use `ferkit` on `PATH`), or extract the portable ZIP archive. Uninstall MSI installations via Windows **Installed Apps**.
+- **Linux x64**: Make the `AppImage` executable and launch it, or extract the `.tar.gz` archive and run `./ferkit-gui` and `./ferkit`. The desktop app requires a graphical session and a working GPU driver.
+- **Package Manager Manifests (`packaging/`)**: Ready-to-publish templates are maintained under `packaging/` for **Homebrew** (`packaging/homebrew/ferkit.rb` CLI Formula & `packaging/homebrew/ferkit-cask.rb` macOS Cask), **Scoop** (`packaging/scoop/ferkit.json`), and **Winget** (`packaging/winget/AllureCurtain.FerKit*.yaml`, v1.6.0 schema). After a release builds `SHA256SUMS.txt`, refresh all versions and SHA-256 digests in one step via `python3 scripts/update-manifests.py --version <VERSION> --checksums path/to/SHA256SUMS.txt` (supports `--dry-run`).
+- **Upgrades & Offline Privacy**: Quit the running app before installing a newer MSI or replacing the bundle. The optional **Check for Updates** button in Settings queries the GitHub Releases API on demand and opens the download page when a newer release exists; startup update checks are disabled by default. All tool execution, clipboard detection, recipes, and drafts run strictly locally.
+
+## Requirements (MSRV)
+
+- `ferkit-core` / `ferkit-cli` / `ferkit-bench`: Rust **1.89+**
+- `ferkit-gpui` (GPUI desktop app): Rust **1.100+** (`gpui-macros` from `gpui-kit 1.1` uses `str::trim_prefix_suffix`, stabilized in Rust 1.100)
+
+## Cargo Features (Domain Subsetting for `ferkit-core`)
+
+As a library crate, `ferkit-core` defaults to `full` (`all-tools` + `avif` + `tiktoken`). The `ferkit-cli` and `ferkit-gpui` binaries default to `all-tools` (all **162 tools** preserved with leaner **30 MiB / 50 MiB** binaries: `llm-token` uses offline heuristic counting and `image-inspect` supports PNG/JPEG/WebP/GIF/BMP). To include exact `tiktoken` BPE tables or `avif` encoding when building CLI/GUI from source, pass `--features tiktoken`, `--features avif`, or `--features full-codecs`.
+
+| Feature | Description | `ToolCategory` |
+| :--- | :--- | :--- |
+| `json-data` | 19 tools for JSON, YAML, TOML, CSV, Schema, and tables | `JsonData` |
+| `crypto-auth` | 17 tools for X.509, JWT, SSH, hashing, symmetric crypto, passwords, and KDFs | `CryptoAuth` |
+| `codec` | 21 tools for Base64, URL, Hex, HTML, Unicode, compression, Base encodings, email, and cookies | `Codec` |
+| `network-web` | 15 tools for URL, HTTP, CIDR, DNS, HAR, DB connection strings, and phone numbers | `NetworkWeb` |
+| `text-diff` | 18 tools for diffing, regex, glob, similarity, logs, CJK text, and LLM tokens | `TextDiff` |
+| `format-dev` | 24 tools for SQL, XML, Markdown, code formatting, SemVer, Docker, Git, package diff, and cheatsheets | `FormatDev` |
+| `time-schedule` | 5 tools for timestamps, timezones, Cron, SLA budgets, and iCalendar | `TimeSchedule` |
+| `generate-media` | 12 tools for IDs, passwords, QR, barcodes, SVG, image EXIF, and generators (`generate-media-core` + `avif`) | `Generator` |
+| `generate-media-core` / `avif` | Lightweight `generate-media` subset without AVIF encoding (`generate-media-core`), plus opt-in `avif` image export | `Generator` |
+| `table-data` | 10 tools for CSV, Excel, Parquet, fixed-width files, and data profiling (`table-data-core` + `parquet-viewer`) | `TableData` |
+| `table-data-core` / `parquet-viewer` | Lightweight CSV/Excel/fixed-width/profiling subset without Parquet (`table-data-core`), plus opt-in `parquet-viewer` using pure-Rust `parquet` (no Apache Arrow stack) | `TableData` |
+| `image-design` | 10 tools for image diff, compression, cropping, watermarks, favicons, and CSS | `ImageDesign` |
+| `file-docs` | 11 tools for PDF, DOCX/Markdown, archives, file type detection, path conversion, directory diff, and dedup (`file-docs-core` + `pdf-render`) | `FileDocs` |
+| `file-docs-core` / `pdf-render` | Lightweight PDF/DOCX/archive/file-ops subset without raster PDF rendering (`file-docs-core`), plus opt-in `pdf-render` (`hayro`) | `FileDocs` |
+| `tiktoken` | Optional `tiktoken-rs` (`o200k_base` / `cl100k_base` exact BPE tokenization); included in `full` | — |
+| `all-tools` | All 11 domain categories (162 tools) without the 5.14 MB `tiktoken-rs` tables or ~1.5 MB `avif`/`rav1e` encoder (default for `ferkit-cli` & `ferkit-gpui`) | All 11 |
+| `full` | `all-tools` + `generate-media` (`avif`) + `tiktoken` (default for `ferkit-core` library) | All 11 |
+
+```toml
+[dependencies]
+# Embed only JSON and Codec toolchains to keep compile times and dependencies minimal
+ferkit-core = { path = "crates/ferkit-core", default-features = false, features = ["json-data", "codec"] }
+```
+
+```bash
+cargo check -p ferkit-core --no-default-features --features json-data,codec
+cargo check -p ferkit-core --no-default-features --features text-diff   # llm-token falls back to heuristic estimation without tiktoken
+```
+
+## Workspace Architecture
+
+```text
+ferkit/
+├── Cargo.toml                    # Workspace manifest (unsafe_code = "forbid", opt-level = "s" + Fat LTO + strip release profile)
+├── rustfmt.toml                  # Shared Rust formatting rules
+├── deny.toml                     # cargo-deny license, source, and duplicate crate policy
+├── .cargo/audit.toml             # cargo-audit ignore policy (offline/unmaintained advisories only)
+├── .ferkit/recipes/              # 8 out-of-the-box versioned project recipes (*.json)
+├── skills/ferkit/SKILL.md        # Official Agent Skill (Claude Code / Cursor / Codex / Antigravity)
+├── docs/
+│   ├── README.md                 # Documentation index
+│   ├── AGENT_GUIDE.md            # Capability boundary, MCP/CLI/Skill integration & recipe catalog
+│   └── RELEASE.md                # Release dry-run, signing hooks & package-manager manifest updates
+├── CONTRIBUTING.md               # Guide to adding a new tool and running checks
+├── SECURITY.md                   # Offline security boundaries and private vulnerability reporting
+├── scripts/gen-icons.py          # SVG source -> PNG / .icns / .ico generator
+├── scripts/bundle-macos.sh       # Universal FerKit.app + DMG bundler (ad-hoc or Developer ID + notarization hooks)
+├── assets/icons/                 # Official SVG source and generated PNG/.icns/.ico icons
+├── assets/screenshots/           # High-DPI Retina desktop showcase screenshots (dark & light)
+├── wix/ferkit.wxs                # Windows per-user MSI installer definition (WiX)
+├── LICENSE-MIT / LICENSE-APACHE
+├── THIRD_PARTY_NOTICES.md        # Third-party open-source notices and attributions
+├── .github/workflows/ci.yml      # macOS / Windows / Linux fmt, clippy, tests, MSRV, cargo-deny & cargo-audit
+├── .github/workflows/release.yml # Tag-triggered v* release builds (DMG, MSI/ZIP, AppImage/tar.gz + SHA256SUMS)
+└── crates/
+    ├── ferkit-core/              # Pure-Rust core engine (zero UI deps: 162 tools in 11 domain modules, Schema, SmartDetector, Pipeline, Rope)
+    │   └── src/tools/
+    │       ├── json_data/        # JsonData tools
+    │       ├── codec/            # Codec tools
+    │       ├── crypto_auth/      # CryptoAuth tools
+    │       ├── network_web/      # NetworkWeb tools
+    │       ├── text_diff/        # TextDiff tools
+    │       ├── format_dev/       # FormatDev tools
+    │       ├── time_schedule/    # TimeSchedule tools
+    │       ├── generate_media/   # Generator tools
+    │       ├── table_data/       # TableData tools (pure-Rust parquet, no Arrow stack)
+    │       ├── image_design/     # ImageDesign tools
+    │       ├── file_docs/        # FileDocs tools
+    │       ├── samples.rs / util.rs / mod.rs
+    ├── ferkit-cli/               # `ferkit` CLI + modular `src/mcp/` (10 submodules: router, profiles, PathSandbox, Streamable HTTP) + `ferkit completions`
+    ├── ferkit-gpui/              # `ferkit-gui` GPUI desktop app (modular workspace, favorites, multi-tab LRU isolation, 2-pane native diff, dedicated interactive views, visual Pipeline, headless tests, 5-locale YAML)
+    └── ferkit-bench/             # Criterion benchmark suite (all 11 categories, SmartDetector 64 KiB sampling, Pipeline chains)
+```
 
 ## Quality Assurance, Benchmarks & Releases
 

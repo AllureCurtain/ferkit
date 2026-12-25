@@ -2,7 +2,9 @@
 
 ## Active Documentation
 
-- [README](../README.md) ([简体中文](../README.zh-CN.md)) — Project overview, 162 offline tools across 11 categories, CLI/MCP/GPUI quickstart, and installation.
+- [README](../README.md) ([简体中文](../README.zh-CN.md)) — Project overview, AI-era capability boundary, 162 offline tools across 11 categories, CLI/MCP/GPUI quickstart, and installation.
+- [AGENT_GUIDE](./AGENT_GUIDE.md) — FerKit vs. LLM capability boundaries, CLI / MCP (`--mode router`, `PathSandbox`, `--http`) / Agent Skill / `.ferkit/recipes/` integration, and catalog of the 8 bundled project recipes.
+- [Official Agent Skill (`skills/ferkit/SKILL.md`)](../skills/ferkit/SKILL.md) — Ready-to-install Agent Skill for Claude Code, Cursor, Codex, and Antigravity covering progressive MCP discovery, CLI fallbacks, and security guardrails.
 - [CONTRIBUTING](../CONTRIBUTING.md) — Adding a new tool in 3 steps, domain & lightweight sub-feature architecture, declarative `Tool` v2 capability hooks, and verification commands.
 - [RELEASE](./RELEASE.md) — Cross-platform release dry-run, optional macOS Developer ID / Windows Authenticode signing secrets, and package-manager manifest updates.
 - [CHANGELOG](../CHANGELOG.md) — Version history and notable changes.

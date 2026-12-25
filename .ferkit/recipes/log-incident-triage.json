@@ -1,0 +1,13 @@
+{
+  "name": "log-incident-triage",
+  "steps": [
+    "text-clean",
+    "text-clean",
+    "log-parse"
+  ],
+  "step_args": [
+    "mode=strip-ansi",
+    "mode=mask-pii",
+    "format=auto output=summary"
+  ]
+}
