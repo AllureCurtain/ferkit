@@ -253,22 +253,17 @@ fn resolve_initial_window_bounds(saved: Option<WindowBoundsState>, cx: &App) -> 
 
 /// Launches the native GPU-accelerated FerKit desktop window via `gpui-kit`.
 pub fn run() {
-    let mut args = std::env::args_os().skip(1);
-    let arg = args.next();
-    let smoke = arg.as_ref().is_some_and(|arg| arg == "--smoke-test");
-    let benchmark = arg.as_ref().is_some_and(|arg| arg == "--frame-bench");
-    let capture_requested = arg.as_ref().is_some_and(|arg| arg == "--capture-shots");
-    let capture_dir = if capture_requested {
-        match args.next() {
-            Some(dir) if !dir.is_empty() => Some(std::path::PathBuf::from(dir)),
-            _ => {
-                eprintln!("Usage: ferkit-gui --capture-shots <DIR>");
-                std::process::exit(2);
-            }
+    let launch_req = match crate::launch::LaunchRequest::parse_args(std::env::args_os().skip(1)) {
+        Ok(req) => req,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(2);
         }
-    } else {
-        None
     };
+    let smoke = launch_req.smoke;
+    let benchmark = launch_req.benchmark;
+    let capture_requested = launch_req.capture_dir.is_some();
+    let capture_dir = launch_req.capture_dir.clone();
     if benchmark && !cfg!(feature = "frame-bench") {
         eprintln!("Rebuild ferkit-gpui with --features frame-bench to measure rendering");
         std::process::exit(2);
@@ -347,6 +342,11 @@ pub fn run() {
                 window.defer(cx, move |window, cx| {
                     cx.activate(true);
                     window.activate_window();
+                    if launch_req.has_handoff() {
+                        view.update(cx, |ws, cx| {
+                            crate::launch::apply_launch_request(ws, &launch_req, window, cx);
+                        });
+                    }
                     if smoke {
                         smoke_frame(window, view.clone(), 0, std::time::Instant::now());
                     }
