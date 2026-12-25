@@ -6,6 +6,7 @@
 mod airlock_cmd;
 mod mcp;
 mod open_gui;
+mod scan;
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
@@ -185,6 +186,24 @@ enum Commands {
     Airlock {
         #[command(subcommand)]
         action: AirlockAction,
+    },
+
+    /// Offline repository secret & PII scanner with Text, JSON, and SARIF 2.1.0 output (exits 3 on findings)
+    Scan {
+        /// Files or directories to scan (defaults to `.`)
+        paths: Vec<PathBuf>,
+
+        /// Optional glob patterns to filter scanned files (repeatable, e.g. `--glob "*.env"`)
+        #[arg(long = "glob")]
+        globs: Vec<String>,
+
+        /// Report format (`text`, `json`, `sarif`; defaults to `json` when `--output json`, else `text`)
+        #[arg(long = "format", value_enum)]
+        format: Option<scan::ScanFormat>,
+
+        /// Also detect PII (emails, phones, SSNs, credit cards)
+        #[arg(long = "include-pii")]
+        include_pii: bool,
     },
 
     /// Hand off files, diffs, or recipes from CLI to the `ferkit-gui` desktop app
@@ -462,7 +481,7 @@ fn reject_raw_binary_only(cli: &Cli, context_label: &str) -> Result<()> {
 fn reject_unsupported_output_flags(cli: &Cli, context_label: &str) -> Result<()> {
     if cli.out_file.is_some() {
         anyhow::bail!(
-            "`--out` / `-O` is only supported with `run`, `pipe`, `recipes run`, `detect --apply`, or `airlock seal|unseal` (not `{context_label}`)"
+            "`--out` / `-O` is only supported with `run`, `pipe`, `recipes run`, `detect --apply`, `airlock seal|unseal`, or `scan` (not `{context_label}`)"
         );
     }
     reject_raw_binary_only(cli, context_label)?;
@@ -1035,6 +1054,27 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 airlock_cmd::run_purge(session.as_deref(), *all, cli.output == OutputFormat::Json)?;
             }
         },
+
+        Commands::Scan {
+            paths,
+            globs,
+            format,
+            include_pii,
+        } => {
+            reject_raw_binary_only(cli, "scan")?;
+            let effective_fmt = format.unwrap_or(if cli.output == OutputFormat::Json {
+                scan::ScanFormat::Json
+            } else {
+                scan::ScanFormat::Text
+            });
+            return scan::run_scan(
+                paths,
+                globs,
+                effective_fmt,
+                *include_pii,
+                cli.out_file.as_deref(),
+            );
+        }
 
         Commands::Open {
             tool,

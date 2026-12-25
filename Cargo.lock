@@ -2680,6 +2680,7 @@ dependencies = [
  "clap_complete",
  "dirs 6.0.0",
  "ferkit-core",
+ "globset",
  "hex",
  "serde",
  "serde_json",
