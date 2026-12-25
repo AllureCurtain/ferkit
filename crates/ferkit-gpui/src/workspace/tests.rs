@@ -1906,3 +1906,281 @@ fn output_preview_for_tool_builds_specialized_file_doc_and_image_previews(cx: &m
         ">256 KiB markdown-preview must produce chunked MarkdownChunks preview with TOC headings spanning chunks"
     );
 }
+
+#[test]
+fn is_probably_binary_extension_covers_office_data_archive_db_and_cert_formats() {
+    use std::path::Path;
+
+    for name in [
+        "report.xlsx",
+        "legacy.xls",
+        "sheet.ods",
+        "events.parquet",
+        "photo.avif",
+        "bundle.tgz",
+        "archive.7z",
+        "logs.xz",
+        "backup.bz2",
+        "deck.pptx",
+        "app.sqlite",
+        "local.db",
+        "cert.der",
+        "identity.p12",
+        "signing.pfx",
+        "UPPER.PARQUET",
+        "Mixed.Xlsx",
+    ] {
+        assert!(
+            super::io::is_probably_binary_extension(Path::new(name)),
+            "expected `{name}` to be classified as binary"
+        );
+    }
+
+    for text_name in ["data.json", "notes.txt", "main.rs", "README"] {
+        assert!(
+            !super::io::is_probably_binary_extension(Path::new(text_name)),
+            "expected `{text_name}` to remain text-inspectable"
+        );
+    }
+}
+
+#[gpui_kit::test]
+fn pdf_merge_multi_file_attach_reorder_remove_execute_and_tab_parking(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    let reg = ferkit_core::ToolRegistry::with_builtin_tools();
+    let sample_uri = reg
+        .get("pdf-inspect")
+        .expect("pdf-inspect registered")
+        .sample_input()
+        .expect("pdf-inspect has sample")
+        .left;
+    let b64 = sample_uri
+        .strip_prefix("data:application/pdf;base64,")
+        .expect("pdf data uri prefix");
+    let pdf_bytes = decode_b64_for_test(b64);
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pdf_a = tmp.path().join("first.pdf");
+    let pdf_b = tmp.path().join("second.pdf");
+    let pdf_c = tmp.path().join("third.pdf");
+    std::fs::write(&pdf_a, &pdf_bytes).expect("write first.pdf");
+    std::fs::write(&pdf_b, &pdf_bytes).expect("write second.pdf");
+    std::fs::write(&pdf_c, &pdf_bytes).expect("write third.pdf");
+
+    // Attach 3 PDFs via lightweight multi-file metadata path (never base64-encoding into primary_input)
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("pdf-merge", false, window, cx);
+            ws.handle_external_paths_drop(
+                &[pdf_a.clone(), pdf_b.clone(), pdf_c.clone()],
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    let tab_pdf_id = cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert_eq!(ws.pending_multi_files.len(), 3);
+            assert!(ws.pending_binary_file.is_none());
+            assert_eq!(ws.pending_multi_files[0].path, pdf_a);
+            assert_eq!(ws.pending_multi_files[1].path, pdf_b);
+            assert_eq!(ws.pending_multi_files[2].path, pdf_c);
+            assert_eq!(ws.pending_multi_files[0].bytes_len, pdf_bytes.len());
+            let primary_text = ws.primary_input.read(cx).text().to_string();
+            assert!(
+                !primary_text.contains("data:application/pdf;base64,"),
+                "pdf-merge multi-file attach must NOT base64-encode PDFs into primary_input"
+            );
+            assert!(
+                ws.last_error.is_none(),
+                "pdf-merge MultiFile execution failed: {:?}",
+                ws.last_error
+            );
+            assert!(
+                ws.encoded_output
+                    .as_ref()
+                    .is_some_and(|b| b.starts_with(b"%PDF-")),
+                "pdf-merge MultiFile must produce a real PDF binary output"
+            );
+
+            // Reorder: move index 0 down -> [b, a, c], then move index 2 up -> [b, c, a]
+            ws.move_multi_file_down(0, window, cx);
+            assert_eq!(ws.pending_multi_files[0].path, pdf_b);
+            assert_eq!(ws.pending_multi_files[1].path, pdf_a);
+            ws.move_multi_file_up(2, window, cx);
+            assert_eq!(ws.pending_multi_files[1].path, pdf_c);
+            assert_eq!(ws.pending_multi_files[2].path, pdf_a);
+
+            // Remove index 1 (pdf_c) -> [b, a]
+            ws.remove_multi_file(1, window, cx);
+            assert_eq!(ws.pending_multi_files.len(), 2);
+            assert_eq!(ws.pending_multi_files[0].path, pdf_b);
+            assert_eq!(ws.pending_multi_files[1].path, pdf_a);
+
+            let tab_id = ws.active_tab_id;
+            // Park into inactive tab and verify clean isolation
+            ws.open_new_tab(window, cx);
+            assert!(ws.pending_multi_files.is_empty());
+            ws.activate_tab(tab_id, window, cx);
+            assert_eq!(ws.pending_multi_files.len(), 2);
+            assert_eq!(ws.pending_multi_files[0].path, pdf_b);
+            assert_eq!(ws.pending_multi_files[1].path, pdf_a);
+            tab_id
+        })
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            assert_eq!(ws.active_tab_id, tab_pdf_id);
+            assert!(ws.last_error.is_none(), "{:?}", ws.last_error);
+            assert!(ws
+                .encoded_output
+                .as_ref()
+                .is_some_and(|b| b.starts_with(b"%PDF-")));
+            ws.clear_multi_files(window, cx);
+            assert!(ws.pending_multi_files.is_empty());
+        });
+        let _ = window.draw(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn binary_file_drop_smart_detect_suggests_and_switches_tool(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    let reg = ferkit_core::ToolRegistry::with_builtin_tools();
+    let sample_uri = reg
+        .get("pdf-inspect")
+        .expect("pdf-inspect registered")
+        .sample_input()
+        .expect("pdf-inspect has sample")
+        .left;
+    let b64 = sample_uri
+        .strip_prefix("data:application/pdf;base64,")
+        .expect("pdf data uri prefix");
+    let pdf_bytes = decode_b64_for_test(b64);
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let pdf_path = tmp.path().join("dropped.pdf");
+    std::fs::write(&pdf_path, &pdf_bytes).expect("write dropped.pdf");
+
+    // Drop a PDF while active tool is `json-format` (does not accept binary input)
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.select_tool("json-format", false, window, cx);
+            ws.handle_external_paths_drop(std::slice::from_ref(&pdf_path), window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, _cx| {
+            let suggestion = ws
+                .dropped_file_suggestion
+                .as_ref()
+                .expect("expected binary drop smart-detect suggestion");
+            assert_eq!(suggestion.0, pdf_path);
+            assert_eq!(suggestion.1.tool_id, "pdf-inspect");
+        });
+        window.refresh();
+        let _ = window.draw(cx);
+    });
+
+    // One-click switch loads the dropped PDF directly into `pdf-inspect`
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.apply_dropped_file_suggestion(window, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        let ws = workspace.read(cx);
+        assert_eq!(ws.active_tool_id, "pdf-inspect");
+        assert!(ws.dropped_file_suggestion.is_none());
+        assert_eq!(
+            ws.pending_binary_file.as_ref().map(|b| b.path.as_path()),
+            Some(pdf_path.as_path())
+        );
+        assert!(
+            ws.last_error.is_none(),
+            "pdf-inspect after drop switch failed: {:?}",
+            ws.last_error
+        );
+        assert!(ws.output_editor.read(cx).text().len() > 0);
+        let _ = window.draw(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn interactive_workspace_callbacks_update_selection_options_and_filters(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        FerKitWorkspace::new_for_test(WorkspaceConfig::default(), window, cx)
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            // 1. apply_primary_input_text + select_primary_range
+            ws.select_tool("json-format", false, window, cx);
+            ws.apply_primary_input_text(r#"{"hello":"world"}"#.to_owned(), window, cx);
+            assert_eq!(
+                ws.primary_input.read(cx).text().to_string(),
+                r#"{"hello":"world"}"#
+            );
+            ws.select_primary_range(2..7, window, cx);
+            assert_eq!(ws.primary_input.read(cx).selected_range(), 2..7);
+            // Out-of-bounds range is safely ignored
+            ws.select_primary_range(0..999, window, cx);
+            assert_eq!(ws.primary_input.read(cx).selected_range(), 2..7);
+
+            // 2. apply_active_int_option & apply_active_str_option
+            ws.apply_active_int_option("indent", 4, window, cx);
+            assert_eq!(
+                ws.option_values
+                    .get("json-format")
+                    .map(|o| o.get_i64("indent", -1)),
+                Some(4)
+            );
+
+            ws.select_tool("base-codec", false, window, cx);
+            ws.apply_active_str_option("mode", "decode".to_owned(), window, cx);
+            assert_eq!(
+                ws.option_values
+                    .get("base-codec")
+                    .map(|o| o.get_str("mode", "").to_owned()),
+                Some("decode".to_owned())
+            );
+
+            // 3. toggle_breaking_only_filter & set_active_hex_diff_index + reset
+            assert!(!ws.preview_breaking_only);
+            ws.toggle_breaking_only_filter(cx);
+            assert!(ws.preview_breaking_only);
+            ws.set_active_hex_diff_index(5, cx);
+            assert_eq!(ws.preview_hex_diff_index, 5);
+            ws.reset_interactive_preview_state();
+            assert!(!ws.preview_breaking_only);
+            assert_eq!(ws.preview_hex_diff_index, 0);
+
+            // 4. select_pair_ranges on two-pane tool
+            ws.select_tool("text-diff", false, window, cx);
+            ws.select_pair_ranges(Some(0..3), Some(1..4), window, cx);
+            assert_eq!(ws.primary_input.read(cx).selected_range(), 0..3);
+            assert_eq!(ws.secondary_input.read(cx).selected_range(), 1..4);
+        });
+    });
+    cx.run_until_parked();
+}

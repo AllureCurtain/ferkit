@@ -114,8 +114,11 @@ pub struct FerKitWorkspace {
     pub(crate) image_preview_zoom: u16,
     pub(crate) copied_palette_swatch: Option<String>,
     pub(crate) crop_drag_start: Option<Point<Pixels>>,
+    pub(crate) preview_breaking_only: bool,
+    pub(crate) preview_hex_diff_index: usize,
     pub(crate) clipboard_match: Option<DetectionMatch>,
     pub(crate) clipboard_banner_visible: bool,
+    pub(crate) dropped_file_suggestion: Option<(std::path::PathBuf, DetectionMatch)>,
     pub(crate) _hotkey_manager: Option<io::RegisteredHotkey>,
     pub(crate) _hotkey_task: Option<Task<()>>,
 
@@ -174,6 +177,7 @@ pub struct FerKitWorkspace {
 
     // Execution & File I/O state
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
+    pub(crate) pending_multi_files: Vec<AttachedBinaryFile>,
     pub(crate) right_file: Option<AttachedBinaryFile>,
     pub(crate) auto_run: bool,
     pub(crate) is_running: bool,
@@ -513,8 +517,11 @@ impl FerKitWorkspace {
             image_preview_zoom: 0,
             copied_palette_swatch: None,
             crop_drag_start: None,
+            preview_breaking_only: false,
+            preview_hex_diff_index: 0,
             clipboard_match: None,
             clipboard_banner_visible: false,
+            dropped_file_suggestion: None,
             _hotkey_manager: hotkey_manager,
             _hotkey_task: hotkey_task,
             tabs,
@@ -558,6 +565,7 @@ impl FerKitWorkspace {
             _editor_subs: subscriptions,
             _recipe_name_sub: recipe_name_sub,
             pending_binary_file: None,
+            pending_multi_files: Vec::new(),
             auto_run: cfg.auto_run,
             is_running: false,
             last_duration_ms: None,
@@ -617,6 +625,131 @@ impl FerKitWorkspace {
         self.image_preview_zoom = 0;
         self.copied_palette_swatch = None;
         self.crop_drag_start = None;
+        self.preview_breaking_only = false;
+        self.preview_hex_diff_index = 0;
+    }
+
+    pub(crate) fn select_primary_range(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.primary_input.update(cx, |editor, cx| {
+            let len = editor.text().len();
+            if range.start <= range.end && range.end <= len {
+                editor.set_selected_range(range, cx);
+                editor.focus(window, cx);
+            }
+        });
+    }
+
+    pub(crate) fn select_pair_ranges(
+        &mut self,
+        left: Option<std::ops::Range<usize>>,
+        right: Option<std::ops::Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.primary_input.update(cx, |editor, cx| {
+            if let Some(range) = left {
+                let len = editor.text().len();
+                if range.start <= range.end && range.end <= len {
+                    editor.set_selected_range(range, cx);
+                }
+            }
+            editor.focus(window, cx);
+        });
+        if let Some(range) = right {
+            self.secondary_input.update(cx, |editor, cx| {
+                let len = editor.text().len();
+                if range.start <= range.end && range.end <= len {
+                    editor.set_selected_range(range, cx);
+                }
+            });
+        }
+    }
+
+    pub(crate) fn apply_primary_input_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_binary_file = None;
+        self.pending_multi_files.clear();
+        self.dropped_file_suggestion = None;
+        self.suppress_editor_autorun = true;
+        replace_editor_text(&self.primary_input, text, window, cx);
+        self.suppress_editor_autorun = false;
+        self.inputs_changed(true, false, window, cx);
+        if !self.auto_run {
+            self.trigger_execute_immediate(window, cx);
+        }
+    }
+
+    pub(crate) fn toggle_breaking_only_filter(&mut self, cx: &mut Context<Self>) {
+        self.preview_breaking_only = !self.preview_breaking_only;
+        cx.notify();
+    }
+
+    pub(crate) fn set_active_hex_diff_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.preview_hex_diff_index != index {
+            self.preview_hex_diff_index = index;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_active_str_option(
+        &mut self,
+        key: &'static str,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_id = self.active_tool_id;
+        let defaults = self
+            .registry
+            .get(active_id)
+            .map(|t| options::default_options_for_tool(t.as_ref()))
+            .unwrap_or_default();
+        let opts = self
+            .option_values
+            .entry(active_id)
+            .or_insert_with(|| defaults);
+        opts.insert(key, OptionValue::Text(value));
+        let snapshot = opts.clone();
+        self.record_saved_tool_options(active_id, &snapshot);
+        self.rebuild_option_inputs(window, cx);
+        self.sync_editor_highlighters(cx);
+        self.persist_config();
+        self.trigger_execute_immediate(window, cx);
+    }
+
+    pub(crate) fn apply_active_int_option(
+        &mut self,
+        key: &'static str,
+        value: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let active_id = self.active_tool_id;
+        let defaults = self
+            .registry
+            .get(active_id)
+            .map(|t| options::default_options_for_tool(t.as_ref()))
+            .unwrap_or_default();
+        let opts = self
+            .option_values
+            .entry(active_id)
+            .or_insert_with(|| defaults);
+        opts.insert(key, OptionValue::Int(value));
+        let snapshot = opts.clone();
+        self.record_saved_tool_options(active_id, &snapshot);
+        self.rebuild_option_inputs(window, cx);
+        self.sync_editor_highlighters(cx);
+        self.persist_config();
+        self.trigger_execute_immediate(window, cx);
     }
 
     pub(crate) fn set_crop_drag_start(&mut self, pos: Option<Point<Pixels>>) {

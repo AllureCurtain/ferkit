@@ -2,6 +2,8 @@
 //! - `image-palette`: proportional color ribbon + click-to-copy swatch grid
 //! - `image-diff` / `image-compress` / `color-blindness`: split slider & side-by-side compare with zoom
 //! - `image-crop`: interactive drag selection box + aspect-ratio presets + live cropped preview
+//! - `image-watermark`: anchor grid + tile/opacity/margin quick controls + live preview
+//! - `gradient-gen` / `css-shadow`: live CSS design preview with type, angle & preset controls
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -45,6 +47,20 @@ pub enum InteractiveImagePreview {
         format_label: &'static str,
         byte_len: usize,
     },
+    Watermark {
+        output: Arc<RenderImage>,
+        width_px: u32,
+        height_px: u32,
+        format_label: &'static str,
+        byte_len: usize,
+    },
+    CssDesign {
+        tool_id: &'static str,
+        preview: Arc<RenderImage>,
+        width_px: u32,
+        height_px: u32,
+        css_snippet: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +78,11 @@ pub struct InteractiveImageProps<'a> {
     pub zoom_percent: u16,
     pub crop_rect: (i64, i64, i64, i64),
     pub copied_swatch: Option<&'a str>,
+    pub watermark_position: &'a str,
+    pub watermark_opacity: i64,
+    pub watermark_margin: i64,
+    pub gradient_type: &'a str,
+    pub gradient_angle: i64,
     pub locale: Locale,
 }
 
@@ -91,6 +112,9 @@ pub fn parse_interactive_image_preview(
             "Simulated",
         ),
         "image-crop" => parse_crop_preview(output, source_image_bytes?, svg_renderer),
+        "image-watermark" => parse_watermark_preview(output, svg_renderer),
+        "gradient-gen" => parse_css_design_preview("gradient-gen", output, svg_renderer),
+        "css-shadow" => parse_css_design_preview("css-shadow", output, svg_renderer),
         _ => None,
     }
 }
@@ -155,6 +179,41 @@ pub fn render_interactive_image_preview(
             format_label,
             *byte_len,
             props.crop_rect,
+            props.locale,
+            cx,
+        ),
+        InteractiveImagePreview::Watermark {
+            output,
+            width_px,
+            height_px,
+            format_label,
+            byte_len,
+        } => render_watermark_preview(
+            output,
+            *width_px,
+            *height_px,
+            format_label,
+            *byte_len,
+            props.watermark_position,
+            props.watermark_opacity,
+            props.watermark_margin,
+            props.locale,
+            cx,
+        ),
+        InteractiveImagePreview::CssDesign {
+            tool_id,
+            preview,
+            width_px,
+            height_px,
+            css_snippet,
+        } => render_css_design_preview(
+            tool_id,
+            preview,
+            *width_px,
+            *height_px,
+            css_snippet,
+            props.gradient_type,
+            props.gradient_angle,
             props.locale,
             cx,
         ),
@@ -328,6 +387,36 @@ fn parse_crop_preview(
         output_height,
         format_label,
         byte_len,
+    })
+}
+
+fn parse_watermark_preview(
+    output: &ToolOutput,
+    svg_renderer: &SvgRenderer,
+) -> Option<InteractiveImagePreview> {
+    let (output_img, width_px, height_px, format_label, byte_len) =
+        decode_output_image(output, svg_renderer)?;
+    Some(InteractiveImagePreview::Watermark {
+        output: output_img,
+        width_px,
+        height_px,
+        format_label,
+        byte_len,
+    })
+}
+
+fn parse_css_design_preview(
+    tool_id: &'static str,
+    output: &ToolOutput,
+    svg_renderer: &SvgRenderer,
+) -> Option<InteractiveImagePreview> {
+    let (preview, width_px, height_px, _, _) = decode_output_image(output, svg_renderer)?;
+    Some(InteractiveImagePreview::CssDesign {
+        tool_id,
+        preview,
+        width_px,
+        height_px,
+        css_snippet: output.text.trim().to_owned(),
     })
 }
 
@@ -1224,4 +1313,470 @@ fn render_crop_preview(
                 .child(output_pane),
         )
         .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_watermark_preview(
+    output: &Arc<RenderImage>,
+    width_px: u32,
+    height_px: u32,
+    format_label: &'static str,
+    byte_len: usize,
+    position: &str,
+    opacity: i64,
+    margin: i64,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let is_dark = theme.background.l < 0.5;
+    let (disp_w, disp_h) = compute_display_size(width_px, height_px, 0, 440.0, 320.0);
+
+    // Only emit valid `image-watermark` schema choices: top-left, top-right, center, bottom-left, bottom-right, tile.
+    let grid_rows: [[Option<(&'static str, &'static str)>; 3]; 3] = [
+        [Some(("top-left", "↖")), None, Some(("top-right", "↗"))],
+        [None, Some(("center", "●")), None],
+        [
+            Some(("bottom-left", "↙")),
+            None,
+            Some(("bottom-right", "↘")),
+        ],
+    ];
+
+    let mut anchor_grid = v_flex().gap_1();
+    for (r_idx, row) in grid_rows.into_iter().enumerate() {
+        let mut row_el = h_flex().gap_1();
+        for (c_idx, cell) in row.into_iter().enumerate() {
+            if let Some((pos_val, glyph)) = cell {
+                let active = position == pos_val;
+                let btn = Button::new(("watermark-pos-btn", r_idx * 3 + c_idx))
+                    .xsmall()
+                    .label(glyph)
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.apply_active_str_option("position", pos_val.to_owned(), window, cx);
+                    }));
+                let btn = if active { btn.primary() } else { btn.ghost() };
+                row_el = row_el.child(btn);
+            } else {
+                row_el = row_el.child(
+                    div()
+                        .w(px(24.0))
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(with_alpha(theme.muted_foreground, 0.35))
+                        .child("·"),
+                );
+            }
+        }
+        anchor_grid = anchor_grid.child(row_el);
+    }
+
+    let tile_btn = Button::new("watermark-pos-tile")
+        .xsmall()
+        .label("Tile")
+        .on_click(cx.listener(|ws, _, window, cx| {
+            ws.apply_active_str_option("position", "tile".to_owned(), window, cx);
+        }));
+    let tile_btn = if position == "tile" {
+        tile_btn.primary()
+    } else {
+        tile_btn.ghost()
+    };
+
+    let mut opacity_row = h_flex().items_center().gap_1();
+    for (idx, val) in [20i64, 50, 80, 100].into_iter().enumerate() {
+        let btn = Button::new(("watermark-opacity-btn", idx))
+            .xsmall()
+            .label(format!("{val}%"))
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                ws.apply_active_int_option("opacity", val, window, cx);
+            }));
+        let btn = if opacity == val {
+            btn.primary()
+        } else {
+            btn.ghost()
+        };
+        opacity_row = opacity_row.child(btn);
+    }
+
+    let mut margin_row = h_flex().items_center().gap_1();
+    for (idx, val) in [0i64, 8, 24, 48].into_iter().enumerate() {
+        let btn = Button::new(("watermark-margin-btn", idx))
+            .xsmall()
+            .label(format!("{val}px"))
+            .on_click(cx.listener(move |ws, _, window, cx| {
+                ws.apply_active_int_option("margin", val, window, cx);
+            }));
+        let btn = if margin == val {
+            btn.primary()
+        } else {
+            btn.ghost()
+        };
+        margin_row = margin_row.child(btn);
+    }
+
+    let controls = h_flex()
+        .w_full()
+        .items_start()
+        .justify_between()
+        .flex_wrap()
+        .gap_4()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .child(
+            h_flex().items_center().gap_3().child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(locale.ui("watermark_position")),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(anchor_grid)
+                            .child(tile_btn),
+                    ),
+            ),
+        )
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(locale.ui("watermark_opacity")),
+                        )
+                        .child(opacity_row),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(locale.ui("watermark_margin")),
+                        )
+                        .child(margin_row),
+                ),
+        );
+
+    v_flex()
+        .size_full()
+        .bg(theme.background)
+        .child(controls)
+        .child(
+            v_flex()
+                .id("watermark-preview-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .p_4()
+                .child(
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .p_3()
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_sm()
+                        .child(checkerboard_layer(is_dark))
+                        .child(
+                            img(output.clone())
+                                .relative()
+                                .w(px(disp_w))
+                                .h(px(disp_h))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{width_px} × {height_px} · {format_label} · {}",
+                            format_bytes(byte_len)
+                        )),
+                ),
+        )
+        .into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_css_design_preview(
+    tool_id: &'static str,
+    preview: &Arc<RenderImage>,
+    width_px: u32,
+    height_px: u32,
+    css_snippet: &str,
+    gradient_type: &str,
+    gradient_angle: i64,
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let is_dark = theme.background.l < 0.5;
+    let (disp_w, disp_h) = compute_display_size(width_px, height_px, 0, 440.0, 260.0);
+
+    let mut toolbar = h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .flex_wrap()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.secondary);
+
+    if tool_id == "gradient-gen" {
+        let mut type_bar = h_flex().items_center().gap_1();
+        for (idx, kind) in ["linear", "radial", "conic"].into_iter().enumerate() {
+            let btn = Button::new(("gradient-type-btn", idx))
+                .xsmall()
+                .label(kind)
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.apply_active_str_option("gradient_type", kind.to_owned(), window, cx);
+                }));
+            let btn = if gradient_type == kind {
+                btn.primary()
+            } else {
+                btn.ghost()
+            };
+            type_bar = type_bar.child(btn);
+        }
+
+        let mut angle_bar = h_flex().items_center().gap_1();
+        for (idx, deg) in [0i64, 45, 90, 135, 180].into_iter().enumerate() {
+            let btn = Button::new(("gradient-angle-btn", idx))
+                .xsmall()
+                .label(format!("{deg}°"))
+                .on_click(cx.listener(move |ws, _, window, cx| {
+                    ws.apply_active_int_option("angle", deg, window, cx);
+                }));
+            let btn = if gradient_angle == deg {
+                btn.primary()
+            } else {
+                btn.ghost()
+            };
+            angle_bar = angle_bar.child(btn);
+        }
+
+        let presets: [(&'static str, &'static str); 3] = [
+            (
+                "Ocean",
+                r##"[{"color":"#154b70","position":0},{"color":"#36cab4","position":100}]"##,
+            ),
+            (
+                "Sunset",
+                r##"[{"color":"#ff5f6d","position":0},{"color":"#ffc371","position":100}]"##,
+            ),
+            (
+                "Aurora",
+                r##"[{"color":"#6366f1","position":0},{"color":"#a855f7","position":50},{"color":"#ec4899","position":100}]"##,
+            ),
+        ];
+        let mut preset_bar = h_flex().items_center().gap_1().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(locale.ui("css_presets")),
+        );
+        for (idx, (label, json_val)) in presets.into_iter().enumerate() {
+            preset_bar = preset_bar.child(
+                Button::new(("gradient-preset-btn", idx))
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.apply_primary_input_text(json_val.to_owned(), window, cx);
+                    })),
+            );
+        }
+
+        toolbar = toolbar
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(type_bar)
+                    .child(angle_bar),
+            )
+            .child(preset_bar);
+    } else {
+        let presets: [(&'static str, &'static str); 4] = [
+            (
+                "Subtle",
+                r#"[{"x":0,"y":2,"blur":6,"spread":0,"color":"rgba(15,23,42,0.14)"}]"#,
+            ),
+            (
+                "Card",
+                r#"[{"x":0,"y":6,"blur":14,"spread":1,"color":"rgba(32,55,90,0.3)"}]"#,
+            ),
+            (
+                "Floating",
+                r#"[{"x":0,"y":16,"blur":32,"spread":-4,"color":"rgba(15,23,42,0.35)"}]"#,
+            ),
+            (
+                "Glow",
+                r#"[{"x":0,"y":0,"blur":20,"spread":2,"color":"rgba(56,189,248,0.45)"}]"#,
+            ),
+        ];
+        let mut preset_bar = h_flex().items_center().gap_1().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(locale.ui("css_presets")),
+        );
+        for (idx, (label, json_val)) in presets.into_iter().enumerate() {
+            preset_bar = preset_bar.child(
+                Button::new(("shadow-preset-btn", idx))
+                    .xsmall()
+                    .ghost()
+                    .label(label)
+                    .on_click(cx.listener(move |ws, _, window, cx| {
+                        ws.apply_primary_input_text(json_val.to_owned(), window, cx);
+                    })),
+            );
+        }
+        toolbar = toolbar.child(preset_bar);
+    }
+
+    v_flex()
+        .size_full()
+        .bg(theme.background)
+        .child(toolbar)
+        .child(
+            v_flex()
+                .id("css-design-preview-scroll")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .p_4()
+                .child(
+                    div()
+                        .relative()
+                        .overflow_hidden()
+                        .p_3()
+                        .rounded(px(12.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_sm()
+                        .child(checkerboard_layer(is_dark))
+                        .child(
+                            img(preview.clone())
+                                .relative()
+                                .w(px(disp_w))
+                                .h(px(disp_h))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                )
+                .when(!css_snippet.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .w_full()
+                            .max_w(px(520.0))
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(css_snippet.to_owned()),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferkit_core::{CancellationToken, ToolInput, ToolOptions, ToolRegistry};
+
+    #[std::prelude::v1::test]
+    fn parses_watermark_gradient_and_shadow_previews() {
+        let reg = ToolRegistry::with_builtin_tools();
+        let renderer = SvgRenderer::new(Arc::new(gpui_kit::assets::Assets));
+
+        let wm_tool = reg.get("image-watermark").unwrap();
+        let wm_sample = wm_tool.sample_input().unwrap();
+        let wm_out = wm_tool
+            .execute(
+                &ToolInput::from_pair(wm_sample.left, wm_sample.right),
+                &ToolOptions::from_defaults(&wm_tool.options_schema()),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(matches!(
+            parse_interactive_image_preview("image-watermark", &wm_out, None, &renderer),
+            Some(InteractiveImagePreview::Watermark { .. })
+        ));
+
+        let grad_tool = reg.get("gradient-gen").unwrap();
+        let grad_sample = grad_tool.sample_input().unwrap();
+        let grad_out = grad_tool
+            .execute(
+                &ToolInput::from_text(grad_sample.left),
+                &ToolOptions::from_defaults(&grad_tool.options_schema()),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(matches!(
+            parse_interactive_image_preview("gradient-gen", &grad_out, None, &renderer),
+            Some(InteractiveImagePreview::CssDesign {
+                tool_id: "gradient-gen",
+                ..
+            })
+        ));
+
+        let shadow_tool = reg.get("css-shadow").unwrap();
+        let shadow_sample = shadow_tool.sample_input().unwrap();
+        let shadow_out = shadow_tool
+            .execute(
+                &ToolInput::from_text(shadow_sample.left),
+                &ToolOptions::from_defaults(&shadow_tool.options_schema()),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert!(matches!(
+            parse_interactive_image_preview("css-shadow", &shadow_out, None, &renderer),
+            Some(InteractiveImagePreview::CssDesign {
+                tool_id: "css-shadow",
+                ..
+            })
+        ));
+    }
 }

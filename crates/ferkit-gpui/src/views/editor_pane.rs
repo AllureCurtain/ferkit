@@ -5,8 +5,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::{
-    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme as _, Icon, IconName,
-    Sizable as _,
+    h_flex, h_resizable, resizable_panel, v_flex, v_resizable, ActiveTheme as _, Disableable as _,
+    Icon, IconName, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -61,6 +61,7 @@ pub struct EditorAreaProps<'a> {
     pub grid: Option<AnyElement>,
     pub apply_edit: bool,
     pub attached_binary: Option<&'a AttachedBinaryFile>,
+    pub attached_multi_files: &'a [AttachedBinaryFile],
     pub supports_key_capture: bool,
     pub key_capture_focus: &'a FocusHandle,
     pub key_capture_focused: bool,
@@ -99,6 +100,7 @@ pub fn render_editor_area(
         grid,
         apply_edit,
         attached_binary,
+        attached_multi_files,
         supports_key_capture,
         key_capture_focus,
         key_capture_focused,
@@ -290,7 +292,24 @@ pub fn render_editor_area(
 
             let ws_weak = cx.weak_entity();
             let initial_left_px = (available_width * split_ratio.clamp(0.2, 0.8)).max(200.0);
-            let primary_content = if supports_key_capture {
+            let primary_content = if !attached_multi_files.is_empty() {
+                let strip = render_multi_file_strip(attached_multi_files, locale, cx);
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(strip)
+                    .child(
+                        div().flex_1().min_h_0().w_full().child(
+                            Editor::new(primary_input)
+                                .h(relative(1.0))
+                                .w_full()
+                                .text_size(font_px)
+                                .bordered(false),
+                        ),
+                    )
+                    .into_any_element()
+            } else if supports_key_capture {
                 let theme = cx.theme().clone();
                 let capture_focus = key_capture_focus.clone();
                 let capture_bar = h_flex()
@@ -413,6 +432,169 @@ pub fn render_editor_area(
                 .into_any_element()
         }
     }
+}
+
+fn render_multi_file_strip(
+    files: &[AttachedBinaryFile],
+    locale: Locale,
+    cx: &mut Context<FerKitWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let total = files.len();
+    let total_bytes: usize = files.iter().map(|f| f.bytes_len).sum();
+    let mut rows = v_flex()
+        .id("multi-file-attachment-list")
+        .w_full()
+        .max_h(px(140.0))
+        .overflow_y_scroll()
+        .gap_1();
+
+    for (idx, file) in files.iter().enumerate() {
+        let name = file
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_owned();
+        let size = format_bytes(file.bytes_len);
+        rows = rows.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .rounded(px(4.0))
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}.", idx + 1)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme.muted_foreground)
+                                .child(size),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_0p5()
+                        .child(
+                            Button::new(SharedString::from(format!("multi-file-up-{idx}")))
+                                .ghost()
+                                .xsmall()
+                                .disabled(idx == 0)
+                                .label("↑")
+                                .tooltip(locale.ui("move_up"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.move_multi_file_up(idx, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("multi-file-down-{idx}")))
+                                .ghost()
+                                .xsmall()
+                                .disabled(idx + 1 >= total)
+                                .label("↓")
+                                .tooltip(locale.ui("move_down"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.move_multi_file_down(idx, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("multi-file-remove-{idx}")))
+                                .ghost()
+                                .xsmall()
+                                .label("×")
+                                .tooltip(locale.ui("remove_file"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.remove_multi_file(idx, window, cx);
+                                })),
+                        ),
+                ),
+        );
+    }
+
+    v_flex()
+        .flex_shrink_0()
+        .w_full()
+        .gap_1p5()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(format!("{} ({total})", locale.ui("attached_files")))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.muted_foreground)
+                                .child(format_bytes(total_bytes)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            Button::new("multi-file-add")
+                                .outline()
+                                .xsmall()
+                                .icon(IconName::FolderOpen)
+                                .label(locale.ui("add_files"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.prompt_open_file(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("multi-file-clear")
+                                .ghost()
+                                .xsmall()
+                                .label(locale.ui("clear_files"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clear_multi_files(window, cx);
+                                })),
+                        ),
+                ),
+        )
+        .child(rows)
+        .into_any_element()
 }
 
 pub(crate) fn render_editor_controls(

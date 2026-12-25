@@ -1,6 +1,7 @@
 //! Dynamic view components and layout archetypes for `ferkit-gpui`.
 
 pub mod command_palette;
+pub mod dev_views;
 pub mod editor_pane;
 pub mod file_views;
 pub mod image_views;

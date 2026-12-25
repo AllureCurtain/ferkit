@@ -167,6 +167,13 @@ impl Render for FerKitWorkspace {
                 image_preview_zoom: self.image_preview_zoom,
                 crop_rect,
                 copied_swatch: self.copied_palette_swatch.as_deref(),
+                breaking_only_filter: self.preview_breaking_only,
+                active_hex_diff_index: self.preview_hex_diff_index,
+                watermark_position: active_options.get_str("position", "bottom-right"),
+                watermark_opacity: active_options.get_i64("opacity", 50),
+                watermark_margin: active_options.get_i64("margin", 8),
+                gradient_type: active_options.get_str("gradient_type", "linear"),
+                gradient_angle: active_options.get_i64("angle", 90),
             };
             render_editor_area(
                 EditorAreaProps {
@@ -198,6 +205,7 @@ impl Render for FerKitWorkspace {
                     grid,
                     apply_edit,
                     attached_binary: self.pending_binary_file.as_ref(),
+                    attached_multi_files: &self.pending_multi_files,
                     supports_key_capture: active_tool
                         .as_ref()
                         .is_some_and(|t| t.supports_key_capture()),
@@ -553,6 +561,81 @@ impl Render for FerKitWorkspace {
                                 },
                                 cx,
                             ))
+                            .when_some(self.dropped_file_suggestion.as_ref(), |col, (path, matched)| {
+                                let file_name = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("file")
+                                    .to_owned();
+                                let localized_match_name =
+                                    locale.tool_name(matched.tool_id, matched.tool_name);
+                                let switch_label = format!(
+                                    "{} {}",
+                                    locale.ui("drop_detect_switch"),
+                                    localized_match_name
+                                );
+                                col.child(
+                                    h_flex()
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .px_4()
+                                        .py_1p5()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.secondary)
+                                        .child(
+                                            h_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_2()
+                                                .text_xs()
+                                                .text_color(theme.foreground)
+                                                .child(Icon::new(IconName::Info).xsmall())
+                                                .child(
+                                                    div().min_w_0().truncate().child(format!(
+                                                        "{file_name} · {}",
+                                                        locale.smart_banner_msg(
+                                                            localized_match_name,
+                                                            matched.confidence * 100.0,
+                                                        )
+                                                    )),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .flex_shrink_0()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    Button::new("drop-detect-switch-btn")
+                                                        .primary()
+                                                        .xsmall()
+                                                        .label(switch_label)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.apply_dropped_file_suggestion(
+                                                                window, cx,
+                                                            );
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("drop-detect-dismiss-btn")
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(IconName::Close)
+                                                        .tooltip(locale.ui("drop_detect_dismiss"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.dismiss_dropped_file_suggestion(
+                                                                cx,
+                                                            );
+                                                        })),
+                                                ),
+                                        ),
+                                )
+                            })
                             .child(
                                 v_flex()
                                     .flex_1()

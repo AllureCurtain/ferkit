@@ -69,6 +69,7 @@ pub(crate) struct TabSession {
     change_ranges: Vec<super::execution::ChangeRange>,
     matches: Option<usize>,
     pub(crate) pending_binary_file: Option<AttachedBinaryFile>,
+    pub(crate) pending_multi_files: Vec<AttachedBinaryFile>,
     pub(crate) option_values: HashMap<&'static str, ToolOptions>,
     pub(crate) last_error: Option<String>,
     pub(crate) last_diff_stats: Option<DiffStats>,
@@ -119,6 +120,7 @@ impl TabSession {
             change_ranges: vec![],
             matches: None,
             pending_binary_file: None,
+            pending_multi_files: Vec::new(),
             option_values,
             last_error: None,
             last_diff_stats: None,
@@ -153,6 +155,7 @@ impl TabSession {
         self.change_ranges = std::mem::take(&mut ws.change_ranges);
         self.matches = ws.regex_match_count;
         self.pending_binary_file = ws.pending_binary_file.take();
+        self.pending_multi_files = std::mem::take(&mut ws.pending_multi_files);
         self.right_file = ws.right_file.take();
         self.option_values = std::mem::take(&mut ws.option_values);
         self.last_error = ws.last_error.take();
@@ -178,6 +181,8 @@ impl TabSession {
             state.set_value(self.recipe.name.clone(), window, cx)
         });
         ws.pending_binary_file = self.pending_binary_file.take();
+        ws.pending_multi_files = std::mem::take(&mut self.pending_multi_files);
+        ws.dropped_file_suggestion = None;
         ws.right_file = self.right_file.take();
         ws.option_values = std::mem::take(&mut self.option_values);
         ws.json_tree = self.cache.json_tree.take();
@@ -297,6 +302,8 @@ impl TabEditors {
                     }
                     if *editor == ws.primary_input {
                         ws.pending_binary_file = None;
+                        ws.pending_multi_files.clear();
+                        ws.dropped_file_suggestion = None;
                     } else if *editor == ws.secondary_input {
                         ws.right_file = None;
                     } else {
@@ -392,22 +399,24 @@ impl FerKitWorkspace {
                 .iter()
                 .map(|tab| {
                     let active = tab.tab_id == self.active_tab_id;
-                    let (left, right, opts) = if active {
+                    let (left, multi, right, opts) = if active {
                         (
                             &self.pending_binary_file,
+                            &self.pending_multi_files,
                             &self.right_file,
                             &self.option_values,
                         )
                     } else {
                         (
                             &tab.pending_binary_file,
+                            &tab.pending_multi_files,
                             &tab.right_file,
                             &tab.option_values,
                         )
                     };
                     let draft = if self.restore_inputs && tab.dirty {
                         let mut draft = tab.draft.clone();
-                        if left.is_some() {
+                        if left.is_some() || !multi.is_empty() {
                             draft.left = DraftText::default();
                         }
                         if right.is_some() {
@@ -959,7 +968,15 @@ impl FerKitWorkspace {
         self.pipeline_tool_picker.update(cx, |state, cx| {
             state.set_items(choices, window, cx);
         });
-        if let Some(bin) = self.pending_binary_file.clone() {
+        if !self.pending_multi_files.is_empty() {
+            let updated_placeholder = crate::workspace::io::format_multi_file_placeholder(
+                locale,
+                &self.pending_multi_files,
+            );
+            self.suppress_editor_autorun = true;
+            replace_editor_text(&self.primary_input, updated_placeholder, window, cx);
+            self.suppress_editor_autorun = false;
+        } else if let Some(bin) = self.pending_binary_file.clone() {
             let updated_placeholder =
                 crate::workspace::io::format_binary_placeholder(locale, &bin.path, bin.bytes_len);
             self.suppress_editor_autorun = true;
@@ -1031,6 +1048,8 @@ impl FerKitWorkspace {
             self.last_diff_stats = None;
             self.last_duration_ms = None;
             self.visual_preview = None;
+            self.dropped_file_suggestion = None;
+            self.pending_multi_files.clear();
             self.reset_interactive_preview_state();
             self.copied_feedback = false;
             self.saved_feedback = false;
@@ -1050,10 +1069,11 @@ impl FerKitWorkspace {
                 .get(target_id)
                 .is_some_and(|t| t.is_two_pane());
 
-            let replace_left = self.pending_binary_file.is_none() && {
-                let rope = self.primary_input.read(cx).text();
-                rope.len() == 0 || rope_equals_str(rope, prev_sample_left)
-            };
+            let replace_left =
+                self.pending_binary_file.is_none() && self.pending_multi_files.is_empty() && {
+                    let rope = self.primary_input.read(cx).text();
+                    rope.len() == 0 || rope_equals_str(rope, prev_sample_left)
+                };
             let replace_right =
                 self.right_file.is_none() && target_is_two_pane && !sample_right.is_empty() && {
                     let rope = self.secondary_input.read(cx).text();

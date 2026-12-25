@@ -14,6 +14,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::i18n::Locale;
+use crate::views::dev_views::{
+    parse_dev_interactive_preview, render_dev_interactive_preview, DevInteractivePreview,
+    DevViewProps,
+};
 use crate::views::file_views::{
     parse_file_doc_preview, render_file_doc_preview, FileDocPreview, FileDocViewProps,
 };
@@ -43,8 +47,10 @@ pub enum VisualPreview {
     Html(SharedString),
     /// Specialized interactive file/document preview (archive tree, directory diff, duplicate groups, PDF pages, chunked Markdown).
     FileDoc(FileDocPreview),
-    /// Specialized interactive image preview (palette swatches, before/after compare, interactive crop).
+    /// Specialized interactive image preview (palette swatches, before/after compare, interactive crop, watermark, CSS design).
     InteractiveImage(InteractiveImagePreview),
+    /// Specialized interactive developer preview (regex table, cron builder, hex diff, structured diff changes).
+    DevInteractive(DevInteractivePreview),
 }
 
 /// Borrowed UI state threaded into interactive visual preview renderers.
@@ -59,6 +65,13 @@ pub struct InteractivePreviewState<'a> {
     pub image_preview_zoom: u16,
     pub crop_rect: (i64, i64, i64, i64),
     pub copied_swatch: Option<&'a str>,
+    pub breaking_only_filter: bool,
+    pub active_hex_diff_index: usize,
+    pub watermark_position: &'a str,
+    pub watermark_opacity: i64,
+    pub watermark_margin: i64,
+    pub gradient_type: &'a str,
+    pub gradient_angle: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +157,9 @@ pub fn output_preview_for_tool(
     }
     if let Some(file_doc) = parse_file_doc_preview(tool_id, output, renderer) {
         return Some(VisualPreview::FileDoc(file_doc));
+    }
+    if let Some(dev_preview) = parse_dev_interactive_preview(tool_id, output) {
+        return Some(VisualPreview::DevInteractive(dev_preview));
     }
     output_preview(output, kind, renderer)
 }
@@ -355,6 +371,22 @@ pub fn render_visual_preview(
                     zoom_percent: state.image_preview_zoom,
                     crop_rect: state.crop_rect,
                     copied_swatch: state.copied_swatch,
+                    watermark_position: state.watermark_position,
+                    watermark_opacity: state.watermark_opacity,
+                    watermark_margin: state.watermark_margin,
+                    gradient_type: state.gradient_type,
+                    gradient_angle: state.gradient_angle,
+                    locale,
+                },
+                cx,
+            );
+        }
+        VisualPreview::DevInteractive(dev_preview) => {
+            return render_dev_interactive_preview(
+                DevViewProps {
+                    preview: dev_preview,
+                    breaking_only: state.breaking_only_filter,
+                    active_hex_diff_index: state.active_hex_diff_index,
                     locale,
                 },
                 cx,
@@ -611,7 +643,9 @@ pub fn render_visual_preview(
                     .w_full(),
             )
             .into_any_element(),
-        VisualPreview::FileDoc(_) | VisualPreview::InteractiveImage(_) => unreachable!(),
+        VisualPreview::FileDoc(_)
+        | VisualPreview::InteractiveImage(_)
+        | VisualPreview::DevInteractive(_) => unreachable!(),
     }
 }
 

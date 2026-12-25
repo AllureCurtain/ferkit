@@ -27,7 +27,7 @@ const MAX_SOURCE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 fn needs_source_image_preview(tool_id: &str) -> bool {
     matches!(
         tool_id,
-        "image-crop" | "image-diff" | "image-compress" | "color-blindness"
+        "image-crop" | "image-diff" | "image-compress" | "color-blindness" | "image-watermark"
     )
 }
 
@@ -253,6 +253,7 @@ impl FerKitWorkspace {
         } else {
             (None, None)
         };
+        let accepts_directory = tool.accepts_directory();
         let input = match self.active_layout() {
             ToolViewLayout::SideBySideDiff | ToolViewLayout::TwoPaneCompare => {
                 ToolInput::from_rope_pair(
@@ -261,9 +262,18 @@ impl FerKitWorkspace {
                 )
             }
             ToolViewLayout::DualPaneTransform | ToolViewLayout::PipelineCanvas => {
-                match &self.pending_binary_file {
-                    Some(bin) => ToolInput::from_file(bin.path.clone()),
-                    None => ToolInput::from_rope(self.primary_input.read(cx).text().clone()),
+                if !self.pending_multi_files.is_empty() && tool.accepts_multi_file_manifest() {
+                    ToolInput::from_multi_file(
+                        self.pending_multi_files
+                            .iter()
+                            .map(|f| f.path.clone())
+                            .collect(),
+                    )
+                } else {
+                    match &self.pending_binary_file {
+                        Some(bin) => ToolInput::from_file(bin.path.clone()),
+                        None => ToolInput::from_rope(self.primary_input.read(cx).text().clone()),
+                    }
                 }
             }
         };
@@ -288,6 +298,12 @@ impl FerKitWorkspace {
                     let started = Instant::now();
                     let mut tree = None;
                     let mut source_image_bytes = None;
+                    let input = match input {
+                        ToolInput::File(path) if accepts_directory && path.is_dir() => {
+                            ToolInput::from_directory(path)
+                        }
+                        other => other,
+                    };
                     let mut res =
                         super::io::resolve_pair(input, files, tool.accepts_binary_pair(), &token)
                             .and_then(|input| {

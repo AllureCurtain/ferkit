@@ -58,21 +58,7 @@ pub(crate) fn parse_hotkey_combo(combo: &str) -> Option<HotKey> {
     (!parsed.mods.is_empty()).then_some(parsed)
 }
 
-fn manifest_mime_for_path(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("pdf") => "application/pdf",
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        _ => "application/octet-stream",
-    }
-}
-
-fn is_probably_binary_extension(path: &Path) -> bool {
+pub(crate) fn is_probably_binary_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
     };
@@ -87,13 +73,28 @@ fn is_probably_binary_extension(path: &Path) -> bool {
             | "ico"
             | "tif"
             | "tiff"
+            | "avif"
             | "docx"
+            | "pptx"
+            | "xlsx"
+            | "xls"
+            | "ods"
+            | "parquet"
             | "pdf"
             | "zip"
             | "gz"
+            | "tgz"
+            | "7z"
+            | "xz"
+            | "bz2"
             | "zst"
             | "br"
             | "tar"
+            | "sqlite"
+            | "db"
+            | "der"
+            | "p12"
+            | "pfx"
             | "wasm"
             | "bin"
             | "exe"
@@ -229,6 +230,33 @@ pub(crate) fn format_binary_placeholder(locale: Locale, path: &Path, bytes_len: 
     let size = format_bytes(bytes_len);
     let display = path.display().to_string();
     locale.binary_placeholder(name, &size, &display)
+}
+
+pub(crate) fn format_multi_file_placeholder(
+    locale: Locale,
+    files: &[AttachedBinaryFile],
+) -> String {
+    let total_bytes: usize = files.iter().map(|f| f.bytes_len).sum();
+    let mut out = format!(
+        "{} ({} · {})\n",
+        locale.ui("attached_files"),
+        files.len(),
+        format_bytes(total_bytes)
+    );
+    for (idx, file) in files.iter().enumerate() {
+        let name = file
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file");
+        out.push_str(&format!(
+            "{}. {} ({})\n",
+            idx + 1,
+            name,
+            format_bytes(file.bytes_len)
+        ));
+    }
+    out
 }
 
 /// Zero-polling async signal driven directly by `GlobalHotKeyEvent::set_event_handler`.
@@ -393,6 +421,8 @@ impl FerKitWorkspace {
             self.right_file = None;
         }
         self.pending_binary_file = None;
+        self.pending_multi_files.clear();
+        self.dropped_file_suggestion = None;
         self.suppress_editor_autorun = true;
         replace_editor_text(&self.primary_input, "", window, cx);
         if self.active_layout().is_two_pane() {
@@ -444,6 +474,8 @@ impl FerKitWorkspace {
         }
 
         self.pending_binary_file = None;
+        self.pending_multi_files.clear();
+        self.dropped_file_suggestion = None;
         if let Some(tool) = self.registry.get(self.active_tool_id) {
             if let Some(inv_id) = tool.inverse_tool_id() {
                 if self.registry.get(inv_id).is_some() {
@@ -602,6 +634,8 @@ impl FerKitWorkspace {
         }
 
         self.pending_binary_file = None;
+        self.pending_multi_files.clear();
+        self.dropped_file_suggestion = None;
         self.suppress_editor_autorun = true;
         replace_editor_text(&self.primary_input, text, window, cx);
         self.suppress_editor_autorun = false;
@@ -628,13 +662,95 @@ impl FerKitWorkspace {
         }
     }
 
+    fn sync_multi_file_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_multi_files.is_empty() {
+            self.clear_input(window, cx);
+            return;
+        }
+        let placeholder = format_multi_file_placeholder(self.locale, &self.pending_multi_files);
+        self.suppress_editor_autorun = true;
+        replace_editor_text(&self.primary_input, placeholder, window, cx);
+        self.suppress_editor_autorun = false;
+        self.inputs_changed(false, false, window, cx);
+    }
+
+    pub fn move_multi_file_up(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index == 0 || index >= self.pending_multi_files.len() {
+            return;
+        }
+        self.pending_multi_files.swap(index - 1, index);
+        self.sync_multi_file_placeholder(window, cx);
+    }
+
+    pub fn move_multi_file_down(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if index + 1 >= self.pending_multi_files.len() {
+            return;
+        }
+        self.pending_multi_files.swap(index, index + 1);
+        self.sync_multi_file_placeholder(window, cx);
+    }
+
+    pub fn remove_multi_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.pending_multi_files.len() {
+            return;
+        }
+        self.pending_multi_files.remove(index);
+        self.sync_multi_file_placeholder(window, cx);
+    }
+
+    pub fn clear_multi_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_multi_files.is_empty() {
+            return;
+        }
+        self.pending_multi_files.clear();
+        self.clear_input(window, cx);
+    }
+
+    pub fn apply_dropped_file_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, matched)) = self.dropped_file_suggestion.take() else {
+            return;
+        };
+        self.pending_binary_file = None;
+        self.select_tool(matched.tool_id, false, window, cx);
+        self.load_paths(vec![path], window, cx);
+    }
+
+    pub fn dismiss_dropped_file_suggestion(&mut self, cx: &mut Context<Self>) {
+        if self.dropped_file_suggestion.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn load_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        enum LoadOutcome {
+            MultiFiles(Vec<AttachedBinaryFile>),
+            Files {
+                left: LoadedFile,
+                right: Option<LoadedFile>,
+                suggestion: Option<(PathBuf, ferkit_core::DetectionMatch)>,
+            },
+        }
+
         let revision = self.edit_revision;
         let tab = self.active_tab_id;
         let locale = self.locale;
         let tool = self.active_tool_id;
+        let registry = self.registry.clone();
         let active_tool = self.registry.get(self.active_tool_id);
         let accepts_directory = active_tool.as_ref().is_some_and(|t| t.accepts_directory());
+        let accepts_binary_input = active_tool
+            .as_ref()
+            .is_some_and(|t| t.accepts_binary_input());
         let accepts_multi_file_manifest = active_tool
             .as_ref()
             .is_some_and(|t| t.accepts_multi_file_manifest());
@@ -643,37 +759,27 @@ impl FerKitWorkspace {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let should_build_manifest = accepts_multi_file_manifest
+                    let should_attach_multi = accepts_multi_file_manifest
                         && (paths.len() > 1
                             || paths.iter().any(|p| {
                                 p.extension().is_some_and(|s| s.eq_ignore_ascii_case("pdf"))
                             }));
-                    if should_build_manifest {
-                        use base64::{engine::general_purpose::STANDARD, Engine};
-                        let mut files = Vec::new();
-                        let mut remaining = 128 * 1024 * 1024;
+                    if should_attach_multi {
+                        let mut attached = Vec::with_capacity(paths.len());
                         for path in paths {
-                            let mut data = Vec::new();
-                            std::fs::File::open(&path)?
-                                .take(remaining + 1)
-                                .read_to_end(&mut data)?;
-                            remaining = remaining
-                                .checked_sub(data.len() as u64)
-                                .ok_or_else(|| std::io::Error::other(locale.ui("file_error")))?;
-                            let mime = manifest_mime_for_path(&path);
-                            files.push(serde_json::json!({
-                                "name": path.file_name().unwrap_or_default().to_string_lossy(),
-                                "data": format!("data:{mime};base64,{}", STANDARD.encode(data))
-                            }));
+                            let metadata = std::fs::metadata(&path)?;
+                            if !metadata.is_file() {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    locale.ui("file_error"),
+                                ));
+                            }
+                            attached.push(AttachedBinaryFile {
+                                path,
+                                bytes_len: metadata.len() as usize,
+                            });
                         }
-                        let text = serde_json::json!({ "files": files }).to_string();
-                        return Ok((
-                            LoadedFile {
-                                text,
-                                attachment: None,
-                            },
-                            None,
-                        ));
+                        return Ok(LoadOutcome::MultiFiles(attached));
                     }
                     let mut paths = paths.into_iter();
                     let path = paths
@@ -685,7 +791,22 @@ impl FerKitWorkspace {
                         .filter(|_| paired)
                         .map(|p| load_file(p, locale, tool, accepts_directory))
                         .transpose()?;
-                    Ok::<_, std::io::Error>((left, right))
+                    let suggestion = if right.is_none() && !accepts_binary_input {
+                        left.attachment.as_ref().and_then(|att| {
+                            SmartDetector::detect_file_best(&registry, &att.path)
+                                .ok()
+                                .flatten()
+                                .filter(|matched| matched.tool_id != tool)
+                                .map(|matched| (att.path.clone(), matched))
+                        })
+                    } else {
+                        None
+                    };
+                    Ok::<_, std::io::Error>(LoadOutcome::Files {
+                        left,
+                        right,
+                        suggestion,
+                    })
                 })
                 .await;
             let _ = this.update_in(cx, |ws, window, cx| {
@@ -693,13 +814,27 @@ impl FerKitWorkspace {
                     return;
                 }
                 match result {
-                    Ok((left, right)) => {
+                    Ok(LoadOutcome::MultiFiles(files)) => {
+                        ws.pending_binary_file = None;
+                        ws.dropped_file_suggestion = None;
+                        ws.pending_multi_files.extend(files);
+                        ws.sync_multi_file_placeholder(window, cx);
+                    }
+                    Ok(LoadOutcome::Files {
+                        left,
+                        right,
+                        suggestion,
+                    }) => {
+                        ws.pending_multi_files.clear();
                         ws.pending_binary_file = left.attachment;
+                        ws.dropped_file_suggestion = suggestion;
+                        ws.suppress_editor_autorun = true;
                         replace_editor_text(&ws.primary_input, left.text, window, cx);
                         if let Some(right) = right {
                             ws.right_file = right.attachment;
                             replace_editor_text(&ws.secondary_input, right.text, window, cx);
                         }
+                        ws.suppress_editor_autorun = false;
                         ws.inputs_changed(false, false, window, cx);
                     }
                     Err(e) => {
