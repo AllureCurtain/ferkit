@@ -1,5 +1,13 @@
 {
   "name": "openapi-breaking-gate",
+  "description": "Diff two OpenAPI 3.0/3.1 specs and fail the gate if any breaking API change is detected",
+  "when_to_use": "CI pull-request compatibility checks or AI agent verification before modifying HTTP API contracts",
+  "inputs": {
+    "kind": "two-pane",
+    "description": "Baseline and candidate OpenAPI 3.0/3.1 YAML or JSON specifications",
+    "left": "Baseline OpenAPI spec (YAML or JSON)",
+    "right": "Candidate OpenAPI spec (YAML or JSON)"
+  },
   "steps": [
     "openapi-diff",
     "json-query"
@@ -7,5 +15,12 @@
   "step_args": [
     "output=json",
     "filter='{breaking_count, total_changes, breaking: [.changes[] | select(.severity == \"breaking\")]}'"
+  ],
+  "assert": [
+    {
+      "name": "no-breaking-changes",
+      "expr": ".breaking_count == 0",
+      "message": "OpenAPI spec introduced breaking changes"
+    }
   ]
 }

@@ -22,8 +22,9 @@ pub use cancel::CancellationToken;
 pub use detect::{DetectionMatch, SmartDetector};
 pub use error::{ToolError, ToolResult};
 pub use pipeline::{
-    discover_project_recipes, OverrideTarget, Pipeline, PipelineReport, PipelineStep,
-    ProjectRecipe, RecipeOverride, StepTrace,
+    discover_project_recipes, evaluate_assertions, parse_inline_assertion, AssertionResult,
+    GateReport, OverrideTarget, Pipeline, PipelineReport, PipelineStep, ProjectRecipe,
+    RecipeAssertion, RecipeInputSpec, RecipeOverride, StepTrace,
 };
 pub use registry::{fuzzy_match_indices, SearchHit, ToolRegistry};
 pub use ropey::Rope;

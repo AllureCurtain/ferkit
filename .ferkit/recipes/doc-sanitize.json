@@ -1,5 +1,11 @@
 {
   "name": "doc-sanitize",
+  "description": "Strip invisible Unicode characters, mask PII, and redact leaked API keys or credentials from text or Markdown documents",
+  "when_to_use": "Sanitizing incident notes, support transcripts, or Markdown docs before committing or pasting into external tools",
+  "inputs": {
+    "kind": "single",
+    "description": "Plain text or Markdown document"
+  },
   "steps": [
     "text-clean",
     "text-clean",

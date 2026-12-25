@@ -1,5 +1,11 @@
 {
   "name": "env-security-audit",
+  "description": "Convert .env to JSON while masking secret-named keys, redact embedded credentials in remaining values, and emit key-sorted JSON",
+  "when_to_use": "Auditing environment configs, diffing deployments, or sharing sanitized .env snapshots in PRs and LLM prompts",
+  "inputs": {
+    "kind": "single",
+    "description": "Dotenv (.env) file or inline KEY=VALUE configuration"
+  },
   "steps": [
     "env-convert",
     "secret-scan",
@@ -9,5 +15,12 @@
     "from=dotenv to=json mask_secrets=true",
     "mode=redact",
     "indent=2 sort_keys=true"
+  ],
+  "assert": [
+    {
+      "name": "valid-redacted-object",
+      "expr": "type == \"object\"",
+      "message": "Sanitized .env output must be a valid JSON object"
+    }
   ]
 }

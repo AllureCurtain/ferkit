@@ -1,5 +1,11 @@
 {
   "name": "log-incident-triage",
+  "description": "Strip ANSI escape sequences, mask PII, and aggregate Nginx, Logfmt, or NDJSON logs into a structured incident summary",
+  "when_to_use": "Triaging production incidents or summarizing raw service logs safely before sharing with teammates or AI assistants",
+  "inputs": {
+    "kind": "single",
+    "description": "Raw Nginx, Logfmt, or NDJSON log output"
+  },
   "steps": [
     "text-clean",
     "text-clean",

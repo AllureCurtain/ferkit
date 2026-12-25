@@ -1,5 +1,11 @@
 {
   "name": "payload-decode-format",
+  "description": "URL-decode and Base64-decode an encoded callback/query payload, then pretty-format the resulting JSON with sorted keys",
+  "when_to_use": "Inspecting URL-encoded Base64 JSON tokens, OAuth state parameters, or webhook callback payloads",
+  "inputs": {
+    "kind": "single",
+    "description": "Percent-encoded Base64 string wrapping a UTF-8 JSON payload"
+  },
   "steps": [
     "url-decode",
     "base64-decode",
