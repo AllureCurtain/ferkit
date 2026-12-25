@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
 use crate::schema::{OptionSpec, ToolOptions};
-use crate::tool::{PreviewKind, Tool, ToolCategory, ToolInput, ToolOutput, ToolSample};
+use crate::tool::{Confidence, PreviewKind, Tool, ToolCategory, ToolInput, ToolOutput, ToolSample};
 use crate::tools::raster::{decode_image_bounded, load_image_input_bytes};
 
 /// Inspects raster image metadata (format, dimensions, color type, aspect ratio, EXIF tags),
@@ -34,6 +34,29 @@ impl Tool for ImageInspectTool {
 
     fn category(&self) -> ToolCategory {
         ToolCategory::Generator
+    }
+
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
+    fn detect_bytes(&self, header: &[u8]) -> Confidence {
+        let is_png = header.starts_with(b"\x89PNG\r\n\x1a\n");
+        let is_jpeg = header.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let is_webp = header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP";
+        let is_gif = header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a");
+        let is_bmp =
+            header.len() >= 14 && header.starts_with(b"BM") && header[6..10] == [0, 0, 0, 0];
+        let is_avif = header.len() >= 12
+            && &header[4..8] == b"ftyp"
+            && header[8..header.len().min(32)]
+                .windows(4)
+                .any(|w| w == b"avif" || w == b"avis");
+        if is_png || is_jpeg || is_webp || is_gif || is_bmp || is_avif {
+            Confidence::new(0.92)
+        } else {
+            Confidence::NONE
+        }
     }
 
     fn aliases(&self) -> &'static [&'static str] {

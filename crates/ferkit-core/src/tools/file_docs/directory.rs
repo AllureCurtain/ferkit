@@ -258,7 +258,7 @@ pub(super) fn diff(input: &ToolInput, c: &CancellationToken) -> ToolResult<ToolO
 }
 pub(super) fn duplicates(input: &ToolInput, c: &CancellationToken) -> ToolResult<ToolOutput> {
     let tree = match input {
-        ToolInput::File(path) => scan(path, c)?,
+        ToolInput::File(path) | ToolInput::Directory(path) => scan(path, c)?,
         _ => manifest(input.try_borrow_text()?.as_bytes(), c)?,
     };
     let mut sizes = BTreeMap::<u64, Vec<&String>>::new();

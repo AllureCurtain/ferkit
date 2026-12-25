@@ -144,19 +144,11 @@ fn assemble(
     }
     write(output, root, kids)
 }
-pub(super) fn merge(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolResult<ToolOutput> {
-    let manifest: Manifest = serde_json::from_str(raw).map_err(invalid)?;
-    let mut total = 0;
-    let mut docs = Vec::new();
-    for file in manifest.files {
-        c.check()?;
-        let data = inline(&file.data)?;
-        total += data.len();
-        if total > LIMIT || docs.len() >= 256 {
-            return Err(invalid("Too many PDF inputs"));
-        }
-        docs.push(Document::load_mem(&data).map_err(invalid)?);
-    }
+fn merge_docs(
+    docs: Vec<Document>,
+    o: &ToolOptions,
+    c: &CancellationToken,
+) -> ToolResult<ToolOutput> {
     let order: Vec<Selection> = match o.get_str("order", "").trim() {
         "" => (1..=docs.len())
             .map(|file| Selection {
@@ -172,6 +164,58 @@ pub(super) fn merge(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolRe
         report(json!({"source_count":count,"byte_length":data.len()}))?
             .with_binary(data, "application/pdf"),
     )
+}
+pub(super) fn merge(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolResult<ToolOutput> {
+    let manifest: Manifest = serde_json::from_str(raw).map_err(invalid)?;
+    let mut total = 0;
+    let mut docs = Vec::new();
+    for file in manifest.files {
+        c.check()?;
+        let data = inline(&file.data)?;
+        total += data.len();
+        if total > LIMIT || docs.len() >= 256 {
+            return Err(invalid("Too many PDF inputs"));
+        }
+        docs.push(Document::load_mem(&data).map_err(invalid)?);
+    }
+    merge_docs(docs, o, c)
+}
+pub(super) fn merge_files(
+    paths: &[std::path::PathBuf],
+    o: &ToolOptions,
+    c: &CancellationToken,
+) -> ToolResult<ToolOutput> {
+    if paths.is_empty() {
+        return Err(invalid("Select at least one PDF file"));
+    }
+    if paths.len() > 256 {
+        return Err(invalid("Too many PDF inputs"));
+    }
+    let mut total = 0usize;
+    let mut docs = Vec::with_capacity(paths.len());
+    for path in paths {
+        c.check()?;
+        let mut file = std::fs::File::open(path)
+            .map_err(|e| invalid(format!("failed to open `{}`: {e}", path.display())))?;
+        let mut data = Vec::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            c.check()?;
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| invalid(format!("failed to read `{}`: {e}", path.display())))?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n);
+            if total > LIMIT {
+                return Err(invalid("PDF inputs exceed 128 MiB limit"));
+            }
+            data.extend_from_slice(&buf[..n]);
+        }
+        docs.push(Document::load_mem(&data).map_err(invalid)?);
+    }
+    merge_docs(docs, o, c)
 }
 fn collect_object_refs(root: &Object, queue: &mut Vec<ObjectId>) {
     let mut stack = vec![root];

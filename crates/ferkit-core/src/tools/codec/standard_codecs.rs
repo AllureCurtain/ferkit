@@ -29,6 +29,14 @@ impl Tool for Base64EncodeTool {
         ToolCategory::Codec
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
+    fn supports_streaming_stdin(&self) -> bool {
+        true
+    }
+
     fn inverse_tool_id(&self) -> Option<&'static str> {
         Some("base64-decode")
     }
@@ -543,6 +551,14 @@ impl Tool for HexEncodeTool {
 
     fn category(&self) -> ToolCategory {
         ToolCategory::Codec
+    }
+
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
+    fn supports_streaming_stdin(&self) -> bool {
+        true
     }
 
     fn inverse_tool_id(&self) -> Option<&'static str> {

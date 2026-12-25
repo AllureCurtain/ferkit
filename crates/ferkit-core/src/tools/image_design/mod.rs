@@ -104,6 +104,18 @@ impl Tool for Design {
     fn accepts_binary_pair(&self) -> bool {
         self.is_two_pane()
     }
+    fn accepts_binary_input(&self) -> bool {
+        matches!(
+            self,
+            Self::Diff
+                | Self::Compress
+                | Self::Crop
+                | Self::Palette
+                | Self::Watermark
+                | Self::Favicon
+                | Self::Vision
+        )
+    }
     fn is_deterministic(&self) -> bool {
         !matches!(self, Self::Watermark)
     }

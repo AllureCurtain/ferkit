@@ -21,6 +21,9 @@ impl Tool for JsonlConvertTool {
     fn category(&self) -> ToolCategory {
         ToolCategory::JsonData
     }
+    fn supports_streaming_stdin(&self) -> bool {
+        true
+    }
     fn keywords(&self) -> &'static [&'static str] {
         &["ndjson", "jsonlines", "json", "array", "records"]
     }

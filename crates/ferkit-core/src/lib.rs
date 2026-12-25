@@ -18,7 +18,8 @@ pub use cancel::CancellationToken;
 pub use detect::{DetectionMatch, SmartDetector};
 pub use error::{ToolError, ToolResult};
 pub use pipeline::{
-    discover_project_recipes, Pipeline, PipelineReport, PipelineStep, ProjectRecipe, StepTrace,
+    discover_project_recipes, OverrideTarget, Pipeline, PipelineReport, PipelineStep,
+    ProjectRecipe, RecipeOverride, StepTrace,
 };
 pub use registry::{fuzzy_match_indices, SearchHit, ToolRegistry};
 pub use ropey::Rope;

@@ -398,6 +398,10 @@ impl Tool for GzipCompressTool {
         ToolCategory::Codec
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
     fn inverse_tool_id(&self) -> Option<&'static str> {
         Some("gzip-decompress")
     }
@@ -544,6 +548,10 @@ impl Tool for GzipDecompressTool {
         ToolCategory::Codec
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
     fn inverse_tool_id(&self) -> Option<&'static str> {
         Some("gzip-compress")
     }
@@ -575,6 +583,16 @@ impl Tool for GzipDecompressTool {
             || (s.len() >= 20 && s.to_ascii_lowercase().starts_with("28b52ffd"));
         if is_gzip || is_zstd {
             Confidence::new(0.94)
+        } else {
+            Confidence::NONE
+        }
+    }
+
+    fn detect_bytes(&self, header: &[u8]) -> Confidence {
+        if header.starts_with(&[0x1F, 0x8B]) {
+            Confidence::new(0.88)
+        } else if header.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+            Confidence::new(0.86)
         } else {
             Confidence::NONE
         }

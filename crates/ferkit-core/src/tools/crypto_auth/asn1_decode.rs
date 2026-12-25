@@ -34,6 +34,10 @@ impl Tool for Asn1DecodeTool {
         ToolCategory::CryptoAuth
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["asn1", "der-decode", "tlv"]
     }

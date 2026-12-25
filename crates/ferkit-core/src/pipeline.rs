@@ -20,6 +20,76 @@ pub struct PipelineStep {
     pub raw_options: Vec<(String, String)>,
 }
 
+/// Target selector for a [`RecipeOverride`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverrideTarget {
+    /// Applies to the unique step in the pipeline whose schema declares `key`.
+    AnyUnique,
+    /// Applies to a specific 1-based step number (e.g. `1.indent=4`).
+    StepIndex(usize),
+    /// Applies to steps matching a tool ID or alias (e.g. `json-format.indent=4`).
+    ToolId(String),
+}
+
+/// Option override applied to a [`Pipeline`] before execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeOverride {
+    pub target: OverrideTarget,
+    pub key: String,
+    pub value: String,
+}
+
+impl RecipeOverride {
+    /// Parses `key=val`, `1.key=val`, or `tool-id.key=val` into a [`RecipeOverride`].
+    pub fn parse(spec: &str) -> ToolResult<Self> {
+        let (lhs, value) = spec.split_once('=').ok_or_else(|| {
+            ToolError::InvalidInput(format!(
+                "invalid recipe override `{spec}` (expected `[target.]key=value`)"
+            ))
+        })?;
+        let lhs = lhs.trim();
+        if lhs.is_empty() {
+            return Err(ToolError::InvalidInput(format!(
+                "empty option key in recipe override `{spec}`"
+            )));
+        }
+
+        let (target, key) = if let Some((target_raw, key_raw)) = lhs.split_once('.') {
+            let target_str = target_raw.trim();
+            let key = key_raw.trim();
+            if target_str.is_empty() || key.is_empty() {
+                return Err(ToolError::InvalidInput(format!(
+                    "invalid recipe override `{spec}` (expected `<step|tool-id>.<key>=<value>`)"
+                )));
+            }
+            let target = if target_str.chars().all(|c| c.is_ascii_digit()) {
+                let step = target_str.parse::<usize>().map_err(|_| {
+                    ToolError::InvalidInput(format!(
+                        "invalid step index `{target_str}` in recipe override `{spec}`"
+                    ))
+                })?;
+                if step == 0 {
+                    return Err(ToolError::InvalidInput(
+                        "step index in recipe override must be 1-based (>= 1)".to_owned(),
+                    ));
+                }
+                OverrideTarget::StepIndex(step)
+            } else {
+                OverrideTarget::ToolId(target_str.to_owned())
+            };
+            (target, key)
+        } else {
+            (OverrideTarget::AnyUnique, lhs)
+        };
+
+        Ok(Self {
+            target,
+            key: key.to_owned(),
+            value: value.to_owned(),
+        })
+    }
+}
+
 /// Execution timing and output trace for a single step.
 #[derive(Debug, Clone, Serialize)]
 pub struct StepTrace {
@@ -145,6 +215,127 @@ impl Pipeline {
         Self { steps }
     }
 
+    /// Clones the pipeline and applies validated option overrides to targeted steps.
+    pub fn with_option_overrides(
+        &self,
+        registry: &ToolRegistry,
+        overrides: &[RecipeOverride],
+    ) -> ToolResult<Self> {
+        let mut steps = self.steps.clone();
+        if overrides.is_empty() {
+            return Ok(Self { steps });
+        }
+
+        let mut resolved = Vec::with_capacity(steps.len());
+        for step in &steps {
+            let tool = registry
+                .get(&step.tool_id)
+                .ok_or_else(|| ToolError::UnknownTool(step.tool_id.clone()))?;
+            resolved.push((tool.id(), tool.options_schema()));
+        }
+
+        for ov in overrides {
+            let target_indices: Vec<usize> = match &ov.target {
+                OverrideTarget::StepIndex(step_num) => {
+                    if *step_num == 0 || *step_num > steps.len() {
+                        return Err(ToolError::InvalidInput(format!(
+                            "recipe override step index {step_num} out of range (pipeline has {} step(s))",
+                            steps.len()
+                        )));
+                    }
+                    vec![step_num - 1]
+                }
+                OverrideTarget::ToolId(target_id) => {
+                    let canonical = registry.get(target_id).map(|t| t.id());
+                    let matched: Vec<usize> = resolved
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, (canon_id, _))| {
+                            steps[*idx].tool_id == *target_id
+                                || *canon_id == target_id.as_str()
+                                || canonical.is_some_and(|c| c == *canon_id)
+                        })
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    if matched.is_empty() {
+                        return Err(ToolError::InvalidInput(format!(
+                            "recipe override target tool `{target_id}` is not present in pipeline"
+                        )));
+                    }
+                    matched
+                }
+                OverrideTarget::AnyUnique => {
+                    let matched: Vec<usize> = resolved
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (_, schema))| schema.iter().any(|s| s.key == ov.key))
+                        .map(|(idx, _)| idx)
+                        .collect();
+                    match matched.len() {
+                        0 => {
+                            return Err(ToolError::InvalidOption {
+                                key: ov.key.clone(),
+                                reason: "no step in pipeline declares this option".to_owned(),
+                            });
+                        }
+                        1 => matched,
+                        n => {
+                            let names: Vec<String> = matched
+                                .iter()
+                                .map(|&i| format!("#{} (`{}`)", i + 1, resolved[i].0))
+                                .collect();
+                            return Err(ToolError::InvalidOption {
+                                key: ov.key.clone(),
+                                reason: format!(
+                                    "ambiguous option `{}` declared by {} steps ({}); qualify with `<step>.{}` or `<tool-id>.{}`",
+                                    ov.key,
+                                    n,
+                                    names.join(", "),
+                                    ov.key,
+                                    ov.key
+                                ),
+                            });
+                        }
+                    }
+                }
+            };
+
+            for idx in target_indices {
+                let (canon_id, schema) = &resolved[idx];
+                let spec = schema.iter().find(|s| s.key == ov.key).ok_or_else(|| {
+                    let known: Vec<&str> = schema.iter().map(|s| s.key).collect();
+                    ToolError::InvalidOption {
+                        key: ov.key.clone(),
+                        reason: if known.is_empty() {
+                            format!("step #{} (`{canon_id}`) takes no options", idx + 1)
+                        } else {
+                            format!(
+                                "unknown option for step #{} (`{canon_id}`) (available: {})",
+                                idx + 1,
+                                known.join(", ")
+                            )
+                        },
+                    }
+                })?;
+                let _ = spec.parse_raw(&ov.value)?;
+
+                if let Some((_, existing)) = steps[idx]
+                    .raw_options
+                    .iter_mut()
+                    .find(|(k, _)| k == &ov.key)
+                {
+                    *existing = ov.value.clone();
+                } else {
+                    steps[idx]
+                        .raw_options
+                        .push((ov.key.clone(), ov.value.clone()));
+                }
+            }
+        }
+
+        Ok(Self { steps })
+    }
+
     /// Executes all steps sequentially and captures intermediate step outputs for inspection.
     pub fn execute(
         &self,
@@ -218,8 +409,9 @@ impl Pipeline {
                     source: Box::new(err),
                 })?;
 
+            let input_encoding = opts.get_str("input_encoding", "auto");
             let owned_input;
-            let step_input = if opts.get_str("input_encoding", "") == "previous-binary" {
+            let step_input = if input_encoding == "previous-binary" {
                 let attachment = previous.take().and_then(|out| out.binary).ok_or_else(|| {
                     ToolError::PipelineStep {
                         step: step_num,
@@ -232,7 +424,15 @@ impl Pipeline {
                 owned_input = ToolInput::Bytes(attachment.bytes);
                 &owned_input
             } else if let Some(out) = previous.take() {
-                owned_input = ToolInput::Text(out.text);
+                if tool.accepts_binary_input() && input_encoding == "auto" {
+                    if let Some(attachment) = out.binary {
+                        owned_input = ToolInput::Bytes(attachment.bytes);
+                    } else {
+                        owned_input = ToolInput::Text(out.text);
+                    }
+                } else {
+                    owned_input = ToolInput::Text(out.text);
+                }
                 &owned_input
             } else {
                 initial_input

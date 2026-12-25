@@ -141,6 +141,8 @@ pub enum ToolInput {
     Rope(Rope),
     Bytes(Vec<u8>),
     File(PathBuf),
+    MultiFile(Vec<PathBuf>),
+    Directory(PathBuf),
     /// A one-shot input. Only the CLI opts in to reading the process stdin.
     Stdin,
     Pair {
@@ -172,6 +174,14 @@ impl ToolInput {
 
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
         Self::File(path.into())
+    }
+
+    pub fn from_multi_file(paths: Vec<PathBuf>) -> Self {
+        Self::MultiFile(paths)
+    }
+
+    pub fn from_directory(path: impl Into<PathBuf>) -> Self {
+        Self::Directory(path.into())
     }
 
     pub fn from_pair(left: impl Into<String>, right: impl Into<String>) -> Self {
@@ -210,6 +220,12 @@ impl ToolInput {
                 })?;
                 Ok(Cow::Owned(text))
             }
+            Self::MultiFile(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received multiple files".into(),
+            )),
+            Self::Directory(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received a directory".into(),
+            )),
             Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
                 "Expected a single input, received a binary pair".into(),
             )),
@@ -251,6 +267,12 @@ impl ToolInput {
             Self::File(path) => std::fs::read(path).map_err(|e| {
                 ToolError::InvalidInput(format!("failed to read file `{}`: {e}", path.display()))
             }),
+            Self::MultiFile(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received multiple files".into(),
+            )),
+            Self::Directory(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received a directory".into(),
+            )),
             Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
                 "Expected a single input, received a binary pair".into(),
             )),
@@ -275,19 +297,6 @@ impl ToolInput {
         }
     }
 
-    /// Borrows single-pane UTF-8 text, falling back to an empty string on I/O errors.
-    /// Prefer [`Self::try_borrow_text`] inside tool implementations.
-    #[deprecated(note = "use try_* instead")]
-    pub fn borrow_text(&self) -> Cow<'_, str> {
-        self.try_borrow_text().unwrap_or(Cow::Borrowed(""))
-    }
-
-    /// Materializes single-pane input as an owned UTF-8 `String`, falling back to empty on I/O error.
-    #[deprecated(note = "use try_* instead")]
-    pub fn to_text(&self) -> String {
-        self.try_to_text().unwrap_or_default()
-    }
-
     /// Borrows text directly when already contiguous in memory.
     pub fn as_str_opt(&self) -> Option<&str> {
         match self {
@@ -298,6 +307,8 @@ impl ToolInput {
             Self::BinaryPair { .. }
             | Self::Stdin
             | Self::File(_)
+            | Self::MultiFile(_)
+            | Self::Directory(_)
             | Self::Pair { .. }
             | Self::RopePair { .. } => None,
         }
@@ -320,6 +331,12 @@ impl ToolInput {
             Self::Bytes(b) => f(b.as_slice()),
             Self::Stdin => stream_chunks(std::io::stdin().lock(), "stdin", &mut f),
             Self::File(path) => stream_file_chunks(path, &mut f),
+            Self::MultiFile(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received multiple files".into(),
+            )),
+            Self::Directory(_) => Err(ToolError::InvalidInput(
+                "Expected a single input, received a directory".into(),
+            )),
             Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
                 "Expected a single input, received a binary pair".into(),
             )),
@@ -363,18 +380,18 @@ impl ToolInput {
                 })?;
                 Ok(Rope::from_str(&text))
             }
+            Self::MultiFile(_) => Err(ToolError::InvalidInput(
+                "Cannot convert multiple files to text".into(),
+            )),
+            Self::Directory(_) => Err(ToolError::InvalidInput(
+                "Cannot convert a directory to text".into(),
+            )),
             Self::BinaryPair { .. } => Err(ToolError::InvalidInput(
                 "Cannot convert a binary pair to text".into(),
             )),
             Self::Pair { left, .. } => Ok(Rope::from_str(left)),
             Self::RopePair { left, .. } => Ok(left.clone()),
         }
-    }
-
-    /// Builds a `Rope` view for O(log N) line metrics on multi-megabyte buffers.
-    #[deprecated(note = "use try_* instead")]
-    pub fn to_rope(&self) -> Rope {
-        self.try_to_rope().unwrap_or_default()
     }
 
     /// Borrows or extracts `(left, right)` panes for comparison tools, propagating file errors.
@@ -407,21 +424,6 @@ impl ToolInput {
                 }
             }
         }
-    }
-
-    /// Borrows or extracts `(left, right)` panes for comparison tools.
-    #[deprecated(note = "use try_* instead")]
-    pub fn borrow_pair(&self) -> Option<(Cow<'_, str>, Cow<'_, str>)> {
-        self.try_borrow_pair().ok().flatten()
-    }
-
-    /// Extracts owned `(left, right)` strings for comparison tools.
-    #[deprecated(note = "use try_* instead")]
-    pub fn as_pair(&self) -> Option<(String, String)> {
-        self.try_borrow_pair()
-            .ok()
-            .flatten()
-            .map(|(l, r)| (l.into_owned(), r.into_owned()))
     }
 }
 
@@ -615,6 +617,17 @@ pub struct ToolDescriptor {
     pub category_label: &'static str,
     pub accepts_empty_input: bool,
     pub is_two_pane: bool,
+    pub accepts_binary_pair: bool,
+    pub accepts_binary_input: bool,
+    pub accepts_directory: bool,
+    pub accepts_multi_file_manifest: bool,
+    pub supports_streaming_stdin: bool,
+    pub is_deterministic: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inverse_tool_id: Option<&'static str>,
+    pub preview_kind: PreviewKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub two_pane_labels: Option<(&'static str, &'static str, &'static str)>,
     pub aliases: &'static [&'static str],
     pub keywords: &'static [&'static str],
     pub options_schema: Value,
@@ -651,6 +664,11 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Returns `true` when the tool directly accepts raw binary payloads (`ToolInput::Bytes`/`File`).
+    fn accepts_binary_input(&self) -> bool {
+        false
+    }
+
     /// Returns `true` when the tool accepts a local directory path as input.
     fn accepts_directory(&self) -> bool {
         false
@@ -658,6 +676,11 @@ pub trait Tool: Send + Sync {
 
     /// Returns `true` when the tool accepts a multi-file manifest payload.
     fn accepts_multi_file_manifest(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` when the tool can stream arbitrarily large `stdin` inputs in O(1) memory.
+    fn supports_streaming_stdin(&self) -> bool {
         false
     }
 
@@ -711,6 +734,11 @@ pub trait Tool: Send + Sync {
 
     /// Evaluates whether a clipboard/input prefix (<= 64 KB) matches this tool.
     fn detect(&self, _sample: &str) -> Confidence {
+        Confidence::NONE
+    }
+
+    /// Evaluates whether a raw binary header prefix (<= 64 KB) matches this tool.
+    fn detect_bytes(&self, _header: &[u8]) -> Confidence {
         Confidence::NONE
     }
 
@@ -847,6 +875,7 @@ pub trait Tool: Send + Sync {
     /// Exports self-describing metadata + JSON Schema for AI Coding Agents & MCP.
     fn descriptor(&self) -> ToolDescriptor {
         let specs = self.options_schema();
+        let default_opts = ToolOptions::from_defaults(&specs);
         let mut props = serde_json::Map::new();
         for spec in &specs {
             props.insert(spec.key.to_owned(), spec.to_json_schema());
@@ -859,6 +888,15 @@ pub trait Tool: Send + Sync {
             category_label: self.category().display_name(),
             accepts_empty_input: self.accepts_empty_input(),
             is_two_pane: self.is_two_pane(),
+            accepts_binary_pair: self.accepts_binary_pair(),
+            accepts_binary_input: self.accepts_binary_input(),
+            accepts_directory: self.accepts_directory(),
+            accepts_multi_file_manifest: self.accepts_multi_file_manifest(),
+            supports_streaming_stdin: self.supports_streaming_stdin(),
+            is_deterministic: self.is_deterministic(),
+            inverse_tool_id: self.inverse_tool_id(),
+            preview_kind: self.preview_kind(&default_opts),
+            two_pane_labels: self.is_two_pane().then(|| self.two_pane_labels()),
             aliases: self.aliases(),
             keywords: self.keywords(),
             options_schema: json!({

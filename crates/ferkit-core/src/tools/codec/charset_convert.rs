@@ -22,6 +22,9 @@ impl Tool for CharsetConvertTool {
     fn category(&self) -> ToolCategory {
         ToolCategory::Codec
     }
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
     fn keywords(&self) -> &'static [&'static str] {
         &[
             "gbk",

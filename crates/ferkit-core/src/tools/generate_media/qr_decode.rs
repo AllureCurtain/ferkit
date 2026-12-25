@@ -29,6 +29,10 @@ impl Tool for QrDecodeTool {
         ToolCategory::Generator
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["qr-read", "qr-scan", "read-qr"]
     }

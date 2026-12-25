@@ -6,8 +6,8 @@ mod path;
 mod pdf;
 
 use crate::{
-    BinarySource, CancellationToken, OptionSpec, PreviewKind, Tool, ToolCategory, ToolError,
-    ToolInput, ToolOptions, ToolOutput, ToolRegistry, ToolResult, ToolSample,
+    BinarySource, CancellationToken, Confidence, OptionSpec, PreviewKind, Tool, ToolCategory,
+    ToolError, ToolInput, ToolOptions, ToolOutput, ToolRegistry, ToolResult, ToolSample,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -99,11 +99,46 @@ impl Tool for Files {
     fn accepts_binary_pair(&self) -> bool {
         self.is_two_pane()
     }
+    fn accepts_binary_input(&self) -> bool {
+        let base = matches!(
+            self,
+            Self::Split | Self::Inspect | Self::Docx | Self::Archive | Self::Type
+        );
+        #[cfg(feature = "pdf-render")]
+        let base = base || matches!(self, Self::Render);
+        base
+    }
     fn accepts_directory(&self) -> bool {
         matches!(self, Self::Diff | Self::Duplicates)
     }
     fn accepts_multi_file_manifest(&self) -> bool {
         matches!(self, Self::Merge)
+    }
+    fn detect_bytes(&self, header: &[u8]) -> Confidence {
+        match self {
+            Self::Inspect if header.starts_with(b"%PDF-") => Confidence::new(0.95),
+            Self::Docx
+                if header.starts_with(b"PK\x03\x04")
+                    && header.windows(5).any(|w| w == b"word/") =>
+            {
+                Confidence::new(0.95)
+            }
+            Self::Archive if header.len() >= 262 && &header[257..262] == b"ustar" => {
+                Confidence::new(0.92)
+            }
+            Self::Archive if header.starts_with(b"PK\x03\x04") => Confidence::new(0.90),
+            Self::Type
+                if header.len() >= 4
+                    && (header.contains(&0)
+                        || matches!(
+                            std::str::from_utf8(header),
+                            Err(e) if e.error_len().is_some()
+                        )) =>
+            {
+                Confidence::new(0.60)
+            }
+            _ => Confidence::NONE,
+        }
     }
     fn keywords(&self) -> &'static [&'static str] {
         match self {
@@ -269,7 +304,10 @@ impl Tool for Files {
     ) -> ToolResult<ToolOutput> {
         c.check()?;
         let result = match self {
-            Self::Merge => pdf::merge(&bounded_text(input, c)?, o, c),
+            Self::Merge => match input {
+                ToolInput::MultiFile(paths) => pdf::merge_files(paths, o, c),
+                _ => pdf::merge(&bounded_text(input, c)?, o, c),
+            },
             Self::Split => pdf::split(&bytes(input, o, c)?, o, c),
             Self::Inspect => pdf::inspect(&bytes(input, o, c)?, c),
             #[cfg(feature = "pdf-render")]

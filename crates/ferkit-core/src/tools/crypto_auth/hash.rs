@@ -38,6 +38,14 @@ impl Tool for HashTool {
         ToolCategory::CryptoAuth
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
+    fn supports_streaming_stdin(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &[
             "sha256",

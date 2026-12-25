@@ -10,8 +10,8 @@ mod stats;
 
 use crate::tools::table::{render_delimited, render_json, TableData};
 use crate::{
-    CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
-    ToolOutput, ToolRegistry, ToolResult, ToolSample,
+    CancellationToken, Confidence, OptionSpec, Tool, ToolCategory, ToolError, ToolInput,
+    ToolOptions, ToolOutput, ToolRegistry, ToolResult, ToolSample,
 };
 use rows::{columns, read_pair, read_table};
 use serde_json::{json, Value};
@@ -42,6 +42,30 @@ impl Tool for TableTool {
     }
     fn is_two_pane(&self) -> bool {
         matches!(self.id, "csv-join" | "csv-diff")
+    }
+    fn accepts_binary_input(&self) -> bool {
+        matches!(self.id, "excel-convert" | "parquet-viewer")
+    }
+    fn supports_streaming_stdin(&self) -> bool {
+        self.id == "csv-query"
+    }
+    fn detect_bytes(&self, header: &[u8]) -> Confidence {
+        match self.id {
+            "parquet-viewer" if header.starts_with(b"PAR1") => Confidence::new(0.96),
+            "excel-convert" => {
+                if header.starts_with(b"PK\x03\x04")
+                    && (header.windows(3).any(|w| w == b"xl/")
+                        || header.windows(24).any(|w| w == b"opendocument.spreadsheet"))
+                {
+                    Confidence::new(0.95)
+                } else if header.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+                    Confidence::new(0.88)
+                } else {
+                    Confidence::NONE
+                }
+            }
+            _ => Confidence::NONE,
+        }
     }
     fn sample_input(&self) -> Option<ToolSample> {
         (self.sample)()

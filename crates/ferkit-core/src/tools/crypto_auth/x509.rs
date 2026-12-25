@@ -37,6 +37,10 @@ impl Tool for X509DecodeTool {
         ToolCategory::CryptoAuth
     }
 
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["x509", "cert", "pem"]
     }
@@ -62,6 +66,16 @@ impl Tool for X509DecodeTool {
         } else {
             Confidence::NONE
         }
+    }
+
+    fn detect_bytes(&self, header: &[u8]) -> Confidence {
+        if header.len() >= 4 && header[0] == 0x30 && header[1] == 0x82 {
+            let len = u16::from_be_bytes([header[2], header[3]]) as usize;
+            if len >= 64 {
+                return Confidence::new(0.72);
+            }
+        }
+        Confidence::NONE
     }
 
     fn syntax_languages(

@@ -74,6 +74,9 @@ impl Tool for FileCompareTool {
     fn accepts_binary_pair(&self) -> bool {
         true
     }
+    fn accepts_binary_input(&self) -> bool {
+        true
+    }
     fn supports_change_jump(&self) -> bool {
         true
     }

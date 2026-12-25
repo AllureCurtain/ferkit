@@ -77,7 +77,9 @@ fn extract_source_image_bytes(input: &ToolInput) -> Option<Vec<u8>> {
             }
             decode_inline_image_bytes(&left.to_string())
         }
-        ToolInput::Empty | ToolInput::Stdin => None,
+        ToolInput::Empty | ToolInput::Stdin | ToolInput::MultiFile(_) | ToolInput::Directory(_) => {
+            None
+        }
     }
 }
 
