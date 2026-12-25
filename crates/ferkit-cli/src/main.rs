@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod mcp;
+mod open_gui;
 
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
@@ -177,6 +178,40 @@ enum Commands {
         /// Concurrent tool calls. The default preserves FIFO response order.
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
         jobs: u8,
+    },
+
+    /// Hand off files, diffs, or recipes from CLI to the `ferkit-gui` desktop app
+    Open {
+        /// Optional tool ID or alias (auto-detected from the first file when omitted)
+        tool: Option<String>,
+
+        /// Input file path(s) to open in the GUI (repeatable)
+        #[arg(short = 'f', long = "file")]
+        files: Vec<PathBuf>,
+
+        /// Second file path for two-pane diff/compare tools
+        #[arg(long = "right-file")]
+        right_file: Option<PathBuf>,
+
+        /// Project recipe name to open in the GUI
+        #[arg(short = 'r', long = "recipe")]
+        recipe: Option<String>,
+
+        /// Directory containing `.ferkit/recipes/`
+        #[arg(long = "recipes-dir")]
+        recipes_dir: Option<PathBuf>,
+
+        /// Tool options as `key=value` pairs (repeatable)
+        #[arg(short = 'o', long = "opt")]
+        options: Vec<String>,
+
+        /// Open the GUI without auto-running immediately
+        #[arg(long = "no-run")]
+        no_run: bool,
+
+        /// Print the planned `ferkit-gui` invocation without spawning a window
+        #[arg(long = "dry-run")]
+        dry_run: bool,
     },
 
     /// Generate shell auto-completion scripts (`bash`, `zsh`, `fish`, `elvish`, `powershell`)
@@ -868,6 +903,31 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                     )?;
                 }
             }
+        }
+
+        Commands::Open {
+            tool,
+            files,
+            right_file,
+            recipe,
+            recipes_dir,
+            options,
+            no_run,
+            dry_run,
+        } => {
+            reject_unsupported_output_flags(cli, "open")?;
+            open_gui::run_open(
+                registry,
+                tool.as_deref(),
+                recipe.as_deref(),
+                recipes_dir.as_deref(),
+                files,
+                right_file.as_deref(),
+                options,
+                *no_run,
+                *dry_run,
+                cli.output == OutputFormat::Json,
+            )?;
         }
 
         Commands::Completions { shell } => {
