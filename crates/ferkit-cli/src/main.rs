@@ -15,11 +15,13 @@ use anyhow::{Context, Result};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
 use ferkit_core::{
-    discover_project_recipes, BinarySource, CancellationToken, Pipeline, ProjectRecipe,
-    RecipeOverride, SmartDetector, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
-    ToolRegistry,
+    discover_project_recipes, evaluate_assertions, parse_inline_assertion, BinarySource,
+    CancellationToken, Pipeline, ProjectRecipe, RecipeAssertion, RecipeOverride, SmartDetector,
+    Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
+
+const GATE_EXIT_CODE: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
@@ -106,6 +108,10 @@ enum Commands {
         /// Second file path when the first pipeline step is a two-pane tool
         #[arg(long = "right-file", conflicts_with = "right")]
         right_file: Option<PathBuf>,
+
+        /// Deterministic gate assertion (`jq_expr` or `name:jq_expr`, repeatable; exits 3 on failure)
+        #[arg(long = "assert")]
+        assertions: Vec<String>,
     },
 
     /// Run <5ms Smart Detection on input or stdin (optionally `--apply` top tool immediately)
@@ -215,6 +221,7 @@ enum McpAction {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum RecipesAction {
     /// List project-level recipes discovered from `.ferkit/recipes/`
     List {
@@ -254,6 +261,14 @@ enum RecipesAction {
         /// Override step options from environment variables as `[step|tool-id.]key=ENV_VAR` (repeatable)
         #[arg(long = "opt-env")]
         opt_env: Vec<String>,
+
+        /// Additional deterministic gate assertions (`jq_expr` or `name:jq_expr`, repeatable; exits 3 on failure)
+        #[arg(long = "assert")]
+        assertions: Vec<String>,
+
+        /// Skip the recipe's built-in gate assertions
+        #[arg(long = "no-assert")]
+        no_assert: bool,
     },
 }
 
@@ -296,7 +311,7 @@ fn main() -> ExitCode {
     let registry = ToolRegistry::with_builtin_tools();
 
     match dispatch(&cli, &registry) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(err)
             if err.chain().any(|cause| {
                 cause
@@ -433,7 +448,15 @@ fn detect_input_best(
     }
 }
 
-fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
+fn parse_inline_assertions(raw: &[String]) -> Result<Vec<RecipeAssertion>> {
+    let mut out = Vec::with_capacity(raw.len());
+    for spec in raw {
+        out.push(parse_inline_assertion(spec)?);
+    }
+    Ok(out)
+}
+
+fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
     if cli.describe {
         reject_unsupported_output_flags(cli, "--describe")?;
         let descriptors = registry.describe_all();
@@ -442,13 +465,13 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&descriptors)?
         )?;
-        return Ok(());
+        return Ok(0);
     }
 
     let Some(cmd) = &cli.command else {
         reject_unsupported_output_flags(cli, "tools list")?;
         print_tools_table(registry, None, None, cli.output)?;
-        return Ok(());
+        return Ok(0);
     };
 
     match cmd {
@@ -557,9 +580,11 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
             file,
             right,
             right_file,
+            assertions,
         } => {
             let pipeline = Pipeline::parse(recipe)?;
-            execute_pipeline(
+            let parsed_assertions = parse_inline_assertions(assertions)?;
+            return execute_pipeline(
                 cli,
                 registry,
                 &pipeline,
@@ -567,7 +592,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 file.as_deref(),
                 right.as_deref(),
                 right_file.as_deref(),
-            )?;
+                &parsed_assertions,
+            );
         }
 
         Commands::Recipes { action } => match action {
@@ -586,6 +612,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 right_file,
                 options,
                 opt_env,
+                assertions,
+                no_assert,
             } => {
                 let root = resolve_recipe_root(dir.as_deref())?;
                 let recipes = discover_project_recipes(&root, registry);
@@ -607,7 +635,13 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                 let overrides = parse_recipe_overrides(options, opt_env)?;
                 let pipeline = Pipeline::parse(&recipe.recipe_expr)?
                     .with_option_overrides(registry, &overrides)?;
-                execute_pipeline(
+                let mut effective_assertions: Vec<RecipeAssertion> = if *no_assert {
+                    Vec::new()
+                } else {
+                    recipe.assertions.clone()
+                };
+                effective_assertions.extend(parse_inline_assertions(assertions)?);
+                return execute_pipeline(
                     cli,
                     registry,
                     &pipeline,
@@ -615,7 +649,8 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     file.as_deref(),
                     right.as_deref(),
                     right_file.as_deref(),
-                )?;
+                    &effective_assertions,
+                );
             }
         },
 
@@ -677,7 +712,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
                     cli.out_file.as_deref(),
                     cli.raw_binary,
                 )?;
-                return Ok(());
+                return Ok(0);
             }
 
             if cli.output == OutputFormat::Json {
@@ -844,9 +879,10 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<()> {
         }
     }
 
-    Ok(())
+    Ok(0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_pipeline(
     cli: &Cli,
     registry: &ToolRegistry,
@@ -855,7 +891,8 @@ fn execute_pipeline(
     file: Option<&Path>,
     right: Option<&str>,
     right_file: Option<&Path>,
-) -> Result<()> {
+    assertions: &[RecipeAssertion],
+) -> Result<u8> {
     reject_conflicting_raw_binary(cli)?;
     let first = pipeline
         .steps()
@@ -928,9 +965,16 @@ fn execute_pipeline(
     let report =
         pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), want_json)?;
 
+    let gate = if assertions.is_empty() {
+        None
+    } else {
+        Some(evaluate_assertions(&report.final_output, assertions)?)
+    };
+    let gate_passed = gate.as_ref().is_none_or(|g| g.passed);
+
     if want_json {
-        let envelope = json!({
-            "ok": true,
+        let mut envelope = json!({
+            "ok": gate_passed,
             "data": report.final_output.to_agent_data(),
             "meta": {
                 "duration_ms": (report.total_duration_us as f64) / 1000.0,
@@ -938,6 +982,11 @@ fn execute_pipeline(
                 "steps": report.steps,
             }
         });
+        if let Some(gate_report) = &gate {
+            if let Some(obj) = envelope.as_object_mut() {
+                obj.insert("gate".to_owned(), serde_json::to_value(gate_report)?);
+            }
+        }
         let rendered = serde_json::to_string_pretty(&envelope)?;
         if let Some(path) = cli.out_file.as_deref() {
             write_output_file(path, rendered.as_bytes())?;
@@ -951,8 +1000,16 @@ fn execute_pipeline(
             cli.out_file.as_deref(),
             cli.raw_binary,
         )?;
+        if let Some(gate_report) = &gate {
+            if !gate_report.passed {
+                for res in gate_report.results.iter().filter(|r| !r.passed) {
+                    let detail = res.message.as_deref().unwrap_or(&res.expr);
+                    eprintln!("gate failed: {} ({detail})", res.name);
+                }
+            }
+        }
     }
-    Ok(())
+    Ok(if gate_passed { 0 } else { GATE_EXIT_CODE })
 }
 
 fn resolve_recipe_root(dir: Option<&Path>) -> Result<PathBuf> {
@@ -1010,6 +1067,10 @@ fn print_recipes_list(root: &Path, recipes: &[ProjectRecipe], mode: OutputFormat
                     "path": r.path,
                     "steps": r.steps,
                     "recipe_expr": r.recipe_expr,
+                    "description": r.description,
+                    "when_to_use": r.when_to_use,
+                    "inputs": r.inputs,
+                    "assertions": r.assertions,
                 })
             })
             .collect();
@@ -1030,14 +1091,22 @@ fn print_recipes_list(root: &Path, recipes: &[ProjectRecipe], mode: OutputFormat
         return Ok(());
     }
 
-    writeln!(io::stdout().lock(), "{:<24} {:<7} RECIPE", "NAME", "STEPS")?;
+    writeln!(
+        io::stdout().lock(),
+        "{:<24} {:<6} {:<6} DESCRIPTION",
+        "NAME",
+        "STEPS",
+        "GATES"
+    )?;
     for r in recipes {
+        let summary = r.description.as_deref().unwrap_or(&r.recipe_expr);
         writeln!(
             io::stdout().lock(),
-            "{:<24} {:<7} {}",
+            "{:<24} {:<6} {:<6} {}",
             r.name,
             r.steps.len(),
-            r.recipe_expr
+            r.assertions.len(),
+            summary
         )?;
     }
     Ok(())
