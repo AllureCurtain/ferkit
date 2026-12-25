@@ -1,5 +1,11 @@
 {
   "name": "csv-clean-profile",
+  "description": "Deduplicate delimited tabular rows by key column and compute a JSON data-quality profile with nulls, types, and IQR outliers",
+  "when_to_use": "Validating exported CSV/TSV datasets, spotting duplicate keys, or checking numeric anomalies offline",
+  "inputs": {
+    "kind": "single",
+    "description": "CSV, TSV, semicolon-, or pipe-delimited table with header row"
+  },
   "steps": [
     "data-dedup",
     "data-profile"

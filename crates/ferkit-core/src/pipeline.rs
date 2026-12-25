@@ -600,6 +600,46 @@ fn format_step_options(options: &[(String, String)]) -> String {
 const MAX_PROJECT_RECIPES: usize = 100;
 const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
 
+/// Declares the expected input shape for a project recipe contract.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecipeInputSpec {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<String>,
+}
+
+/// Deterministic gate assertion evaluated against a pipeline's final output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecipeAssertion {
+    pub name: String,
+    pub expr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Outcome of evaluating a single [`RecipeAssertion`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssertionResult {
+    pub name: String,
+    pub expr: String,
+    pub passed: bool,
+    pub actual: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Aggregate gate verdict across all assertions on a pipeline run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GateReport {
+    pub passed: bool,
+    pub results: Vec<AssertionResult>,
+}
+
 /// Validated, secret-sanitized project recipe discovered from `<root>/.ferkit/recipes/*.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectRecipe {
@@ -608,6 +648,14 @@ pub struct ProjectRecipe {
     pub steps: Vec<String>,
     pub step_args: Vec<String>,
     pub recipe_expr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_to_use: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<RecipeInputSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assertions: Vec<RecipeAssertion>,
 }
 
 #[derive(Deserialize)]
@@ -620,6 +668,355 @@ struct RawProjectRecipe {
     step_args: Option<Vec<String>>,
     #[serde(default)]
     recipe: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    when_to_use: Option<String>,
+    #[serde(default)]
+    inputs: Option<RecipeInputSpec>,
+    #[serde(default, alias = "assertions")]
+    assert: Vec<RecipeAssertion>,
+}
+
+/// Parses an inline CLI/MCP assertion spec in either `expr` or `name:expr` form.
+pub fn parse_inline_assertion(spec: &str) -> ToolResult<RecipeAssertion> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(ToolError::InvalidInput(
+            "assertion expression cannot be empty".to_owned(),
+        ));
+    }
+    if let Some((lhs, rhs)) = trimmed.split_once(':') {
+        let candidate_name = lhs.trim();
+        let candidate_expr = rhs.trim();
+        let is_slug_name = !candidate_name.is_empty()
+            && candidate_name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            && candidate_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        if is_slug_name && !candidate_expr.is_empty() {
+            return Ok(RecipeAssertion {
+                name: candidate_name.to_owned(),
+                expr: candidate_expr.to_owned(),
+                message: None,
+            });
+        }
+    }
+    Ok(RecipeAssertion {
+        name: trimmed.to_owned(),
+        expr: trimmed.to_owned(),
+        message: None,
+    })
+}
+
+/// Evaluates deterministic gate assertions against a pipeline's final [`ToolOutput`].
+pub fn evaluate_assertions(
+    output: &ToolOutput,
+    assertions: &[RecipeAssertion],
+) -> ToolResult<GateReport> {
+    let input_value = derive_assertion_input(output);
+    let mut results = Vec::with_capacity(assertions.len());
+    for assertion in assertions {
+        let expr = assertion.expr.trim();
+        if expr.is_empty() {
+            return Err(ToolError::InvalidInput(format!(
+                "assertion `{}` has an empty expression",
+                assertion.name
+            )));
+        }
+        let (passed, actual) = eval_assertion_expr(&input_value, &assertion.name, expr)?;
+        results.push(AssertionResult {
+            name: assertion.name.clone(),
+            expr: expr.to_owned(),
+            passed,
+            actual,
+            message: assertion.message.clone(),
+        });
+    }
+    let passed = results.iter().all(|r| r.passed);
+    Ok(GateReport { passed, results })
+}
+
+fn derive_assertion_input(output: &ToolOutput) -> serde_json::Value {
+    if let Some(structured) = &output.structured {
+        return structured.clone();
+    }
+    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&output.text) {
+        return parsed;
+    }
+    serde_json::Value::String(output.text.clone())
+}
+
+fn is_jq_truthy(val: &serde_json::Value) -> bool {
+    !matches!(
+        val,
+        serde_json::Value::Bool(false) | serde_json::Value::Null
+    )
+}
+
+#[cfg(feature = "json-data")]
+fn eval_assertion_expr(
+    input_value: &serde_json::Value,
+    name: &str,
+    expr: &str,
+) -> ToolResult<(bool, serde_json::Value)> {
+    use jaq_core::load::{Arena, File, Loader};
+    use jaq_core::{data, unwrap_valr, Compiler, Ctx, Vars};
+    use jaq_json::Val;
+
+    let raw_json = serde_json::to_string(input_value)
+        .map_err(|e| ToolError::Execution(format!("assertion JSON serialize error: {e}")))?;
+    let jaq_input: Val = serde_json::from_str(&raw_json)
+        .map_err(|e| ToolError::Execution(format!("assertion jaq input error: {e}")))?;
+
+    let arena = Arena::default();
+    let defs = jaq_core::defs()
+        .chain(jaq_std::defs())
+        .chain(jaq_json::defs());
+    let loader = Loader::new(defs);
+    let modules = loader
+        .load(
+            &arena,
+            File {
+                path: (),
+                code: expr,
+            },
+        )
+        .map_err(|errs| {
+            ToolError::InvalidInput(format!(
+                "invalid jq syntax in assertion `{name}` (`{expr}`): {errs:?}"
+            ))
+        })?;
+
+    let funs = jaq_core::funs()
+        .chain(jaq_std::funs())
+        .chain(jaq_json::funs());
+    let filter = Compiler::default()
+        .with_funs(funs)
+        .compile(modules)
+        .map_err(|errs| {
+            ToolError::InvalidInput(format!(
+                "invalid jq expression in assertion `{name}` (`{expr}`): {errs:?}"
+            ))
+        })?;
+
+    let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new([]));
+    let mut outputs = Vec::new();
+    for item in filter.id.run((ctx, jaq_input)).map(unwrap_valr) {
+        let val = item.map_err(|e| {
+            ToolError::Execution(format!("assertion `{name}` (`{expr}`) runtime error: {e}"))
+        })?;
+        outputs.push(jaq_val_to_serde(&val));
+    }
+
+    match outputs.len() {
+        0 => Ok((false, serde_json::Value::Null)),
+        1 => {
+            let val = outputs
+                .into_iter()
+                .next()
+                .unwrap_or(serde_json::Value::Null);
+            Ok((is_jq_truthy(&val), val))
+        }
+        _ => {
+            let passed = outputs.iter().all(is_jq_truthy);
+            Ok((passed, serde_json::Value::Array(outputs)))
+        }
+    }
+}
+
+#[cfg(feature = "json-data")]
+fn jaq_val_to_serde(val: &jaq_json::Val) -> serde_json::Value {
+    use jaq_json::Val;
+    match val {
+        Val::Null => serde_json::Value::Null,
+        Val::Bool(b) => serde_json::Value::Bool(*b),
+        Val::Num(n) => {
+            let s = n.to_string();
+            serde_json::from_str::<serde_json::Value>(&s).unwrap_or(serde_json::Value::String(s))
+        }
+        Val::TStr(bytes) | Val::BStr(bytes) => {
+            serde_json::Value::String(String::from_utf8_lossy(bytes).into_owned())
+        }
+        Val::Arr(items) => serde_json::Value::Array(items.iter().map(jaq_val_to_serde).collect()),
+        Val::Obj(map) => {
+            let mut obj = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map.iter() {
+                let key = match k {
+                    Val::TStr(b) | Val::BStr(b) => String::from_utf8_lossy(b).into_owned(),
+                    other => other.to_string(),
+                };
+                obj.insert(key, jaq_val_to_serde(v));
+            }
+            serde_json::Value::Object(obj)
+        }
+    }
+}
+
+#[cfg(not(feature = "json-data"))]
+fn eval_assertion_expr(
+    input_value: &serde_json::Value,
+    name: &str,
+    expr: &str,
+) -> ToolResult<(bool, serde_json::Value)> {
+    let trimmed = expr.trim();
+    if let Some((lhs, rhs)) = split_logical_op(trimmed, " or ") {
+        let (lp, lv) = eval_assertion_expr(input_value, name, lhs)?;
+        if lp {
+            return Ok((true, lv));
+        }
+        return eval_assertion_expr(input_value, name, rhs);
+    }
+    if let Some((lhs, rhs)) = split_logical_op(trimmed, " and ") {
+        let (lp, _) = eval_assertion_expr(input_value, name, lhs)?;
+        if !lp {
+            return Ok((false, serde_json::Value::Bool(false)));
+        }
+        return eval_assertion_expr(input_value, name, rhs);
+    }
+
+    for op in ["==", "!=", "<=", ">=", "<", ">"] {
+        if let Some((lhs, rhs)) = split_comparison_op(trimmed, op) {
+            let left_val = resolve_fallback_lhs(input_value, lhs.trim(), name, trimmed)?;
+            let right_val =
+                serde_json::from_str::<serde_json::Value>(rhs.trim()).map_err(|_| {
+                    ToolError::InvalidInput(format!(
+                        "invalid literal `{}` in assertion `{name}` (`{trimmed}`)",
+                        rhs.trim()
+                    ))
+                })?;
+            let passed = match op {
+                "==" => left_val == right_val,
+                "!=" => left_val != right_val,
+                "<=" | ">=" | "<" | ">" => {
+                    let (Some(lf), Some(rf)) = (left_val.as_f64(), right_val.as_f64()) else {
+                        return Ok((false, serde_json::Value::Bool(false)));
+                    };
+                    match op {
+                        "<=" => lf <= rf,
+                        ">=" => lf >= rf,
+                        "<" => lf < rf,
+                        ">" => lf > rf,
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            return Ok((passed, serde_json::Value::Bool(passed)));
+        }
+    }
+
+    let val = resolve_fallback_lhs(input_value, trimmed, name, trimmed)?;
+    Ok((is_jq_truthy(&val), val))
+}
+
+#[cfg(not(feature = "json-data"))]
+fn split_logical_op<'a>(expr: &'a str, needle: &str) -> Option<(&'a str, &'a str)> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let bytes = expr.as_bytes();
+    let nlen = needle.len();
+    for (idx, ch) in expr.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if !in_quotes
+            && idx + nlen <= bytes.len()
+            && expr.is_char_boundary(idx + nlen)
+            && &expr[idx..idx + nlen] == needle
+        {
+            return Some((&expr[..idx], &expr[idx + nlen..]));
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "json-data"))]
+fn split_comparison_op<'a>(expr: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let bytes = expr.as_bytes();
+    let olen = op.len();
+    for (idx, ch) in expr.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_quotes {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            continue;
+        }
+        if !in_quotes
+            && idx + olen <= bytes.len()
+            && expr.is_char_boundary(idx + olen)
+            && &expr[idx..idx + olen] == op
+        {
+            // Avoid matching `<` or `>` inside `<=` / `>=`.
+            if olen == 1 && bytes.get(idx + 1) == Some(&b'=') {
+                continue;
+            }
+            return Some((&expr[..idx], &expr[idx + olen..]));
+        }
+    }
+    None
+}
+
+#[cfg(not(feature = "json-data"))]
+fn resolve_fallback_lhs(
+    root: &serde_json::Value,
+    lhs: &str,
+    name: &str,
+    full_expr: &str,
+) -> ToolResult<serde_json::Value> {
+    if lhs == "type" {
+        let kind = match root {
+            serde_json::Value::Null => "null",
+            serde_json::Value::Bool(_) => "boolean",
+            serde_json::Value::Number(_) => "number",
+            serde_json::Value::String(_) => "string",
+            serde_json::Value::Array(_) => "array",
+            serde_json::Value::Object(_) => "object",
+        };
+        return Ok(serde_json::Value::String(kind.to_owned()));
+    }
+    if lhs == "." {
+        return Ok(root.clone());
+    }
+    let Some(rest) = lhs.strip_prefix('.') else {
+        return Err(ToolError::InvalidInput(format!(
+            "unsupported assertion expression in `{name}` (`{full_expr}`); enable `json-data` feature for full jq syntax"
+        )));
+    };
+    let mut current = root;
+    for segment in rest.split('.') {
+        if segment.is_empty()
+            || !segment
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(ToolError::InvalidInput(format!(
+                "invalid field path `{lhs}` in assertion `{name}` (`{full_expr}`)"
+            )));
+        }
+        current = current.get(segment).unwrap_or(&serde_json::Value::Null);
+    }
+    Ok(current.clone())
 }
 
 /// Discovers validated, secret-stripped `.ferkit/recipes/*.json` files under `root`.
@@ -664,6 +1061,13 @@ pub fn discover_project_recipes(root: &Path, registry: &ToolRegistry) -> Vec<Pro
         .collect()
 }
 
+fn trim_optional_string(opt: Option<String>) -> Option<String> {
+    opt.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRecipe> {
     let file = fs::File::open(path).ok()?;
     let mut buf = Vec::new();
@@ -703,6 +1107,20 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         return None;
     }
 
+    let mut clean_assertions = Vec::with_capacity(raw.assert.len());
+    for assertion in raw.assert {
+        let name = assertion.name.trim();
+        let expr = assertion.expr.trim();
+        if name.is_empty() || expr.is_empty() {
+            return None;
+        }
+        clean_assertions.push(RecipeAssertion {
+            name: name.to_owned(),
+            expr: expr.to_owned(),
+            message: trim_optional_string(assertion.message),
+        });
+    }
+
     let mut clean_steps = Vec::with_capacity(parsed_steps.len());
     let mut step_ids = Vec::with_capacity(parsed_steps.len());
     let mut clean_args = Vec::with_capacity(parsed_steps.len());
@@ -730,14 +1148,14 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         .and_then(|s| s.to_str())
         .unwrap_or("recipe")
         .to_owned();
-    let name = raw
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or(fallback_name);
+    let name = trim_optional_string(raw.name).unwrap_or(fallback_name);
     let recipe_expr = Pipeline::from_steps(clean_steps).to_recipe_string();
+    let inputs = raw.inputs.map(|spec| RecipeInputSpec {
+        kind: spec.kind.trim().to_owned(),
+        description: trim_optional_string(spec.description),
+        left: trim_optional_string(spec.left),
+        right: trim_optional_string(spec.right),
+    });
 
     Some(ProjectRecipe {
         name,
@@ -745,5 +1163,9 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         steps: step_ids,
         step_args: clean_args,
         recipe_expr,
+        description: trim_optional_string(raw.description),
+        when_to_use: trim_optional_string(raw.when_to_use),
+        inputs,
+        assertions: clean_assertions,
     })
 }

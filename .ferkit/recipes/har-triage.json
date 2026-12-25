@@ -1,5 +1,11 @@
 {
   "name": "har-triage",
+  "description": "Scrub authorization headers, cookies, and tokens from a HAR capture, then summarize slowest requests and HTTP status counts",
+  "when_to_use": "Before sharing browser/proxy network captures in bug reports, tickets, or AI debugging prompts",
+  "inputs": {
+    "kind": "single",
+    "description": "Browser or proxy HAR JSON capture file"
+  },
   "steps": [
     "har-sanitize",
     "har-sanitize"

@@ -1,5 +1,11 @@
 {
   "name": "json-to-rust-types",
+  "description": "Repair malformed JSON or JSON5 payloads and generate typed Rust serde structs (or override target for TS/Go/Zod)",
+  "when_to_use": "Turning API responses, webhook samples, or LLM JSON5 outputs into strongly typed data models",
+  "inputs": {
+    "kind": "single",
+    "description": "JSON, JSON5, or loosely formatted object/array payload"
+  },
   "steps": [
     "json-repair",
     "json-schema-gen"
