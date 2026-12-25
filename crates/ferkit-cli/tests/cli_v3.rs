@@ -200,3 +200,48 @@ fn cli_v3_recipes_run_secret_leak_gate_and_pipe_inline_assert() {
     assert_eq!(pipe_json["ok"], false);
     assert_eq!(pipe_json["gate"]["passed"], false);
 }
+
+#[test]
+fn cli_v3_open_dry_run_outputs_planned_gui_args_json() {
+    let tmp = tempfile::tempdir().expect("create open tempdir");
+    let file_a = tmp.path().join("a.yaml");
+    let file_b = tmp.path().join("b.yaml");
+    fs::write(&file_a, "openapi: 3.0.3\n").expect("write a.yaml");
+    fs::write(&file_b, "openapi: 3.0.3\n").expect("write b.yaml");
+
+    let out = ferkit_bin()
+        .args([
+            "open",
+            "openapi-diff",
+            "-f",
+            file_a.to_str().unwrap(),
+            "--right-file",
+            file_b.to_str().unwrap(),
+            "--dry-run",
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run ferkit open --dry-run");
+    assert!(
+        out.status.success(),
+        "ferkit open --dry-run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let payload: Value = serde_json::from_slice(&out.stdout).expect("parse open json");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["dry_run"], true);
+    let args: Vec<&str> = payload["args"]
+        .as_array()
+        .expect("args array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(args.contains(&"--tool"));
+    assert!(args.contains(&"openapi-diff"));
+    assert!(args.contains(&"-f"));
+    assert!(args.contains(&file_a.to_str().unwrap()));
+    assert!(args.contains(&"--right-file"));
+    assert!(args.contains(&file_b.to_str().unwrap()));
+}
