@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-**面向人类开发者与 AI Coding Agent 的离线、零依赖、确定性 Rust 工具箱与可版本化管道引擎**（One offline Rust engine, shared by humans and AI Coding Agents）。
+**面向 AI Coding Agent 的离线隐私气闸（Privacy Airlock）、确定性验证门禁、30 MiB 零依赖重型工具手与 120 Hz 视觉检视器** — 底层由 162 个纯 Rust 离线工具驱动。
 
 **MIT / Apache-2.0 开源 · macOS / Windows / Linux · `#![forbid(unsafe_code)]` · 100% 离线零遥测 · CLI + MCP + GPUI 三形态**
 
@@ -10,28 +10,30 @@
   <img src="./assets/screenshots/01-openapi-diff-dark.png" alt="FerKit GPUI 桌面端 — OpenAPI 3.0 破坏性变更对比（暗色主题）" width="900" />
 </p>
 
-## 为什么在 AI 时代还需要 FerKit？
+## 为什么在 AI Agent 时代需要 FerKit？
 
-1. **Offline Secret Boundary（离线敏感边界）**：`.env`、HAR 抓包、JWT、X.509 证书、PII 日志/CSV、PDF 100% 本地离线处理并启用 `zeroize` 内存擦除，敏感数据无需贴网页工具，也无需喂给云端模型。
-2. **Deterministic Hands for AI Agents（AI Agent 的确定性双手）**：通过单文件二进制为 Claude Code / Cursor / Codex 提供字节级确定性能力（`ferkit mcp --mode router` 仅暴露 **6 个元工具**省 95%+ 上下文、`PathSandbox` 最小权限读写、官方 Skill [`skills/ferkit/SKILL.md`](./skills/ferkit/SKILL.md)、团队共享 [`.ferkit/recipes/`](./.ferkit/recipes/)），替代 Agent 反复手写脆弱的临时 Python/Node 脚本。
-3. **Native Speed, Zero Runtime Deps（原生速度、零运行时依赖）**：纯 Rust CLI（**30 MiB**）+ 120 Hz GPUI 桌面端（**50 MiB**），支持 10 万行 CSV/Diff、多文件拖拽与专用交互视图，无需安装 Python、Node、`jq` 或 ImageMagick。
+1. **Offline Privacy Airlock + 原生 Hooks（离线隐私气闸与拦截钩子）**：通过 AES-256-GCM 本地密钥库与 `zeroize` 内存擦除，将 `.env*`、`*.har`、`*.pem`、`*.key` 与 PII 日志中的敏感凭证确定性封存为 `__FK_<KIND>_<NN>__` 占位符（`ferkit_airlock_seal` / `ferkit_airlock_apply` + `ferkit airlock`）；配合原生 `PreToolUse`、`UserPromptSubmit` 与 `git pre-commit` 钩子（`ferkit hook`），自动拦截直读或误贴，确保**原始密钥在整个「读取 → 编辑 → 写回」闭环中永不进入 LLM 上下文**。
+2. **Executable Deterministic Gates & SARIF Scan（可执行确定性门禁与仓库扫描）**：支持 [`.ferkit/recipes/*.json`](./.ferkit/recipes/) v2 配方（**9 个开箱即用配方**，含 `openapi-breaking-gate` 与 `secret-leak-gate`）内置 `assert` 断言规则，MCP 返回结构化 `gate: { passed, results }`，CLI/CI 失败返回 **退出码 `3`**；同时提供仓库级 `ferkit scan` 输出 GitHub Code Scanning **SARIF 2.1.0** 报告。
+3. **30 MiB 零依赖重型工具手（162 个离线工具）**：单个 **30 MiB** 纯 Rust 二进制为 Claude Code、Cursor、Codex、Claude Desktop 提供字节级确定性能力（`ferkit setup --client ... --with-hooks` 一键接入、`ferkit mcp --mode router` 仅暴露 **8 个紧凑元工具**对比 167 个全量工具省 95%+ 上下文、`PathSandbox` 最小权限沙盒），无需安装 Python、Node、`jq` 或 ImageMagick。
+4. **120 Hz 视觉检视器无缝交接（`ferkit open`）**：直接从 CLI 或 Agent 会话一键将自动识别格式的文件、双栏 OpenAPI/代码 Diff、10 万行 CSV 或项目配方交接至 **50 MiB** 120 Hz GPUI 桌面端进行可视化审阅。
 
 ### 能力边界：FerKit 做什么 vs. 交给 LLM 做什么
 
 | 维度 | 交给 **FerKit** | 交给 **LLM 推理** |
 | :--- | :--- | :--- |
-| **本地敏感数据**（`.env`、HAR、JWT、证书、PII 日志/CSV、PDF） | 100% 离线脱敏、扫描与检视，确保原文不外泄 | 解读*已脱敏*后的摘要、告警或报错模式 |
+| **本地敏感文件**（`.env*`、`*.har`、`*.pem`、`*.key`、PII 日志/CSV、PDF） | AES-256-GCM 气闸封存为 `__FK_<KIND>_<NN>__`、Hook 拦截直读、本地原子解封写盘 | 在*已封存文本*上安全编辑与推理，全程零接触原始密钥 |
+| **可执行验证门禁与密钥扫描** | 执行 `.ferkit/recipes/*.json` v2 `assert` 门禁与 `ferkit scan`（SARIF 2.1.0，退出码 `3`） | 排查门禁失败原因并实施代码或契约修复 |
 | **字节级确定性转换**（Base64/URL/Hex、哈希、HMAC、JSON5 修复、`jq`） | 严格遵循 RFC 的确定性输出，零幻觉 | 判断*应该用哪个*工具或查询表达式 |
-| **多步骤可复现管道** | 一键执行版本化的 [`.ferkit/recipes/*.json`](./.ferkit/recipes/) 配方链 | 按业务需求编写、审查或组合新配方 |
-| **结构化与二进制文件**（OpenAPI YAML、CSV/Excel/Parquet、PDF、图像） | 零依赖原生 Rust 解析、Diff 与数据画像 | 解释变更的业务影响或异常根因 |
+| **结构化与二进制文件**（OpenAPI YAML、CSV/Excel/Parquet、PDF、图像） | 30 MiB 零依赖原生 Rust 解析、Diff 与数据画像 | 解释变更的业务影响或异常根因 |
+| **复杂可视化检视** | 通过 `ferkit open` 无缝交接给 120 Hz GPUI 桌面端 | 总结结论并提出下一步方案 |
 | **联网与开放式语义任务** | 刻意不做（严格离线，永不发起外网请求） | 架构设计、代码重构、文案写作、联网调研 |
 
-> 完整的能力边界说明、MCP/CLI 集成策略与 8 个内置配方手册请见 [Agent 集成与配方指南（`docs/AGENT_GUIDE.md`）](./docs/AGENT_GUIDE.md) 及 [官方 Agent Skill（`skills/ferkit/SKILL.md`）](./skills/ferkit/SKILL.md)。
+> 完整的 Privacy Airlock 工作流、Hooks 配置、MCP/CLI 集成策略与 9 个内置配方手册请见 [Agent 集成、气闸与配方指南（`docs/AGENT_GUIDE.md`）](./docs/AGENT_GUIDE.md) 及 [官方 Agent Skill（`skills/ferkit/SKILL.md`）](./skills/ferkit/SKILL.md)。
 
 ### 单一核心引擎（`ferkit-core`），三种原生形态
 
-- **Unix 管道友好的 CLI（`ferkit`）**：支持 `stdin`/`stdout`（含原始二进制字节管道，如 `qr-generate --raw-binary | qr-decode`）、`-n`/`--no-newline`、可重复 `-f`/`--file` 多文件与目录输入及 64 KiB 流式读取、`--right`/`--right-file` 双栏对比输入、`-O`/`--out <FILE>`、`--raw-binary`、`ferkit pipe`（支持双栏工具起头与步骤间自动透传二进制附件）、`ferkit recipes list|run`（`-o` 覆盖、`--opt-env` 环境变量注入密钥）、`ferkit detect -f <file> --apply`、`ferkit mcp print-config`、Shell 补全（`zsh|bash|fish`）、`--output json` 与 `FERKIT_LOG=info|debug`。
-- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 或零依赖本地 Streamable HTTP（`--http 127.0.0.1:8787`，仅回环绑定 + `Origin` 校验 + session 数量上限）暴露全部 **162 个原子工具 + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes`（共 165 个工具）**；支持 **`--mode router`**（仅 **6 个元工具**）、**`--profile <core|web|crypto|data|docs|minimal|full>`**、**`--categories`**、**`PathSandbox`**（默认零本地读盘；按需启用 `--allow-dir` 只读白名单与 `--allow-write-dir` 原子写盘并返回 SHA-256）、`.ferkit/recipes/` 接入 MCP `prompts/list` & `prompts/get`、`_meta.progressToken` 进度通知、非阻塞 `notifications/cancelled`、`EmbeddedResource` + 去重 `ImageContent`，以及 `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex`。
+- **Unix 管道友好的 CLI（`ferkit`）**：支持 `ferkit setup` 一键接入 Agent、`ferkit airlock seal|unseal|inspect|purge`、`ferkit hook install|check-tool-use|check-prompt|pre-commit`、`ferkit scan`（text/JSON/SARIF 2.1.0，退出码 `3`）、`ferkit open`（CLI/Agent → GPUI 视觉交接，省略工具名时通过 `SmartDetector` 自动识别）、`ferkit recipes list|run`（v2 `assert` 门禁与退出码 `3`、`--assert`、`--no-assert`、`-o` 覆盖、`--opt-env` 注入密钥）、`ferkit pipe`（双栏起头与二进制透传）、`ferkit detect -f <file> --apply`、`stdin`/`stdout` 原始二进制管道、可重复 `-f`/`--file` 多文件与目录输入、`--right`/`--right-file`、`-O`/`--out <FILE>`、`--raw-binary`、`ferkit mcp print-config`、Shell 补全（`zsh|bash|fish`）、`--output json` 与 `FERKIT_LOG=info|debug`。
+- **AI Coding Agent 原生 MCP Server（`ferkit mcp`）**：基于 JSON-RPC 2.0 `stdio` 或零依赖本地 Streamable HTTP（`--http 127.0.0.1:8787`，仅回环绑定 + `Origin` 校验 + session 数量上限）暴露全部 **162 个原子工具 + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes` + `ferkit_airlock_seal` + `ferkit_airlock_apply`（共 167 个工具）**；支持 **`--mode router`**（仅 **8 个紧凑元工具**，含 JSON 对象 `overrides`、`assertions`、`gate: { passed, results }` 与零泄漏气闸）、**`--profile <core|web|crypto|data|docs|minimal|full>`**、**`--categories`**、**`PathSandbox`**（默认零本地读盘；按需启用 `--allow-dir` 只读白名单与 `--allow-write-dir` 原子写盘并返回 SHA-256）、`.ferkit/recipes/` 接入 MCP `prompts/list` & `prompts/get`、`_meta.progressToken` 进度通知、非阻塞 `notifications/cancelled`、`EmbeddedResource` + 去重 `ImageContent`，以及 `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex|generic`。
 - **GPUI + GPUI Kit 1.1 桌面端（`ferkit-gui`）**：支持 **5 语言**（中/繁/英/日/韩）与跨语言模糊搜索、设置面板（`Cmd+,`/`Ctrl+,`）、星标收藏（`★`）与最近使用、独立多标签缓冲区与 **LRU 结果缓存回收**（保留最近 3 个活跃标签）、**脱敏本地执行历史回放**（30 条，一键升格为 Pipeline 步骤）、**19 个双栏对比视图**与原生虚拟滚动 Diff、智能 **Swap & Flip**、文件拖拽与多文件附件条及后台二进制智能识别、**专用交互视图**（压缩包目录树与提取、目录对比树、重复文件组、PDF 翻页、大 Markdown 分块目录、调色板、图像对比滑块/裁剪/水印、正则捕获组表、Cron 构建器、十六进制对比、结构化 Diff Breaking 筛选、实时按键捕获、虚拟化 JSON 树、10 万行 CSV 表格）、自动加载 `.ferkit/recipes/*.json` 的可视化 Pipeline 编排器、亮暗主题与零轮询全局热键剪贴板识别。
 
 ## 桌面端实景展示（Desktop Showcase）
@@ -44,20 +46,25 @@
 
 ## 快速上手
 
-### 1. 官方 Agent Skill、开箱即用 `.ferkit/recipes/` 与 MCP Router
+### 1. 一键接入 Agent、隐私气闸、原生 Hooks 与确定性门禁
 
-将 [`skills/ferkit`](./skills/ferkit/SKILL.md) 复制或软链到你的 Agent 技能目录（如 `.claude/skills/ferkit`、`.cursor/skills/ferkit` 或工作区 skills 目录），并以渐进式 **Router 模式**（仅 6 个元工具）挂载 FerKit MCP：
+一条命令完成 Claude Code、Cursor、Codex 或 Claude Desktop 接入 — 自动配置 **8 元工具 MCP Router 模式**、[`skills/ferkit/SKILL.md`](./skills/ferkit/SKILL.md)、`PathSandbox` 与可选隐私拦截钩子：
 
 ```bash
-# 一键生成各客户端配置（claude-code | claude-desktop | cursor | codex | generic）
-ferkit mcp print-config \
+# 一键接入（claude-code | cursor | codex | claude-desktop）
+ferkit setup \
   --client claude-code \
-  --mode router \
+  --dir . \
+  --with-hooks \
   --allow-dir ./fixtures \
-  --allow-write-dir ./tmp/ferkit-out \
-  --recipes-dir .
+  --allow-write-dir ./tmp/ferkit-out
 
-# 或启动本地 Streamable HTTP MCP（仅回环绑定 + Origin 校验防 DNS 重绑定）
+# 或单独安装 PreToolUse / UserPromptSubmit / git pre-commit 钩子
+ferkit hook install --client claude-code --dir .
+ferkit hook install --client git-pre-commit --dir .
+
+# 或输出原始 MCP 配置 / 启动本地 Streamable HTTP MCP
+ferkit mcp print-config --client claude-code --mode router --allow-dir ./fixtures --allow-write-dir ./tmp/ferkit-out --recipes-dir .
 ferkit mcp --http 127.0.0.1:8787 --mode router --recipes-dir .
 ```
 
@@ -72,26 +79,33 @@ ferkit mcp --http 127.0.0.1:8787 --mode router --recipes-dir .
 }
 ```
 
-直接通过 CLI、CI、GPUI 或 MCP（`ferkit_list_recipes` / `ferkit_pipeline`）运行仓库内置的 **8 个项目级配方**（[`.ferkit/recipes/`](./.ferkit/recipes/)）：
+在 CLI、CI 或 MCP 中直接使用**可逆隐私气闸**、**可执行配方门禁**、**仓库 SARIF 扫描**与 **120 Hz 视觉交接**：
 
 ```bash
-# 查看仓库内置的全部 8 个开箱即用配方
+# 将密钥封存为 __FK_<KIND>_<NN>__ 占位符（AES-256-GCM 本地库），编辑完成后本地解封写盘
+ferkit airlock seal -f .env.local --dotenv-keys --include-pii -O .env.sealed
+ferkit airlock unseal -f .env.sealed --session <ID> -O .env.local
+ferkit airlock inspect --session <ID>
+ferkit airlock purge --session <ID>
+
+# 查看并运行仓库内置的全部 9 个 v2 项目级配方（门禁失败返回退出码 3）
 ferkit recipes list --dir .
-
-# 脱敏 HAR 抓包中的认证头/Cookie，并汇总慢请求与状态码分布
-ferkit recipes run har-triage -f capture.har
-
-# 按 .env 键名脱敏转 JSON、二次扫描脱敏内嵌凭证并按键排序输出
-ferkit recipes run env-security-audit -f .env.local -O env-audit.json
-
-# 对比新旧 OpenAPI 3.x 规范，提取 Breaking Changes 及计数用于 CI/PR 门禁
 ferkit recipes run openapi-breaking-gate -f openapi-v1.yaml --right-file openapi-v2.yaml
-
-# 容错修复 JSON/JSON5 并推导 Rust serde 结构体（或按需切换 TS/Go/Zod）
+ferkit recipes run secret-leak-gate -f config.json
+ferkit recipes run har-triage -f capture.har -o 1.strip_bodies=false
+ferkit recipes run env-security-audit -f .env.local -O env-audit.json
 ferkit recipes run json-to-rust-types -f payload.json5 -o target=typescript -o root_name=ApiResponse
+
+# 仓库级密钥扫描，输出 GitHub Code Scanning SARIF 2.1.0（发现问题返回退出码 3）
+ferkit scan . --format sarif -O ferkit-secrets.sarif
+
+# 交接至 120 Hz GPUI 视觉检视器（省略工具名时由 SmartDetector 自动识别）
+ferkit open -f capture.har
+ferkit open openapi-diff -f openapi-v1.yaml --right-file openapi-v2.yaml
+ferkit open --recipe env-security-audit --recipes-dir . -f .env.local
 ```
 
-> 全部 8 个配方（`har-triage`、`env-security-audit`、`openapi-breaking-gate`、`json-to-rust-types`、`log-incident-triage`、`csv-clean-profile`、`payload-decode-format`、`doc-sanitize`）的详细用法与示例见 [`docs/AGENT_GUIDE.md`](./docs/AGENT_GUIDE.md)。涉及密钥的参数请始终通过 `--opt-env [step|tool-id.]key=ENV_VAR` 注入，避免落入 shell 历史或 Git。
+> 全部 **9 个 v2 配方**（`secret-leak-gate`、`openapi-breaking-gate`、`har-triage`、`env-security-audit`、`json-to-rust-types`、`log-incident-triage`、`csv-clean-profile`、`payload-decode-format`、`doc-sanitize`）的详细用法见 [`docs/AGENT_GUIDE.md`](./docs/AGENT_GUIDE.md)。支持 `--assert <EXPR>` / `--no-assert` 定制门禁断言；涉及密钥的参数请始终通过 `--opt-env [step|tool-id.]key=ENV_VAR` 注入，避免落入 shell 历史或 Git。
 >
 > 若使用 `--mode all`，可通过 `--profile <core|web|crypto|data|docs|minimal|full>` 或 `--categories <slugs>` 裁剪暴露范围。MCP 默认单工作线程，需并行执行可传 `--jobs 4`（1–8；待处理队列上限 32，繁忙时返回 `-32000`）。
 
@@ -119,8 +133,8 @@ cargo run -p ferkit-cli -- run json-schema-gen -o target=rust-serde -o root_name
 # 64KB 常量内存流式计算大文件 SHA-256 / 国密 SM3，使用 -n 抑制尾部换行
 cargo run -p ferkit-cli -- -n run hash --file ./Cargo.lock -o algorithm=sha256
 
-# 本地生成并校验 Stripe Webhook 签名头（常量时间比对）
-cargo run -p ferkit-cli -- run webhook-verify -o provider=stripe -o secret=whsec_test_123 \
+# 本地校验 Stripe Webhook 签名头（常量时间比对，通过环境变量注入密钥）
+cargo run -p ferkit-cli -- run webhook-verify -o provider=stripe --opt-env secret=STRIPE_WEBHOOK_SECRET \
   '{"id":"evt_1","type":"checkout.session.completed"}'
 
 # 生成二维码 PNG 并直接写出二进制文件，或以原始二进制字节直出 stdout
@@ -254,11 +268,11 @@ ferkit/
 ├── rustfmt.toml                # 统一 Rust 格式化规范
 ├── deny.toml                   # cargo-deny 许可证/来源/重复依赖策略
 ├── .cargo/audit.toml           # cargo-audit 忽略策略（仅离线/未维护提示）
-├── .ferkit/recipes/            # 8 个开箱即用的版本化项目级配方（*.json）
+├── .ferkit/recipes/            # 9 个开箱即用的版本化 v2 项目级配方（*.json，支持 assert 门禁）
 ├── skills/ferkit/SKILL.md      # 官方 Agent Skill（Claude Code / Cursor / Codex / Antigravity）
 ├── docs/
 │   ├── README.md               # 文档目录
-│   ├── AGENT_GUIDE.md          # Agent 能力边界、MCP/CLI/Skill 协作与内置配方手册
+│   ├── AGENT_GUIDE.md          # 隐私气闸、Hooks、MCP/CLI/Skill 协作与 9 配方手册
 │   └── RELEASE.md              # 发版演练、签名钩子与包管理器清单更新指南
 ├── CONTRIBUTING.md             # 5 分钟新增一个工具的开发指南
 ├── SECURITY.md                 # 离线安全边界与漏洞私下报告流程
@@ -286,7 +300,7 @@ ferkit/
     │       ├── image_design/   # ImageDesign 工具
     │       ├── file_docs/      # FileDocs 工具
     │       ├── samples.rs / util.rs / mod.rs
-    ├── ferkit-cli/             # `ferkit` 命令行 + 模块化 `src/mcp/`（10 子模块：router、profile、PathSandbox、Streamable HTTP）+ `ferkit completions`
+    ├── ferkit-cli/             # `ferkit` 命令行（`setup`/`airlock`/`hook`/`scan`/`open`/`recipes`/`pipe`）+ 模块化 `src/mcp/`（8 元工具 router、profile、PathSandbox、Streamable HTTP）+ `ferkit completions`
     ├── ferkit-gpui/            # `ferkit-gui` GPUI 桌面应用（模块化 workspace / 收藏夹 / 多标签 LRU 隔离 / 双栏原生 Diff / 专用交互视图 / Pipeline 画布 / Headless 测试 / 5 语言 YAML）
     └── ferkit-bench/           # Criterion 基准套件（覆盖 11 大类代表工具、SmartDetector 64 KiB 采样与 Pipeline 串联）
 ```

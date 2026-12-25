@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-**An offline, zero-dependency, deterministic Rust toolbox and versionable pipeline engine — shared by human developers and AI Coding Agents.**
+**The Offline Privacy Airlock, Deterministic Verification Gatekeeper, 30 MiB Zero-Dependency Heavy Hands, and 120 Hz Visual Inspector for AI Coding Agents** — powered by 162 offline Rust tools.
 
 **MIT / Apache-2.0 · macOS / Windows / Linux · `#![forbid(unsafe_code)]` · 100% Offline, Zero Telemetry · CLI + MCP Server + GPUI Desktop**
 
@@ -10,28 +10,30 @@
   <img src="./assets/screenshots/01-openapi-diff-dark.png" alt="FerKit GPUI Desktop — OpenAPI 3.0 Breaking-Change Diff (Dark)" width="900" />
 </p>
 
-## Why FerKit in the AI Era?
+## Why FerKit in the AI Agent Era?
 
-1. **Offline Secret Boundary**: Process `.env`, HAR captures, JWTs, X.509 certificates, PII logs/CSVs, and PDFs 100% locally with `zeroize` key wiping — sensitive data never touches a web tool or cloud LLM.
-2. **Deterministic Hands for AI Agents**: Give Claude Code, Cursor, and Codex byte-exact local execution from one binary (`ferkit mcp --mode router` exposes just **6 meta-tools** to cut context tokens by >95%, least-privilege `PathSandbox`, official Agent Skill [`skills/ferkit/SKILL.md`](./skills/ferkit/SKILL.md), and versioned [`.ferkit/recipes/`](./.ferkit/recipes/)), replacing brittle one-off Python/Node scripts.
-3. **Native Speed, Zero Runtime Deps**: Single pure-Rust CLI (**30 MiB**) + 120 Hz GPUI desktop app (**50 MiB**) handling 100K-row CSV/Diffs, multi-file drag-and-drop, and dedicated interactive views — no Python, Node, `jq`, or ImageMagick required.
+1. **Offline Privacy Airlock + Native Hooks**: Deterministically seal secrets in `.env*`, `*.har`, `*.pem`, `*.key`, and PII logs into `__FK_<KIND>_<NN>__` tokens backed by an AES-256-GCM local vault with `zeroize` key wiping (`ferkit_airlock_seal` / `ferkit_airlock_apply` + `ferkit airlock`). Native `PreToolUse`, `UserPromptSubmit`, and `git pre-commit` hooks (`ferkit hook`) block accidental secret reads/pastes and redirect agents through the Airlock so **raw secrets never enter LLM context across the entire read → edit → write loop**.
+2. **Executable Deterministic Gates & SARIF Scan**: Run version-controlled [`.ferkit/recipes/*.json`](./.ferkit/recipes/) v2 pipelines (**9 bundled recipes**, including `openapi-breaking-gate` and `secret-leak-gate`) with declarative `assert` rules that return structured `gate: { passed, results }` in MCP and **exit code `3`** in CLI/CI — alongside repo-wide `ferkit scan` outputting GitHub Code Scanning **SARIF 2.1.0**.
+3. **30 MiB Zero-Dependency Heavy Binary & Data Hands**: Give Claude Code, Cursor, Codex, and Claude Desktop byte-exact local execution across **162 offline tools** from a single **30 MiB** pure-Rust binary (`ferkit setup --client ... --with-hooks` one-command onboarding, `ferkit mcp --mode router` exposing just **8 compact meta-tools** to cut context tokens by >95% vs. 167 full tools, and least-privilege `PathSandbox`) — no Python, Node, `jq`, or ImageMagick required.
+4. **120 Hz Visual Inspector Handoff**: Hand off auto-detected files, two-pane OpenAPI/code diffs, 100K-row CSVs, or project recipes straight from CLI or an agent session into the **50 MiB** 120 Hz GPUI desktop inspector via `ferkit open`.
 
 ### Capability Boundary: FerKit vs. LLM Reasoning
 
 | Dimension | Hand to **FerKit** | Keep with **LLM Reasoning** |
 | :--- | :--- | :--- |
-| **Sensitive local data** (`.env`, HAR, JWT, certs, PII logs/CSV, PDF) | Sanitize, redact, and inspect 100% offline before anything enters a prompt | Interpret the *already-redacted* summary or failure pattern |
+| **Sensitive local files** (`.env*`, `*.har`, `*.pem`, `*.key`, PII logs/CSV, PDF) | Seal into `__FK_<KIND>_<NN>__` via AES-256-GCM Airlock, enforce via hooks, and unseal atomically on write | Edit and reason over the *sealed* text without ever seeing raw secrets |
+| **Verification gates & secret scans** | Evaluate `.ferkit/recipes/*.json` v2 `assert` gates and repo-wide `ferkit scan` (SARIF 2.1.0, exit code `3`) | Triage gate failures and implement the code or contract fix |
 | **Byte-exact transforms** (Base64/URL/Hex, hashes, HMAC, JSON5 repair, `jq`) | Deterministic, RFC-compliant output with zero hallucination | Choose *which* transform or query solves the problem |
-| **Multi-step workflows** | Execute reproducible, versioned [`.ferkit/recipes/*.json`](./.ferkit/recipes/) chains in one call | Author or review recipes from user intent |
-| **Structured & binary files** (OpenAPI YAML, CSV/Excel/Parquet, PDF, images) | Zero-dependency native Rust parsing, diffing, and profiling | Explain business impact of diffs or anomalies |
+| **Structured & binary files** (OpenAPI YAML, CSV/Excel/Parquet, PDF, images) | 30 MiB zero-dependency native Rust parsing, diffing, and profiling | Explain business impact of diffs or anomalies |
+| **Complex visual inspection** | Hand off to the 120 Hz GPUI app via `ferkit open` | Summarize findings and guide next steps |
 | **Networked / semantic work** | Out of scope (strictly offline by design) | Architecture, code refactoring, prose, live web research |
 
-> See [Agent Integration & Recipes Guide (`docs/AGENT_GUIDE.md`)](./docs/AGENT_GUIDE.md) and the [Official Agent Skill (`skills/ferkit/SKILL.md`)](./skills/ferkit/SKILL.md) for full integration patterns, security guardrails, and recipe documentation.
+> See [Agent Integration, Airlock & Recipes Guide (`docs/AGENT_GUIDE.md`)](./docs/AGENT_GUIDE.md) and the [Official Agent Skill (`skills/ferkit/SKILL.md`)](./skills/ferkit/SKILL.md) for full integration patterns, security guardrails, and recipe documentation.
 
 ### One Engine (`ferkit-core`), Three Native Form Factors
 
-- **Unix-pipe-friendly CLI (`ferkit`)**: `stdin`/`stdout` (including raw binary pipes like `qr-generate --raw-binary | qr-decode`), `-n`/`--no-newline`, repeatable `-f`/`--file` multi-file & directory inputs plus 64 KiB streaming reads, `--right`/`--right-file` two-pane inputs, `-O`/`--out <FILE>`, `--raw-binary`, `ferkit pipe` (supporting two-pane start & auto-chained binary attachments), `ferkit recipes list|run` (`-o` overrides, `--opt-env` secret injection), `ferkit detect -f <file> --apply`, `ferkit mcp print-config`, shell completions (`zsh|bash|fish`), structured `--output json`, and `FERKIT_LOG=info|debug`.
-- **Native MCP Server (`ferkit mcp`)**: Exposes all **162 atomic tools + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes` (165 tools total)** over JSON-RPC 2.0 `stdio` or zero-dependency local Streamable HTTP (`--http 127.0.0.1:8787`, loopback-only with `Origin` check and session cap). Supports **`--mode router`** (**6 meta-tools**), **`--profile <core|web|crypto|data|docs|minimal|full>`**, **`--categories`**, **`PathSandbox`** (zero disk reads by default; opt-in `--allow-dir` & atomic `--allow-write-dir` with SHA-256 digests), `.ferkit/recipes/` via MCP `prompts/list` & `prompts/get`, `_meta.progressToken`, non-blocking `notifications/cancelled`, `EmbeddedResource` + deduplicated `ImageContent`, and `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex`.
+- **Unix-pipe-friendly CLI (`ferkit`)**: `ferkit setup` one-command agent onboarding, `ferkit airlock seal|unseal|inspect|purge`, `ferkit hook install|check-tool-use|check-prompt|pre-commit`, `ferkit scan` (text/JSON/SARIF 2.1.0, exit code `3`), `ferkit open` (CLI/Agent → GPUI visual handoff with `SmartDetector` auto-detection), `ferkit recipes list|run` (v2 `assert` gates with exit code `3`, `--assert`, `--no-assert`, `-o` overrides, `--opt-env` secret injection), `ferkit pipe` (two-pane start & auto-chained binary attachments), `ferkit detect -f <file> --apply`, `stdin`/`stdout` raw binary pipes, repeatable `-f`/`--file` multi-file & directory inputs, `--right`/`--right-file`, `-O`/`--out <FILE>`, `--raw-binary`, `ferkit mcp print-config`, shell completions (`zsh|bash|fish`), structured `--output json`, and `FERKIT_LOG=info|debug`.
+- **Native MCP Server (`ferkit mcp`)**: Exposes all **162 atomic tools + `ferkit_pipeline` + `ferkit_detect` + `ferkit_list_recipes` + `ferkit_airlock_seal` + `ferkit_airlock_apply` (167 tools total)** over JSON-RPC 2.0 `stdio` or zero-dependency local Streamable HTTP (`--http 127.0.0.1:8787`, loopback-only with `Origin` check and session cap). Supports **`--mode router`** (**8 compact meta-tools** with JSON-object `overrides`, `assertions`, `gate: { passed, results }`, and zero-leak Airlock), **`--profile <core|web|crypto|data|docs|minimal|full>`**, **`--categories`**, **`PathSandbox`** (zero disk reads by default; opt-in `--allow-dir` & atomic `--allow-write-dir` with SHA-256 digests), `.ferkit/recipes/` via MCP `prompts/list` & `prompts/get`, `_meta.progressToken`, non-blocking `notifications/cancelled`, `EmbeddedResource` + deduplicated `ImageContent`, and `ferkit mcp print-config --client claude-code|cursor|claude-desktop|codex|generic`.
 - **Native GPUI + GPUI Kit 1.1 Desktop App (`ferkit-gui`)**: **5 locales** (`en`, `zh-CN`, `zh-TW`, `ja`, `ko`) with cross-language fuzzy search, Settings (`Cmd+,`/`Ctrl+,`), pinned favorites (`★`) & recents, isolated multi-tab buffers with **LRU cache eviction** (3 active tabs), **sanitized local execution history** (30 entries, one-click promotion to Pipeline), **19 two-pane comparison views** with virtualized native Diff, smart **Swap & Flip**, drag-and-drop with multi-file attachment strip & background binary detection, **dedicated interactive views** (archive tree, directory diff, duplicate groups, PDF pagination, large Markdown outline, color palette, image slider/crop/watermark, regex capture table, cron builder, hex diff, structured diff Breaking filter, live keycode capture, virtualized JSON tree, 100K-row CSV grid), visual Pipeline builder auto-loading `.ferkit/recipes/*.json`, dark/light themes, and event-driven global hotkey clipboard detection.
 
 ## Desktop Showcase
@@ -44,20 +46,25 @@
 
 ## Quickstart
 
-### 1. Agent Skill, Out-of-the-Box `.ferkit/recipes/` & MCP Router
+### 1. One-Command Agent Onboarding, Privacy Airlock, Hooks & Deterministic Gates
 
-Install the official Agent Skill by copying or symlinking [`skills/ferkit`](./skills/ferkit/SKILL.md) into your agent's skills directory (for example `.claude/skills/ferkit`, `.cursor/skills/ferkit`, or your workspace skills folder), then mount FerKit in progressive **Router mode** (only 6 meta-tools):
+Onboard Claude Code, Cursor, Codex, or Claude Desktop in one command — configuring **8-meta-tool MCP Router mode**, [`skills/ferkit/SKILL.md`](./skills/ferkit/SKILL.md), `PathSandbox`, and optional privacy hooks:
 
 ```bash
-# Generate ready-to-paste MCP config (claude-code | claude-desktop | cursor | codex | generic)
-ferkit mcp print-config \
+# One-command onboarding (claude-code | cursor | codex | claude-desktop)
+ferkit setup \
   --client claude-code \
-  --mode router \
+  --dir . \
+  --with-hooks \
   --allow-dir ./fixtures \
-  --allow-write-dir ./tmp/ferkit-out \
-  --recipes-dir .
+  --allow-write-dir ./tmp/ferkit-out
 
-# Or start local Streamable HTTP MCP (loopback-only with Origin validation)
+# Or install hooks standalone (PreToolUse, UserPromptSubmit, or git pre-commit)
+ferkit hook install --client claude-code --dir .
+ferkit hook install --client git-pre-commit --dir .
+
+# Or print raw MCP client JSON / start local Streamable HTTP MCP
+ferkit mcp print-config --client claude-code --mode router --allow-dir ./fixtures --allow-write-dir ./tmp/ferkit-out --recipes-dir .
 ferkit mcp --http 127.0.0.1:8787 --mode router --recipes-dir .
 ```
 
@@ -72,26 +79,33 @@ ferkit mcp --http 127.0.0.1:8787 --mode router --recipes-dir .
 }
 ```
 
-Run any of the **8 bundled project recipes** under [`.ferkit/recipes/`](./.ferkit/recipes/) from CLI, CI, GPUI, or MCP (`ferkit_list_recipes` / `ferkit_pipeline`):
+Use the **Reversible Privacy Airlock**, **Executable Recipe Gates**, **Repo SARIF Scan**, and **120 Hz Visual Inspector Handoff** directly from CLI, CI, or MCP:
 
 ```bash
-# Discover all 8 bundled project recipes
+# Seal secrets into __FK_<KIND>_<NN>__ tokens (AES-256-GCM local vault) and unseal after editing
+ferkit airlock seal -f .env.local --dotenv-keys --include-pii -O .env.sealed
+ferkit airlock unseal -f .env.sealed --session <ID> -O .env.local
+ferkit airlock inspect --session <ID>
+ferkit airlock purge --session <ID>
+
+# Discover & run any of the 9 bundled v2 project recipes (gate failures return exit code 3)
 ferkit recipes list --dir .
-
-# Scrub auth/cookies from a HAR capture, then summarize slow requests & status codes
-ferkit recipes run har-triage -f capture.har
-
-# Mask secret-named .env keys to JSON, redact embedded credentials, and sort keys
-ferkit recipes run env-security-audit -f .env.local -O env-audit.json
-
-# Diff two OpenAPI 3.x specs and extract breaking changes + counts for CI/PR gates
 ferkit recipes run openapi-breaking-gate -f openapi-v1.yaml --right-file openapi-v2.yaml
-
-# Repair malformed JSON/JSON5 and generate serde Rust structs (or switch to TS/Go/Zod)
+ferkit recipes run secret-leak-gate -f config.json
+ferkit recipes run har-triage -f capture.har -o 1.strip_bodies=false
+ferkit recipes run env-security-audit -f .env.local -O env-audit.json
 ferkit recipes run json-to-rust-types -f payload.json5 -o target=typescript -o root_name=ApiResponse
+
+# Repo-wide secret scan with GitHub Code Scanning SARIF 2.1.0 output (exit code 3 on findings)
+ferkit scan . --format sarif -O ferkit-secrets.sarif
+
+# Hand off to the 120 Hz GPUI visual inspector (omit TOOL to auto-detect via SmartDetector)
+ferkit open -f capture.har
+ferkit open openapi-diff -f openapi-v1.yaml --right-file openapi-v2.yaml
+ferkit open --recipe env-security-audit --recipes-dir . -f .env.local
 ```
 
-> All 8 recipes (`har-triage`, `env-security-audit`, `openapi-breaking-gate`, `json-to-rust-types`, `log-incident-triage`, `csv-clean-profile`, `payload-decode-format`, `doc-sanitize`) are documented with full examples in [`docs/AGENT_GUIDE.md`](./docs/AGENT_GUIDE.md). Use `--opt-env [step|tool-id.]key=ENV_VAR` to inject secret options without touching shell history or Git.
+> All **9 bundled v2 recipes** (`secret-leak-gate`, `openapi-breaking-gate`, `har-triage`, `env-security-audit`, `json-to-rust-types`, `log-incident-triage`, `csv-clean-profile`, `payload-decode-format`, `doc-sanitize`) are documented with full examples in [`docs/AGENT_GUIDE.md`](./docs/AGENT_GUIDE.md). Use `--assert <EXPR>` / `--no-assert` to customize gate assertions, and `--opt-env [step|tool-id.]key=ENV_VAR` to inject secret options without touching shell history or Git.
 >
 > For `--mode all`, scope exposed tools with `--profile <core|web|crypto|data|docs|minimal|full>` or `--categories <slugs>`. The MCP server uses 1 worker thread by default; pass `--jobs 4` (1–8) for concurrent execution (queue cap: 32 pending requests, returning `-32000` when saturated).
 
@@ -119,8 +133,8 @@ cargo run -p ferkit-cli -- run json-schema-gen -o target=rust-serde -o root_name
 # Constant-memory 64 KiB streaming SHA-256 / SM3 hash with -n to suppress trailing newline
 cargo run -p ferkit-cli -- -n run hash --file ./Cargo.lock -o algorithm=sha256
 
-# Generate and verify a Stripe webhook signature locally (constant-time comparison)
-cargo run -p ferkit-cli -- run webhook-verify -o provider=stripe -o secret=whsec_test_123 \
+# Verify a Stripe webhook signature locally (constant-time comparison; secret injected via env)
+cargo run -p ferkit-cli -- run webhook-verify -o provider=stripe --opt-env secret=STRIPE_WEBHOOK_SECRET \
   '{"id":"evt_1","type":"checkout.session.completed"}'
 
 # Generate a QR code PNG and write binary output directly to a file or raw stdout
@@ -254,11 +268,11 @@ ferkit/
 ├── rustfmt.toml                  # Shared Rust formatting rules
 ├── deny.toml                     # cargo-deny license, source, and duplicate crate policy
 ├── .cargo/audit.toml             # cargo-audit ignore policy (offline/unmaintained advisories only)
-├── .ferkit/recipes/              # 8 out-of-the-box versioned project recipes (*.json)
+├── .ferkit/recipes/              # 9 out-of-the-box versioned v2 project recipes (*.json with assert gates)
 ├── skills/ferkit/SKILL.md        # Official Agent Skill (Claude Code / Cursor / Codex / Antigravity)
 ├── docs/
 │   ├── README.md                 # Documentation index
-│   ├── AGENT_GUIDE.md            # Capability boundary, MCP/CLI/Skill integration & recipe catalog
+│   ├── AGENT_GUIDE.md            # Privacy Airlock, hooks, MCP/CLI/Skill integration & 9-recipe catalog
 │   └── RELEASE.md                # Release dry-run, signing hooks & package-manager manifest updates
 ├── CONTRIBUTING.md               # Guide to adding a new tool and running checks
 ├── SECURITY.md                   # Offline security boundaries and private vulnerability reporting
@@ -286,7 +300,7 @@ ferkit/
     │       ├── image_design/     # ImageDesign tools
     │       ├── file_docs/        # FileDocs tools
     │       ├── samples.rs / util.rs / mod.rs
-    ├── ferkit-cli/               # `ferkit` CLI + modular `src/mcp/` (10 submodules: router, profiles, PathSandbox, Streamable HTTP) + `ferkit completions`
+    ├── ferkit-cli/               # `ferkit` CLI (`setup`, `airlock`, `hook`, `scan`, `open`, `recipes`, `pipe`) + modular `src/mcp/` (router with 8 meta-tools, profiles, PathSandbox, Streamable HTTP) + `ferkit completions`
     ├── ferkit-gpui/              # `ferkit-gui` GPUI desktop app (modular workspace, favorites, multi-tab LRU isolation, 2-pane native diff, dedicated interactive views, visual Pipeline, headless tests, 5-locale YAML)
     └── ferkit-bench/             # Criterion benchmark suite (all 11 categories, SmartDetector 64 KiB sampling, Pipeline chains)
 ```
