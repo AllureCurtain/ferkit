@@ -1,10 +1,15 @@
+use std::fs;
+use std::io::{Read as _, Write as _};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ferkit_core::{
-    BinarySource, CancellationToken, Pipeline, RecipeOverride, SmartDetector, Tool, ToolCategory,
-    ToolInput, ToolOptions, ToolOutput, ToolRegistry,
+    evaluate_assertions, parse_inline_assertion, AirlockOptions, AirlockVault, BinarySource,
+    CancellationToken, GateReport, Pipeline, RecipeAssertion, RecipeOverride, SmartDetector, Tool,
+    ToolCategory, ToolInput, ToolOptions, ToolOutput, ToolRegistry,
 };
 use serde_json::{json, Map, Value};
+use zeroize::Zeroizing;
 
 use super::io::{
     finalize_tool_output, optional_bool_arg, optional_string_arg, optional_string_arg_opt,
@@ -14,6 +19,7 @@ use super::sandbox::{resolve_optional_output_path, write_atomic_with_summary};
 use super::schema::build_tool_input_schema;
 use super::session::{discover_allowed_recipes, find_recipe_by_name, rpc_err, CallContext};
 use super::stdio::{emit_progress, SharedWriter};
+use super::MAX_MCP_PAYLOAD_BYTES;
 
 pub(super) fn handle_tool_call(
     req_id: Value,
@@ -95,6 +101,14 @@ pub(super) fn handle_tool_call(
 
     if raw_name == "ferkit_detect" {
         return handle_detect_call(req_id, args, registry, ctx, emit_structured);
+    }
+
+    if raw_name == "ferkit_airlock_seal" {
+        return handle_airlock_seal(req_id, args, ctx, cancel, emit_structured);
+    }
+
+    if raw_name == "ferkit_airlock_apply" {
+        return handle_airlock_apply(req_id, args, ctx, emit_structured);
     }
 
     let lookup_id = raw_name
@@ -194,6 +208,10 @@ fn handle_list_recipes(
         .map(|r| {
             json!({
                 "name": r.name,
+                "description": r.description,
+                "when_to_use": r.when_to_use,
+                "inputs": r.inputs,
+                "assertions": r.assertions,
                 "steps": r.steps,
                 "step_args": r.step_args,
                 "recipe_expr": r.recipe_expr,
@@ -226,6 +244,8 @@ fn handle_pipeline_call(
         "right",
         "overrides",
         "include_trace",
+        "assertions",
+        "skip_assertions",
     ];
     if ctx.sandbox.has_read_access() {
         allowed.push("file_path");
@@ -255,8 +275,8 @@ fn handle_pipeline_call(
         );
     }
 
-    let recipe_expr = match (inline_recipe, recipe_name) {
-        (Some(expr), None) => expr.to_owned(),
+    let (recipe_expr, recipe_assertions) = match (inline_recipe, recipe_name) {
+        (Some(expr), None) => (expr.to_owned(), Vec::new()),
         (None, Some(name)) => {
             let recipes = discover_allowed_recipes(
                 ctx.recipes_dir.as_deref(),
@@ -264,7 +284,7 @@ fn handle_pipeline_call(
                 registry,
             );
             match find_recipe_by_name(&recipes, name) {
-                Some(r) => r.recipe_expr.clone(),
+                Some(r) => (r.recipe_expr.clone(), r.assertions.clone()),
                 None => {
                     let available = recipes
                         .iter()
@@ -296,6 +316,40 @@ fn handle_pipeline_call(
     let include_trace = match optional_bool_arg(args, "include_trace") {
         Ok(b) => b,
         Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let skip_assertions = match optional_bool_arg(args, "skip_assertions") {
+        Ok(b) => b,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let inline_assertions: Vec<RecipeAssertion> = match args.get("assertions") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) => {
+            let mut parsed = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(spec) = item.as_str() else {
+                    return rpc_err(
+                        req_id,
+                        -32602,
+                        "Invalid params: every entry in `assertions` must be a string",
+                    );
+                };
+                match parse_inline_assertion(spec) {
+                    Ok(a) => parsed.push(a),
+                    Err(err) => {
+                        return rpc_err(req_id, -32602, format!("Invalid params: {err}"));
+                    }
+                }
+            }
+            parsed
+        }
+        Some(_) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: `assertions` must be an array of strings",
+            );
+        }
     };
 
     let output_path = match resolve_optional_output_path(args, &ctx.sandbox) {
@@ -397,6 +451,21 @@ fn handle_pipeline_call(
             Err(err) => return tool_result_err(req_id, err.to_string()),
         };
 
+    let gate_report: Option<GateReport> = if skip_assertions {
+        None
+    } else {
+        let mut all_assertions = recipe_assertions;
+        all_assertions.extend(inline_assertions);
+        if all_assertions.is_empty() {
+            None
+        } else {
+            match evaluate_assertions(&rep.final_output, &all_assertions) {
+                Ok(report) => Some(report),
+                Err(err) => return tool_result_err(req_id, err.to_string()),
+            }
+        }
+    };
+
     if let Some(target) = output_path.as_deref() {
         let (bytes, mime): (std::borrow::Cow<'_, [u8]>, std::borrow::Cow<'_, str>) =
             if let Some((b, m)) = rep.final_output.resolved_binary() {
@@ -415,7 +484,15 @@ fn handle_pipeline_call(
                         "steps": rep.steps,
                     });
                 }
-                let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+                if let Some(ref gate) = gate_report {
+                    summary["gate"] = serde_json::to_value(gate).unwrap_or(Value::Null);
+                }
+                let mut text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+                if let Some(ref gate) = gate_report {
+                    if !gate.passed {
+                        text = format!("{}\n\n{text}", format_gate_failure_banner(gate));
+                    }
+                }
                 let wrapped = ToolOutput::with_structured(text, summary);
                 tool_result_ok(req_id, &wrapped, None, emit_structured)
             }
@@ -423,19 +500,33 @@ fn handle_pipeline_call(
         };
     }
 
-    if include_trace {
+    if include_trace || gate_report.is_some() {
         let mut out = rep.final_output;
         let base_payload = out
             .structured
             .clone()
             .unwrap_or_else(|| Value::String(out.text.clone()));
-        out.structured = Some(json!({
-            "output": base_payload,
-            "trace": {
-                "total_duration_us": rep.total_duration_us,
-                "steps": rep.steps,
+        let mut obj = Map::new();
+        obj.insert("output".to_owned(), base_payload);
+        if include_trace {
+            obj.insert(
+                "trace".to_owned(),
+                json!({
+                    "total_duration_us": rep.total_duration_us,
+                    "steps": rep.steps,
+                }),
+            );
+        }
+        if let Some(ref gate) = gate_report {
+            obj.insert(
+                "gate".to_owned(),
+                serde_json::to_value(gate).unwrap_or(Value::Null),
+            );
+            if !gate.passed {
+                out.text = format!("{}\n\n{}", format_gate_failure_banner(gate), out.text);
             }
-        }));
+        }
+        out.structured = Some(Value::Object(obj));
         return tool_result_ok(req_id, &out, None, emit_structured);
     }
 
@@ -768,5 +859,388 @@ fn handle_router_run(
             emit_structured,
         ),
         Err(err) => tool_result_err(req_id, err.to_string()),
+    }
+}
+
+fn format_gate_failure_banner(gate: &GateReport) -> String {
+    let failed: Vec<String> = gate
+        .results
+        .iter()
+        .filter(|r| !r.passed)
+        .map(|r| match &r.message {
+            Some(msg) => format!("{} ({msg})", r.name),
+            None => format!("{} (`{}` -> {})", r.name, r.expr, r.actual),
+        })
+        .collect();
+    format!("[GATE FAILED] {}", failed.join("; "))
+}
+
+fn airlock_vault_dir() -> PathBuf {
+    if let Ok(val) = std::env::var("FERKIT_AIRLOCK_DIR") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("ferkit")
+        .join("airlock")
+}
+
+fn validate_airlock_session_id(session_id: &str) -> Result<&str, String> {
+    let len = session_id.len();
+    if !(1..=64).contains(&len)
+        || !session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(
+            "Invalid params: `session_id` must be 1..=64 ASCII `[A-Za-z0-9_-]` characters"
+                .to_owned(),
+        );
+    }
+    Ok(session_id)
+}
+
+fn generate_airlock_session_id() -> String {
+    let rnd = AirlockVault::generate_key();
+    format!("al_{}", hex::encode(&rnd[..8]))
+}
+
+fn ensure_airlock_dir(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|err| {
+        format!(
+            "Failed to create airlock directory `{}`: {err}",
+            dir.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Airlock file path has no parent directory".to_owned())?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| format!("Failed to create temporary airlock file: {err}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|err| format!("Failed to set airlock file permissions: {err}"))?;
+    }
+    tmp.write_all(bytes)
+        .map_err(|err| format!("Failed to write airlock file: {err}"))?;
+    tmp.flush()
+        .map_err(|err| format!("Failed to flush airlock file: {err}"))?;
+    tmp.persist(path)
+        .map_err(|err| format!("Failed to persist airlock file: {}", err.error))?;
+    Ok(())
+}
+
+fn load_airlock_session(
+    dir: &Path,
+    session_id: &str,
+) -> Result<(AirlockVault, Zeroizing<[u8; 32]>), String> {
+    let vault_path = dir.join(format!("{session_id}.vault"));
+    let key_path = dir.join(format!("{session_id}.key"));
+
+    let key_hex = Zeroizing::new(
+        fs::read_to_string(&key_path)
+            .map_err(|err| format!("Airlock session `{session_id}` key not found: {err}"))?,
+    );
+    let key_bytes = Zeroizing::new(
+        hex::decode(key_hex.trim())
+            .map_err(|err| format!("Corrupted airlock key for `{session_id}`: {err}"))?,
+    );
+    if key_bytes.len() != 32 {
+        return Err(format!("Corrupted airlock key length for `{session_id}`"));
+    }
+    let mut key = Zeroizing::new([0u8; 32]);
+    key.copy_from_slice(&key_bytes);
+
+    let vault_raw = fs::read_to_string(&vault_path)
+        .map_err(|err| format!("Airlock session `{session_id}` vault not found: {err}"))?;
+    let vault = AirlockVault::from_encrypted_json(&vault_raw, &key)
+        .map_err(|err| format!("Failed to decrypt airlock vault `{session_id}`: {err}"))?;
+    Ok((vault, key))
+}
+
+fn save_airlock_session(
+    dir: &Path,
+    session_id: &str,
+    vault: &AirlockVault,
+    key: &[u8; 32],
+) -> Result<(), String> {
+    ensure_airlock_dir(dir)?;
+    let vault_path = dir.join(format!("{session_id}.vault"));
+    let key_path = dir.join(format!("{session_id}.key"));
+    let encrypted = vault
+        .to_encrypted_json(key)
+        .map_err(|err| format!("Failed to encrypt airlock vault `{session_id}`: {err}"))?;
+    let key_hex = Zeroizing::new(hex::encode(key));
+    write_private_atomic(&key_path, key_hex.as_bytes())?;
+    write_private_atomic(&vault_path, encrypted.as_bytes())?;
+    Ok(())
+}
+
+fn is_dotenv_filename(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|name| name == ".env" || name.starts_with(".env."))
+}
+
+fn handle_airlock_seal(
+    req_id: Value,
+    args: &Map<String, Value>,
+    ctx: &CallContext,
+    cancel: &CancellationToken,
+    emit_structured: bool,
+) -> Value {
+    if !ctx.category_allowed(ToolCategory::CryptoAuth) {
+        return rpc_err(
+            req_id,
+            -32602,
+            format!(
+                "Tool `ferkit_airlock_seal` is excluded by active MCP category filter (`{}`)",
+                ToolCategory::CryptoAuth.slug()
+            ),
+        );
+    }
+
+    let mut allowed = vec!["input", "session_id", "include_pii", "include_dotenv_keys"];
+    if ctx.sandbox.has_read_access() {
+        allowed.push("file_path");
+    }
+    if let Err(msg) = reject_unknown_keys(args, &allowed) {
+        return rpc_err(req_id, -32602, msg);
+    }
+
+    let input_inline = match optional_string_arg_opt(args, "input") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let file_path_raw = match optional_string_arg_opt(args, "file_path") {
+        Ok(v) => v,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    if input_inline.is_some() && file_path_raw.is_some() {
+        return rpc_err(
+            req_id,
+            -32602,
+            "Invalid params: `input` and `file_path` are mutually exclusive",
+        );
+    }
+
+    let (plaintext, is_dotenv_file): (Zeroizing<String>, bool) = match (file_path_raw, input_inline)
+    {
+        (Some(raw_path), None) => {
+            let path = match ctx.sandbox.resolve_read_path(raw_path) {
+                Ok(p) => p,
+                Err(msg) => return rpc_err(req_id, -32602, msg),
+            };
+            if !path.is_file() {
+                return rpc_err(
+                    req_id,
+                    -32602,
+                    format!("Invalid params: `file_path` `{raw_path}` is not a regular file"),
+                );
+            }
+            let file = match fs::File::open(&path) {
+                Ok(f) => f,
+                Err(err) => {
+                    return tool_result_err(
+                        req_id,
+                        format!("Failed to open `file_path` `{}`: {err}", path.display()),
+                    );
+                }
+            };
+            let mut raw_bytes = Zeroizing::new(Vec::new());
+            if let Err(err) = file
+                .take(MAX_MCP_PAYLOAD_BYTES as u64 + 1)
+                .read_to_end(&mut raw_bytes)
+            {
+                return tool_result_err(
+                    req_id,
+                    format!("Failed to read `file_path` `{}`: {err}", path.display()),
+                );
+            }
+            if raw_bytes.len() > MAX_MCP_PAYLOAD_BYTES {
+                return tool_result_err(
+                    req_id,
+                    "File exceeds the 6 MiB MCP payload limit".to_owned(),
+                );
+            }
+            let text = match String::from_utf8(std::mem::take(&mut *raw_bytes)) {
+                Ok(s) => Zeroizing::new(s),
+                Err(err) => {
+                    return tool_result_err(
+                        req_id,
+                        format!(
+                            "Failed to decode `file_path` `{}` as UTF-8: {err}",
+                            path.display()
+                        ),
+                    );
+                }
+            };
+            (text, is_dotenv_filename(&path))
+        }
+        (None, Some(s)) => {
+            if s.len() > MAX_MCP_PAYLOAD_BYTES {
+                return tool_result_err(
+                    req_id,
+                    "Input exceeds the 6 MiB MCP payload limit".to_owned(),
+                );
+            }
+            (Zeroizing::new(s.to_owned()), false)
+        }
+        (None, None) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: provide either `input` or `file_path`",
+            );
+        }
+        (Some(_), Some(_)) => unreachable!(),
+    };
+
+    let include_pii = match optional_bool_arg(args, "include_pii") {
+        Ok(b) => b,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let include_dotenv_keys = match args.get("include_dotenv_keys") {
+        None | Some(Value::Null) => is_dotenv_file,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return rpc_err(
+                req_id,
+                -32602,
+                "Invalid params: `include_dotenv_keys` must be a boolean",
+            );
+        }
+    };
+
+    let session_id = match optional_string_arg_opt(args, "session_id") {
+        Ok(Some(raw_sid)) => match validate_airlock_session_id(raw_sid) {
+            Ok(valid) => valid.to_owned(),
+            Err(msg) => return rpc_err(req_id, -32602, msg),
+        },
+        Ok(None) => generate_airlock_session_id(),
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let dir = airlock_vault_dir();
+    let existing_vault_path = dir.join(format!("{session_id}.vault"));
+    let (mut vault, key) = if existing_vault_path.exists() {
+        match load_airlock_session(&dir, &session_id) {
+            Ok(loaded) => loaded,
+            Err(err) => return tool_result_err(req_id, err),
+        }
+    } else {
+        (AirlockVault::new(), AirlockVault::generate_key())
+    };
+
+    let report = match vault.seal_text(
+        plaintext.as_str(),
+        &AirlockOptions {
+            include_pii,
+            include_dotenv_keys,
+        },
+        cancel,
+    ) {
+        Ok(r) => r,
+        Err(err) => return tool_result_err(req_id, err.to_string()),
+    };
+
+    if let Err(err) = save_airlock_session(&dir, &session_id, &vault, &key) {
+        return tool_result_err(req_id, err);
+    }
+
+    let structured = json!({
+        "session_id": session_id,
+        "sealed_text": report.sealed_text,
+        "total_replacements": report.total_replacements,
+        "unique_secrets": report.unique_secrets,
+        "replacements": report.replacements,
+    });
+    let out = ToolOutput::with_structured(report.sealed_text, structured);
+    tool_result_ok(req_id, &out, None, emit_structured)
+}
+
+fn handle_airlock_apply(
+    req_id: Value,
+    args: &Map<String, Value>,
+    ctx: &CallContext,
+    emit_structured: bool,
+) -> Value {
+    if !ctx.category_allowed(ToolCategory::CryptoAuth) {
+        return rpc_err(
+            req_id,
+            -32602,
+            format!(
+                "Tool `ferkit_airlock_apply` is excluded by active MCP category filter (`{}`)",
+                ToolCategory::CryptoAuth.slug()
+            ),
+        );
+    }
+
+    if let Err(msg) = reject_unknown_keys(args, &["session_id", "input", "output_path"]) {
+        return rpc_err(req_id, -32602, msg);
+    }
+
+    let raw_sid = match require_string_arg(args, "session_id") {
+        Ok(s) => s,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let session_id = match validate_airlock_session_id(raw_sid) {
+        Ok(valid) => valid,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let input = match require_string_arg(args, "input") {
+        Ok(s) => s,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+    let raw_output_path = match require_string_arg(args, "output_path") {
+        Ok(s) => s,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    // CRITICAL SECURITY INVARIANT: never return unsealed plaintext over MCP;
+    // require a sandboxed `--allow-write-dir` output path.
+    let target = match ctx.sandbox.resolve_write_path(raw_output_path) {
+        Ok(p) => p,
+        Err(msg) => return rpc_err(req_id, -32602, msg),
+    };
+
+    let dir = airlock_vault_dir();
+    let (vault, _key) = match load_airlock_session(&dir, session_id) {
+        Ok(loaded) => loaded,
+        Err(err) => return tool_result_err(req_id, err),
+    };
+
+    let unseal = vault.unseal_text(input);
+    let unsealed_text = Zeroizing::new(unseal.unsealed_text);
+
+    match write_atomic_with_summary(
+        &target,
+        unsealed_text.as_bytes(),
+        "text/plain; charset=utf-8",
+    ) {
+        Ok(mut summary) => {
+            summary["session_id"] = json!(session_id);
+            summary["restored_count"] = json!(unseal.restored_count);
+            summary["unresolved_tokens"] = json!(unseal.unresolved_tokens);
+            let text = serde_json::to_string_pretty(&summary).unwrap_or_default();
+            let wrapped = ToolOutput::with_structured(text, summary);
+            tool_result_ok(req_id, &wrapped, None, emit_structured)
+        }
+        Err(err) => tool_result_err(req_id, err),
     }
 }

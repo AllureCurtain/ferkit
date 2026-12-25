@@ -279,9 +279,12 @@ impl McpSession {
                 let prompts: Vec<Value> = recipes
                     .iter()
                     .map(|recipe| {
+                        let description = recipe.description.clone().unwrap_or_else(|| {
+                            format!("FerKit project recipe: {}", recipe.recipe_expr)
+                        });
                         json!({
                             "name": recipe.name,
-                            "description": format!("FerKit project recipe: {}", recipe.recipe_expr),
+                            "description": description,
                             "arguments": [
                                 {
                                     "name": "input",
@@ -334,13 +337,68 @@ impl McpSession {
                     .and_then(|m| m.get("overrides"))
                     .and_then(Value::as_str);
 
-                let mut text = format!(
-                    "Run FerKit project recipe `{}`.\nPipeline: `{}`\nSteps: {}\n\nCall `ferkit_pipeline` with `{{\"recipe_name\": \"{}\", \"input\": \"...\"}}`.",
-                    recipe.name,
+                let description = recipe.description.clone().unwrap_or_else(|| {
+                    format!(
+                        "FerKit project recipe `{}` ({})",
+                        recipe.name, recipe.recipe_expr
+                    )
+                });
+                let mut text = format!("Run FerKit project recipe `{}`.", recipe.name);
+                if let Some(desc) = &recipe.description {
+                    text.push_str(&format!("\nDescription: {desc}"));
+                }
+                if let Some(when) = &recipe.when_to_use {
+                    text.push_str(&format!("\nWhen to use: {when}"));
+                }
+                text.push_str(&format!(
+                    "\nPipeline: `{}`\nSteps: {}",
                     recipe.recipe_expr,
-                    recipe.steps.join(" -> "),
-                    recipe.name
-                );
+                    recipe.steps.join(" -> ")
+                ));
+                if let Some(inputs) = &recipe.inputs {
+                    text.push_str("\nInputs:");
+                    if !inputs.kind.is_empty() {
+                        text.push_str(&format!(" kind=`{}`", inputs.kind));
+                    }
+                    if let Some(desc) = &inputs.description {
+                        text.push_str(&format!(" — {desc}"));
+                    }
+                    if let Some(left) = &inputs.left {
+                        text.push_str(&format!("\n  left: {left}"));
+                    }
+                    if let Some(right) = &inputs.right {
+                        text.push_str(&format!("\n  right: {right}"));
+                    }
+                }
+                if !recipe.assertions.is_empty() {
+                    text.push_str("\nGate assertions:");
+                    for a in &recipe.assertions {
+                        match &a.message {
+                            Some(msg) => {
+                                text.push_str(&format!("\n  - `{}` (`{}`): {msg}", a.name, a.expr));
+                            }
+                            None => {
+                                text.push_str(&format!("\n  - `{}` (`{}`)", a.name, a.expr));
+                            }
+                        }
+                    }
+                }
+                let call_hint = if recipe
+                    .inputs
+                    .as_ref()
+                    .is_some_and(|i| i.kind.eq_ignore_ascii_case("two-pane"))
+                {
+                    format!(
+                        "\n\nCall `ferkit_pipeline` with `{{\"recipe_name\": \"{}\", \"left\": \"...\", \"right\": \"...\"}}`.",
+                        recipe.name
+                    )
+                } else {
+                    format!(
+                        "\n\nCall `ferkit_pipeline` with `{{\"recipe_name\": \"{}\", \"input\": \"...\"}}`.",
+                        recipe.name
+                    )
+                };
+                text.push_str(&call_hint);
                 if let Some(inp) = input_hint {
                     text.push_str(&format!("\nProvided input:\n{inp}"));
                 }
@@ -351,7 +409,7 @@ impl McpSession {
                 IncomingAction::Respond(rpc_ok(
                     req_id,
                     json!({
-                        "description": format!("FerKit project recipe `{}` ({})", recipe.name, recipe.recipe_expr),
+                        "description": description,
                         "messages": [
                             {
                                 "role": "user",
