@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+mod airlock_cmd;
 mod mcp;
 mod open_gui;
 
@@ -180,6 +181,12 @@ enum Commands {
         jobs: u8,
     },
 
+    /// Offline Reversible Privacy Airlock: seal secrets into `__FK_*__` tokens locally and unseal after AI edits
+    Airlock {
+        #[command(subcommand)]
+        action: AirlockAction,
+    },
+
     /// Hand off files, diffs, or recipes from CLI to the `ferkit-gui` desktop app
     Open {
         /// Optional tool ID or alias (auto-detected from the first file when omitted)
@@ -326,6 +333,74 @@ enum ToolsAction {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum AirlockAction {
+    /// Seal secrets in text/file/stdin into deterministic `__FK_*__` tokens
+    Seal {
+        /// Inline input text (omit to read from `--file` or `stdin`)
+        #[arg(conflicts_with = "file")]
+        input: Option<String>,
+
+        /// Read input from a file path
+        #[arg(short = 'f', long = "file", conflicts_with = "input")]
+        file: Option<PathBuf>,
+
+        /// Reuse an existing session ID (auto-generated when omitted)
+        #[arg(long = "session")]
+        session: Option<String>,
+
+        /// Environment variable holding a passphrase to encrypt the session vault
+        #[arg(long = "key-env")]
+        key_env: Option<String>,
+
+        /// Also seal PII (emails, phones, SSNs, credit cards)
+        #[arg(long = "include-pii")]
+        include_pii: bool,
+
+        /// Also seal sensitive `.env` key-value assignments
+        #[arg(long = "dotenv-keys")]
+        dotenv_keys: bool,
+    },
+    /// Restore previously sealed `__FK_*__` tokens from a local Airlock session
+    Unseal {
+        /// Inline sealed text (omit to read from `--file` or `stdin`)
+        #[arg(conflicts_with = "file")]
+        input: Option<String>,
+
+        /// Read sealed text from a file path
+        #[arg(short = 'f', long = "file", conflicts_with = "input")]
+        file: Option<PathBuf>,
+
+        /// Airlock session ID to unseal with
+        #[arg(long = "session")]
+        session: String,
+
+        /// Environment variable holding the passphrase used to encrypt the session vault
+        #[arg(long = "key-env")]
+        key_env: Option<String>,
+    },
+    /// Inspect non-sensitive token metadata stored in an Airlock session
+    Inspect {
+        /// Airlock session ID to inspect
+        #[arg(long = "session")]
+        session: String,
+
+        /// Environment variable holding the passphrase used to encrypt the session vault
+        #[arg(long = "key-env")]
+        key_env: Option<String>,
+    },
+    /// Securely remove one or all encrypted Airlock sessions from disk
+    Purge {
+        /// Specific Airlock session ID to purge
+        #[arg(long = "session")]
+        session: Option<String>,
+
+        /// Purge all stored Airlock sessions
+        #[arg(long = "all")]
+        all: bool,
+    },
+}
+
 use tracing_subscriber::EnvFilter;
 
 fn init_logging() {
@@ -375,17 +450,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn reject_unsupported_output_flags(cli: &Cli, context_label: &str) -> Result<()> {
-    if cli.out_file.is_some() {
-        anyhow::bail!(
-            "`--out` / `-O` is only supported with `run`, `pipe`, `recipes run`, or `detect --apply` (not `{context_label}`)"
-        );
-    }
+fn reject_raw_binary_only(cli: &Cli, context_label: &str) -> Result<()> {
     if cli.raw_binary {
         anyhow::bail!(
             "`--raw-binary` is only supported with `run`, `pipe`, `recipes run`, or `detect --apply` (not `{context_label}`)"
         );
     }
+    Ok(())
+}
+
+fn reject_unsupported_output_flags(cli: &Cli, context_label: &str) -> Result<()> {
+    if cli.out_file.is_some() {
+        anyhow::bail!(
+            "`--out` / `-O` is only supported with `run`, `pipe`, `recipes run`, `detect --apply`, or `airlock seal|unseal` (not `{context_label}`)"
+        );
+    }
+    reject_raw_binary_only(cli, context_label)?;
     Ok(())
 }
 
@@ -904,6 +984,57 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 }
             }
         }
+
+        Commands::Airlock { action } => match action {
+            AirlockAction::Seal {
+                input,
+                file,
+                session,
+                key_env,
+                include_pii,
+                dotenv_keys,
+            } => {
+                reject_raw_binary_only(cli, "airlock seal")?;
+                airlock_cmd::run_seal(
+                    input.as_deref(),
+                    file.as_deref(),
+                    session.as_deref(),
+                    key_env.as_deref(),
+                    *include_pii,
+                    *dotenv_keys,
+                    cli.out_file.as_deref(),
+                    cli.output == OutputFormat::Json,
+                )?;
+            }
+            AirlockAction::Unseal {
+                input,
+                file,
+                session,
+                key_env,
+            } => {
+                reject_raw_binary_only(cli, "airlock unseal")?;
+                airlock_cmd::run_unseal(
+                    input.as_deref(),
+                    file.as_deref(),
+                    session,
+                    key_env.as_deref(),
+                    cli.out_file.as_deref(),
+                    cli.output == OutputFormat::Json,
+                )?;
+            }
+            AirlockAction::Inspect { session, key_env } => {
+                reject_unsupported_output_flags(cli, "airlock inspect")?;
+                airlock_cmd::run_inspect(
+                    session,
+                    key_env.as_deref(),
+                    cli.output == OutputFormat::Json,
+                )?;
+            }
+            AirlockAction::Purge { session, all } => {
+                reject_unsupported_output_flags(cli, "airlock purge")?;
+                airlock_cmd::run_purge(session.as_deref(), *all, cli.output == OutputFormat::Json)?;
+            }
+        },
 
         Commands::Open {
             tool,

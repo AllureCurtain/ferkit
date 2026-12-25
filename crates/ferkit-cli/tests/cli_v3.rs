@@ -245,3 +245,149 @@ fn cli_v3_open_dry_run_outputs_planned_gui_args_json() {
     assert!(args.contains(&"--right-file"));
     assert!(args.contains(&file_b.to_str().unwrap()));
 }
+
+#[test]
+fn cli_v3_airlock_seal_edit_unseal_inspect_purge_roundtrip() {
+    let work_dir = tempfile::tempdir().expect("create work tempdir");
+    let airlock_dir = tempfile::tempdir().expect("create airlock tempdir");
+
+    let secret = concat!("ghp_", "1234567890abcdefghijklmnopqrstuvwxyz");
+    let env_file = work_dir.path().join("app.env");
+    fs::write(
+        &env_file,
+        format!("APP_NAME=ferkit-demo\nGITHUB_TOKEN={secret}\nPORT=8080\n"),
+    )
+    .expect("write app.env");
+
+    // 1. Seal the file and confirm the raw secret is completely replaced by `__FK_*__`.
+    let seal_out = ferkit_bin()
+        .env("FERKIT_AIRLOCK_DIR", airlock_dir.path())
+        .args([
+            "airlock",
+            "seal",
+            "-f",
+            env_file.to_str().unwrap(),
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run airlock seal");
+    assert!(
+        seal_out.status.success(),
+        "airlock seal failed: {}",
+        String::from_utf8_lossy(&seal_out.stderr)
+    );
+    let seal_raw = String::from_utf8_lossy(&seal_out.stdout);
+    assert!(
+        !seal_raw.contains(secret),
+        "sealed output must never contain raw secret"
+    );
+    let seal_json: Value = serde_json::from_str(&seal_raw).expect("parse seal json");
+    assert_eq!(seal_json["ok"], true);
+    let session_id = seal_json["session_id"]
+        .as_str()
+        .expect("session_id string")
+        .to_owned();
+    let sealed_text = seal_json["sealed_text"]
+        .as_str()
+        .expect("sealed_text string");
+    assert!(
+        sealed_text.contains("__FK_"),
+        "expected __FK_*__ token in sealed text: {sealed_text}"
+    );
+    assert!(!sealed_text.contains(secret));
+
+    // 2. Simulate an AI editing a non-secret line and unseal back to the original secret.
+    let edited_text = sealed_text.replace("PORT=8080", "PORT=9090");
+    let edited_file = work_dir.path().join("app.edited.env");
+    fs::write(&edited_file, &edited_text).expect("write edited file");
+
+    let unseal_out = ferkit_bin()
+        .env("FERKIT_AIRLOCK_DIR", airlock_dir.path())
+        .args([
+            "airlock",
+            "unseal",
+            "-f",
+            edited_file.to_str().unwrap(),
+            "--session",
+            &session_id,
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run airlock unseal");
+    assert!(
+        unseal_out.status.success(),
+        "airlock unseal failed: {}",
+        String::from_utf8_lossy(&unseal_out.stderr)
+    );
+    let unseal_json: Value = serde_json::from_slice(&unseal_out.stdout).expect("parse unseal json");
+    assert_eq!(unseal_json["ok"], true);
+    assert_eq!(unseal_json["restored_count"], 1);
+    assert_eq!(
+        unseal_json["unresolved_tokens"].as_array().unwrap().len(),
+        0
+    );
+    let unsealed_text = unseal_json["unsealed_text"]
+        .as_str()
+        .expect("unsealed_text string");
+    assert!(unsealed_text.contains(&format!("GITHUB_TOKEN={secret}")));
+    assert!(unsealed_text.contains("PORT=9090"));
+
+    // 3. Inspect metadata and verify raw secret is never printed.
+    let inspect_out = ferkit_bin()
+        .env("FERKIT_AIRLOCK_DIR", airlock_dir.path())
+        .args([
+            "airlock",
+            "inspect",
+            "--session",
+            &session_id,
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run airlock inspect");
+    assert!(
+        inspect_out.status.success(),
+        "airlock inspect failed: {}",
+        String::from_utf8_lossy(&inspect_out.stderr)
+    );
+    let inspect_raw = String::from_utf8_lossy(&inspect_out.stdout);
+    assert!(
+        !inspect_raw.contains(secret),
+        "inspect output must never echo raw secret"
+    );
+    let inspect_json: Value = serde_json::from_str(&inspect_raw).expect("parse inspect json");
+    assert_eq!(inspect_json["ok"], true);
+    assert_eq!(inspect_json["unique_secrets"], 1);
+    assert_eq!(inspect_json["tokens"].as_array().unwrap().len(), 1);
+
+    // 4. Purge the session and verify it can no longer be inspected.
+    let purge_out = ferkit_bin()
+        .env("FERKIT_AIRLOCK_DIR", airlock_dir.path())
+        .args([
+            "airlock",
+            "purge",
+            "--session",
+            &session_id,
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run airlock purge");
+    assert!(
+        purge_out.status.success(),
+        "airlock purge failed: {}",
+        String::from_utf8_lossy(&purge_out.stderr)
+    );
+    let purge_json: Value = serde_json::from_slice(&purge_out.stdout).expect("parse purge json");
+    assert_eq!(purge_json["ok"], true);
+    assert!(purge_json["removed_files"].as_u64().unwrap() >= 1);
+
+    let after_purge = ferkit_bin()
+        .env("FERKIT_AIRLOCK_DIR", airlock_dir.path())
+        .args(["airlock", "inspect", "--session", &session_id])
+        .output()
+        .expect("inspect purged session");
+    assert!(!after_purge.status.success());
+}
