@@ -391,3 +391,35 @@ fn cli_v3_airlock_seal_edit_unseal_inspect_purge_roundtrip() {
         .expect("inspect purged session");
     assert!(!after_purge.status.success());
 }
+
+#[test]
+fn cli_v3_scan_sarif_exits_3_and_never_echoes_raw_secret() {
+    let tmp = tempfile::tempdir().expect("create scan tempdir");
+    let secret = concat!("ghp_", "1234567890abcdefghijklmnopqrstuvwxyz");
+    fs::write(
+        tmp.path().join("deploy.env"),
+        format!("GITHUB_TOKEN={secret}\n"),
+    )
+    .expect("write deploy.env");
+
+    let out = ferkit_bin()
+        .args(["scan", tmp.path().to_str().unwrap(), "--format", "sarif"])
+        .output()
+        .expect("run ferkit scan --format sarif");
+    assert_eq!(out.status.code(), Some(3));
+
+    let raw = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !raw.contains(secret),
+        "SARIF report must never contain raw secret"
+    );
+
+    let sarif: Value = serde_json::from_str(&raw).expect("valid SARIF JSON");
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "FerKit");
+    let results = sarif["runs"][0]["results"]
+        .as_array()
+        .expect("SARIF results array");
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["ruleId"], "github-token");
+}
