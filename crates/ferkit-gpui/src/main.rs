@@ -9,6 +9,8 @@ mod config;
 #[cfg(feature = "frame-bench")]
 mod frame_bench;
 mod i18n;
+#[cfg(feature = "frame-bench")]
+mod showcase_capture;
 mod theme;
 mod views;
 mod workspace;

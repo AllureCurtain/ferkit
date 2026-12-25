@@ -253,11 +253,30 @@ fn resolve_initial_window_bounds(saved: Option<WindowBoundsState>, cx: &App) -> 
 
 /// Launches the native GPU-accelerated FerKit desktop window via `gpui-kit`.
 pub fn run() {
-    let arg = std::env::args_os().nth(1);
+    let mut args = std::env::args_os().skip(1);
+    let arg = args.next();
     let smoke = arg.as_ref().is_some_and(|arg| arg == "--smoke-test");
     let benchmark = arg.as_ref().is_some_and(|arg| arg == "--frame-bench");
+    let capture_requested = arg.as_ref().is_some_and(|arg| arg == "--capture-shots");
+    let capture_dir = if capture_requested {
+        match args.next() {
+            Some(dir) if !dir.is_empty() => Some(std::path::PathBuf::from(dir)),
+            _ => {
+                eprintln!("Usage: ferkit-gui --capture-shots <DIR>");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        None
+    };
     if benchmark && !cfg!(feature = "frame-bench") {
         eprintln!("Rebuild ferkit-gpui with --features frame-bench to measure rendering");
+        std::process::exit(2);
+    }
+    if capture_requested && !cfg!(feature = "frame-bench") {
+        eprintln!(
+            "Rebuild ferkit-gpui with --features frame-bench to capture showcase screenshots"
+        );
         std::process::exit(2);
     }
 
@@ -266,7 +285,16 @@ pub fn run() {
         .run(move |cx| {
             gpui_kit::init(cx);
 
-            let (saved_cfg, workspace_options) = if smoke || benchmark {
+            let (saved_cfg, workspace_options) = if capture_requested {
+                (
+                    WorkspaceConfig {
+                        dark_mode: true,
+                        locale: Some("en".to_owned()),
+                        ..WorkspaceConfig::default()
+                    },
+                    WorkspaceOptions::isolated(),
+                )
+            } else if smoke || benchmark {
                 (WorkspaceConfig::default(), WorkspaceOptions::isolated())
             } else {
                 (WorkspaceConfig::load(), WorkspaceOptions::desktop())
@@ -298,7 +326,11 @@ pub fn run() {
             bind_ferkit_keys(cx);
             set_native_menus(initial_locale, cx);
 
-            let initial_bounds = resolve_initial_window_bounds(saved_cfg.window_bounds, cx);
+            let initial_bounds = if capture_requested {
+                WindowBounds::Windowed(Bounds::centered(None, size(px(1400.0), px(880.0)), cx))
+            } else {
+                resolve_initial_window_bounds(saved_cfg.window_bounds, cx)
+            };
             let options = WindowOptions {
                 window_bounds: Some(initial_bounds),
                 window_min_size: Some(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))),
@@ -320,8 +352,14 @@ pub fn run() {
                     }
                     #[cfg(feature = "frame-bench")]
                     if benchmark {
-                        crate::frame_bench::start(view, window, cx);
+                        crate::frame_bench::start(view.clone(), window, cx);
                     }
+                    #[cfg(feature = "frame-bench")]
+                    if let Some(out_dir) = capture_dir {
+                        crate::showcase_capture::start(view, window, out_dir, cx);
+                    }
+                    #[cfg(not(feature = "frame-bench"))]
+                    let _ = capture_dir;
                 });
                 workspace
             })

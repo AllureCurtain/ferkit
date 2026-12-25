@@ -89,7 +89,7 @@ fn compiled_rules() -> &'static [SecretRule] {
                 "db-uri-password",
                 "Database / Broker URI with Embedded Password",
                 "HIGH",
-                r"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s/@]+:[^@\s]+@[^\s]+",
+                r#"\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s/@"']+:[^@\s"']+@[^\s"'`,;)\]}<>]+"#,
             ),
             (
                 "generic-secret-assign",

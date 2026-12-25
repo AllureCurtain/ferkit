@@ -752,6 +752,18 @@ impl FerKitWorkspace {
         self.palette_input.update(cx, |state, cx| {
             state.set_value(query, window, cx);
         });
+        let hits = self.search_tools_multilingual_with_highlights(query);
+        self.palette_results = hits
+            .iter()
+            .map(|h| std::sync::Arc::clone(&h.tool))
+            .collect();
+        self.palette_highlights = hits
+            .into_iter()
+            .map(|h| (h.name_indices, h.id_indices))
+            .collect();
+        self.palette_selected = 0;
+        self.palette_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
     }
 
     #[cfg(feature = "frame-bench")]

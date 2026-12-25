@@ -687,3 +687,26 @@ fn network_tools_cover_curl_posix_flags_url_cidr_status_headers_and_ua() {
     assert_eq!(uav["browser"], "Chrome");
     assert_eq!(uav["os"], "macOS");
 }
+
+#[test]
+fn secret_scan_redact_preserves_json_quotes_and_commas_for_db_uri() {
+    let reg = ToolRegistry::with_builtin_tools();
+    let input = r#"{"database_url":"postgres://user:s3cr3t_pw@host/db","service":"api"}"#;
+    let out = run(&reg, "secret-scan", input, &[("mode", "redact")]).unwrap();
+
+    assert!(
+        !out.text.contains("s3cr3t_pw"),
+        "database password must be redacted"
+    );
+    assert!(
+        out.text.contains(r#""[REDACTED:db-uri-password]","#),
+        "redaction must preserve closing quote and comma: {}",
+        out.text
+    );
+
+    let parsed: serde_json::Value =
+        serde_json::from_str(&out.text).expect("redacted JSON must remain valid JSON");
+    assert_eq!(parsed["database_url"], "[REDACTED:db-uri-password]");
+    assert_eq!(parsed["service"], "api");
+    assert_eq!(out.structured.unwrap()["total_findings"], 1);
+}

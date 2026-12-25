@@ -132,7 +132,7 @@ pub fn render_pipeline_canvas(
         .id("pipeline-steps-scroll")
         .gap_2()
         .flex_1()
-        .min_h_0()
+        .min_h(px(140.0))
         .overflow_y_scroll()
         .p_3();
 
@@ -412,7 +412,10 @@ pub fn render_pipeline_canvas(
     }
 
     let saved_recipes_section = v_flex()
+        .id("pipeline-recipes-scroll")
         .flex_shrink_0()
+        .max_h(px(155.0))
+        .overflow_y_scroll()
         .gap_1p5()
         .p_3()
         .border_t_1()
