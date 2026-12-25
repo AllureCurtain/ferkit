@@ -4,6 +4,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 mod airlock_cmd;
+mod hooks;
 mod mcp;
 mod open_gui;
 mod scan;
@@ -23,8 +24,6 @@ use ferkit_core::{
     Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
-
-const GATE_EXIT_CODE: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum OutputFormat {
@@ -186,6 +185,13 @@ enum Commands {
     Airlock {
         #[command(subcommand)]
         action: AirlockAction,
+    },
+
+    /// AI Coding Agent & Git safety hooks (`install`, `check-tool-use`, `check-prompt`, `pre-commit`)
+    #[command(visible_alias = "hooks")]
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
     },
 
     /// Offline repository secret & PII scanner with Text, JSON, and SARIF 2.1.0 output (exits 3 on findings)
@@ -417,6 +423,33 @@ enum AirlockAction {
         /// Purge all stored Airlock sessions
         #[arg(long = "all")]
         all: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HookAction {
+    /// Idempotently install FerKit safety hooks (`claude-code`, `cursor`, `git-pre-commit`)
+    Install {
+        /// Target client (`claude-code`, `cursor`, `git-pre-commit`)
+        #[arg(long)]
+        client: String,
+
+        /// Project directory (defaults to current working directory)
+        #[arg(long)]
+        dir: Option<PathBuf>,
+
+        /// Preview planned hook installation without writing any files
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+    /// Evaluate a Claude Code / Cursor PreToolUse JSON payload from stdin
+    CheckToolUse,
+    /// Evaluate a UserPromptSubmit / beforeSubmitPrompt JSON payload from stdin
+    CheckPrompt,
+    /// Scan staged Git files (or explicit file paths) for secrets and invisible bidi chars
+    PreCommit {
+        /// Optional explicit file paths to scan instead of `git diff --cached`
+        files: Vec<PathBuf>,
     },
 }
 
@@ -1055,6 +1088,38 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
             }
         },
 
+        Commands::Hook { action } => match action {
+            HookAction::Install {
+                client,
+                dir,
+                dry_run,
+            } => {
+                reject_unsupported_output_flags(cli, "hook install")?;
+                let root = resolve_recipe_root(dir.as_deref())?;
+                hooks::run_install_hook(client, &root, *dry_run, cli.output == OutputFormat::Json)?;
+            }
+            HookAction::CheckToolUse => {
+                reject_unsupported_output_flags(cli, "hook check-tool-use")?;
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .context("failed to read stdin")?;
+                return hooks::run_check_tool_use(&buf);
+            }
+            HookAction::CheckPrompt => {
+                reject_unsupported_output_flags(cli, "hook check-prompt")?;
+                let mut buf = String::new();
+                io::stdin()
+                    .read_to_string(&mut buf)
+                    .context("failed to read stdin")?;
+                return hooks::run_check_prompt(&buf);
+            }
+            HookAction::PreCommit { files } => {
+                reject_unsupported_output_flags(cli, "hook pre-commit")?;
+                return hooks::run_pre_commit(files, cli.output == OutputFormat::Json);
+            }
+        },
+
         Commands::Scan {
             paths,
             globs,
@@ -1240,7 +1305,11 @@ fn execute_pipeline(
             }
         }
     }
-    Ok(if gate_passed { 0 } else { GATE_EXIT_CODE })
+    Ok(if gate_passed {
+        0
+    } else {
+        hooks::GATE_EXIT_CODE
+    })
 }
 
 fn resolve_recipe_root(dir: Option<&Path>) -> Result<PathBuf> {

@@ -1,10 +1,11 @@
 //! End-to-end CLI v3 integration tests.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn ferkit_bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ferkit"))
@@ -15,6 +16,22 @@ fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("canonicalize repo root")
+}
+
+fn run_with_stdin(args: &[&str], stdin_payload: &str) -> std::process::Output {
+    let mut child = ferkit_bin()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn ferkit");
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_payload.as_bytes())
+            .expect("write stdin payload");
+    }
+    child.wait_with_output().expect("wait for ferkit")
 }
 
 #[test]
@@ -422,4 +439,64 @@ fn cli_v3_scan_sarif_exits_3_and_never_echoes_raw_secret() {
         .expect("SARIF results array");
     assert!(!results.is_empty());
     assert_eq!(results[0]["ruleId"], "github-token");
+}
+
+#[test]
+fn cli_v3_hook_check_tool_use_check_prompt_and_install_dry_run() {
+    // 1. PreToolUse denies direct access to `.env`.
+    let tool_payload = json!({
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/workspace/.env" }
+    })
+    .to_string();
+    let tool_out = run_with_stdin(&["hook", "check-tool-use"], &tool_payload);
+    assert_eq!(tool_out.status.code(), Some(0));
+    let tool_json: Value = serde_json::from_slice(&tool_out.stdout).expect("parse hook output");
+    assert_eq!(
+        tool_json["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+
+    // 2. UserPromptSubmit blocks synthetic secret without echoing it.
+    let secret = concat!("AKIA", "IOSFODNN7EXAMPLE");
+    let prompt_payload = json!({
+        "prompt": format!("Can you inspect why {secret} fails auth?")
+    })
+    .to_string();
+    let prompt_out = run_with_stdin(&["hook", "check-prompt"], &prompt_payload);
+    assert_eq!(prompt_out.status.code(), Some(0));
+    let prompt_raw = String::from_utf8_lossy(&prompt_out.stdout);
+    assert!(
+        !prompt_raw.contains(secret),
+        "check-prompt must never echo raw secret"
+    );
+    let prompt_json: Value = serde_json::from_str(&prompt_raw).expect("parse prompt hook output");
+    assert_eq!(prompt_json["decision"], "block");
+
+    // 3. `hook install --dry-run` writes zero files.
+    let tmp = tempfile::tempdir().expect("create hook tempdir");
+    let install_out = ferkit_bin()
+        .args([
+            "hook",
+            "install",
+            "--client",
+            "claude-code",
+            "--dir",
+            tmp.path().to_str().unwrap(),
+            "--dry-run",
+            "--output",
+            "json",
+        ])
+        .output()
+        .expect("run hook install --dry-run");
+    assert!(
+        install_out.status.success(),
+        "hook install --dry-run failed: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+    let install_json: Value =
+        serde_json::from_slice(&install_out.stdout).expect("parse install json");
+    assert_eq!(install_json["ok"], true);
+    assert_eq!(install_json["dry_run"], true);
+    assert!(!tmp.path().join(".claude/settings.local.json").exists());
 }
