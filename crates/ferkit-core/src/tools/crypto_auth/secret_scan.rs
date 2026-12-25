@@ -29,7 +29,7 @@ fn compiled_rules() -> &'static [SecretRule] {
                 "private-key",
                 "PEM Private Key",
                 "CRITICAL",
-                r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
+                r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----|-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
             ),
             (
                 "aws-access-key",
@@ -109,6 +109,46 @@ fn compiled_rules() -> &'static [SecretRule] {
             })
             .collect()
     })
+}
+
+/// A detected secret span within an input text buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SecretSpan {
+    pub start: usize,
+    pub end: usize,
+    pub rule_id: &'static str,
+    pub label: &'static str,
+    pub severity: &'static str,
+}
+
+/// Scans `raw` using the compiled secret detection rules, deduplicating inner overlaps in rule
+/// priority order and returning spans sorted by byte offset.
+pub(crate) fn scan_secret_spans(
+    raw: &str,
+    cancel: &CancellationToken,
+) -> ToolResult<Vec<SecretSpan>> {
+    let rules = compiled_rules();
+    let mut spans: Vec<SecretSpan> = Vec::new();
+    for rule in rules {
+        cancel.check()?;
+        for m in rule.regex.find_iter(raw) {
+            let start = m.start();
+            let end = m.end();
+            // Skip if a higher-priority finding already covers this exact span
+            if spans.iter().any(|f| start >= f.start && end <= f.end) {
+                continue;
+            }
+            spans.push(SecretSpan {
+                start,
+                end,
+                rule_id: rule.id,
+                label: rule.label,
+                severity: rule.severity,
+            });
+        }
+    }
+    spans.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
+    Ok(spans)
 }
 
 impl Tool for SecretScanTool {
@@ -196,7 +236,6 @@ impl Tool for SecretScanTool {
         }
 
         let mode = options.get_str("mode", "report");
-        let rules = compiled_rules();
 
         #[derive(Clone)]
         struct Finding {
@@ -210,7 +249,6 @@ impl Tool for SecretScanTool {
             end: usize,
         }
 
-        let mut findings: Vec<Finding> = Vec::new();
         let mut line_offsets: Vec<usize> = Vec::new();
         let mut offset = 0usize;
         for line in raw.split_inclusive('\n') {
@@ -221,34 +259,27 @@ impl Tool for SecretScanTool {
             line_offsets.push(0);
         }
 
-        for rule in rules {
-            cancel.check()?;
-            for m in rule.regex.find_iter(&raw) {
-                let start = m.start();
-                let end = m.end();
-                // Skip if a higher-priority finding already covers this exact span
-                if findings.iter().any(|f| start >= f.start && end <= f.end) {
-                    continue;
-                }
-                let line_idx = match line_offsets.binary_search(&start) {
+        let spans = scan_secret_spans(&raw, cancel)?;
+        let findings: Vec<Finding> = spans
+            .into_iter()
+            .map(|span| {
+                let line_idx = match line_offsets.binary_search(&span.start) {
                     Ok(i) => i,
                     Err(i) => i.saturating_sub(1),
                 };
-                let col = raw[line_offsets[line_idx]..start].chars().count() + 1;
-                findings.push(Finding {
+                let col = raw[line_offsets[line_idx]..span.start].chars().count() + 1;
+                Finding {
                     line: line_idx + 1,
                     col,
-                    rule_id: rule.id,
-                    label: rule.label,
-                    severity: rule.severity,
-                    preview: mask_preview(m.as_str()),
-                    start,
-                    end,
-                });
-            }
-        }
-
-        findings.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
+                    rule_id: span.rule_id,
+                    label: span.label,
+                    severity: span.severity,
+                    preview: mask_preview(&raw[span.start..span.end]),
+                    start: span.start,
+                    end: span.end,
+                }
+            })
+            .collect();
 
         let findings_json: Vec<_> = findings
             .iter()
@@ -329,7 +360,7 @@ impl Tool for SecretScanTool {
     }
 }
 
-fn mask_preview(secret: &str) -> String {
+pub(crate) fn mask_preview(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
     if chars.len() <= 10 {
         return "*".repeat(chars.len());

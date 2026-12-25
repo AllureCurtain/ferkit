@@ -5,6 +5,8 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+#[cfg(feature = "crypto-auth")]
+pub mod airlock;
 pub mod cancel;
 pub mod detect;
 pub mod error;
@@ -14,6 +16,8 @@ pub mod schema;
 pub mod tool;
 pub mod tools;
 
+#[cfg(feature = "crypto-auth")]
+pub use airlock::{AirlockOptions, AirlockReplacementMeta, AirlockVault, SealReport, UnsealReport};
 pub use cancel::CancellationToken;
 pub use detect::{DetectionMatch, SmartDetector};
 pub use error::{ToolError, ToolResult};
