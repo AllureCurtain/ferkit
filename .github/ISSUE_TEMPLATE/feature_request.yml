@@ -1,0 +1,48 @@
+name: Feature Request
+description: Propose an improvement to Privacy Airlock, Hooks, Recipe Gates, MCP, CLI, SARIF Scan, or GPUI Visual Inspector
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        FerKit focuses on **100% offline**, pure-Rust (`#![forbid(unsafe_code)]`) capabilities for AI coding agents and developers.
+        For proposing a new atomic offline tool in `ferkit-core`, use the **New Tool Request** template instead.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Privacy Airlock (seal / unseal / vault / MCP zero-leak loop)
+        - Native Hooks (Claude Code / Cursor / Git pre-commit)
+        - Executable Recipe v2 Gates & Assertions
+        - Repo Secret Scan & SARIF 2.1.0
+        - MCP Server (Router / PathSandbox / Streamable HTTP / Prompts)
+        - CLI UX & Agent Onboarding (`ferkit setup`, `ferkit open`, `ferkit pipe`)
+        - 120 Hz GPUI Visual Inspector (`ferkit-gui`)
+        - Packaging, Distribution & CI
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Workflow Friction
+      description: Describe the real AI-agent, CI, or local debugging friction you hit today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Share the desired CLI/MCP/GUI contract, example command, or schema if applicable.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional notes on existing tools or workarounds and why they fall short.

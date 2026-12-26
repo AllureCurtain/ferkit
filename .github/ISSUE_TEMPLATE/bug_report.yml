@@ -14,11 +14,11 @@ body:
     attributes:
       label: Affected Component
       options:
-        - ferkit-core (tool logic / parser)
-        - ferkit-cli (CLI / pipe / completions)
-        - ferkit mcp (MCP stdio server)
-        - ferkit-gui (GPUI desktop app)
-        - Packaging / Installer (DMG / MSI / AppImage)
+        - ferkit-core (tools / AirlockVault / Recipe v2 gates / SmartDetector)
+        - ferkit-cli (CLI / airlock / hook / scan / setup / open / recipes / pipe)
+        - ferkit mcp (MCP stdio / Streamable HTTP / Router / PathSandbox)
+        - ferkit-gui (120 Hz GPUI visual inspector & desktop app)
+        - Packaging / Installer (DMG / MSI / AppImage / Homebrew / Scoop / Winget)
     validations:
       required: true
 

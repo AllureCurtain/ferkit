@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability (Private)
+    url: https://github.com/AllureCurtain/ferkit/security/advisories/new
+    about: Report Privacy Airlock, PathSandbox, hook, or parser vulnerabilities privately via GitHub Security Advisories.
+  - name: Agent Integration, Airlock & Recipes Guide
+    url: https://github.com/AllureCurtain/ferkit/blob/main/docs/AGENT_GUIDE.md
+    about: Read setup guides, MCP router schemas, Privacy Airlock workflows, and all 9 bundled v2 recipes before opening an issue.

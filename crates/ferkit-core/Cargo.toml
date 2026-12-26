@@ -1,6 +1,6 @@
 [package]
 name = "ferkit-core"
-description = "Core UI-independent engine, Tool trait, Smart Detection, and Recipe Pipeline for FerKit"
+description = "Offline Privacy Airlock, executable recipe gates, SmartDetector, and 162-tool pure-Rust engine for FerKit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 documentation.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-keywords = ["cli", "developer-tools", "json", "mcp", "offline"]
+keywords = ["ai-agent", "developer-tools", "mcp", "offline", "privacy"]
 categories = ["command-line-utilities", "development-tools", "encoding"]
 
 [lints]

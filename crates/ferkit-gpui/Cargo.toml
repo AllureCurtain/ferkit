@@ -1,6 +1,6 @@
 [package]
 name = "ferkit-gpui"
-description = "GPU-accelerated desktop developer toolbox built with GPUI and GPUI Kit"
+description = "120 Hz GPUI visual inspector and offline developer workbench for FerKit"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ authors.workspace = true
 documentation.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-keywords = ["desktop", "developer-tools", "gpui", "gui", "toolbox"]
+keywords = ["desktop", "developer-tools", "diff", "gpui", "offline"]
 categories = ["gui", "development-tools"]
 
 [lints]

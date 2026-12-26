@@ -1,6 +1,6 @@
 {
   "version": "0.1.0",
-  "description": "Offline developer toolbox (162 tools) delivered as CLI, MCP server, and GPUI desktop app",
+  "description": "Offline Privacy Airlock, deterministic verification gates, 162-tool CLI/MCP server, and 120 Hz GPUI visual inspector for AI coding agents",
   "homepage": "https://github.com/AllureCurtain/ferkit",
   "license": "MIT OR Apache-2.0",
   "architecture": {

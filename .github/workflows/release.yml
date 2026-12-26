@@ -280,7 +280,7 @@ jobs:
           [Desktop Entry]
           Type=Application
           Name=FerKit
-          Comment=Offline developer toolbox (CLI, MCP server & GPUI desktop app)
+          Comment=Offline Privacy Airlock, verification gates & 120 Hz GPUI visual inspector
           Exec=ferkit-gui
           Icon=ferkit
           Terminal=false

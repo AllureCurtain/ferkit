@@ -4,7 +4,7 @@ cask "ferkit" do
 
   url "https://github.com/AllureCurtain/ferkit/releases/download/v#{version}/FerKit-#{version}.dmg"
   name "FerKit"
-  desc "Offline developer toolbox (CLI, MCP server & GPUI desktop app)"
+  desc "Offline Privacy Airlock, verification gates, and 120 Hz GPUI visual inspector"
   homepage "https://github.com/AllureCurtain/ferkit"
 
   livecheck do

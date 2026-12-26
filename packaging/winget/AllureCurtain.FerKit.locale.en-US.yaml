@@ -9,21 +9,25 @@ PackageUrl: https://github.com/AllureCurtain/ferkit
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/AllureCurtain/ferkit/blob/main/LICENSE-MIT
 Copyright: Copyright (c) FerKit Contributors
-ShortDescription: Offline developer toolbox (162 tools) delivered as CLI, MCP server, and GPUI desktop app.
+ShortDescription: Offline Privacy Airlock, verification gates, CLI/MCP server, and 120 Hz GPUI visual inspector for AI coding agents.
 Description: >-
-  FerKit bundles 162 offline atomic developer tools across 11 categories into a single pure-Rust
-  engine with zero telemetry, delivered as a Unix-pipe-friendly CLI (ferkit), a native MCP server
-  for AI coding agents (ferkit mcp), and a cross-platform GPUI desktop application (ferkit-gui).
+  FerKit provides an offline reversible Privacy Airlock (AES-256-GCM), native AI agent and Git
+  hooks, executable .ferkit/recipes/ v2 verification gates, repo-wide SARIF 2.1.0 secret scanning,
+  162 zero-dependency pure-Rust offline tools across CLI and an 8-meta-tool MCP router, and a
+  120 Hz GPUI visual inspector (ferkit-gui).
 Moniker: ferkit
 Tags:
+  - ai-agent
   - cli
   - developer-tools
-  - offline
-  - json
-  - mcp
   - diff
-  - crypto
+  - gpui
+  - mcp
+  - offline
+  - privacy
   - rust
+  - sarif
+  - security
 ReleaseNotesUrl: https://github.com/AllureCurtain/ferkit/releases/tag/v0.1.0
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0

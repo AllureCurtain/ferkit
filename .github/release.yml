@@ -1,0 +1,33 @@
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+    authors:
+      - dependabot
+  categories:
+    - title: Privacy Airlock & Security
+      labels:
+        - security
+        - privacy
+        - airlock
+    - title: New Features
+      labels:
+        - enhancement
+        - feature
+    - title: Performance & Binary Size
+      labels:
+        - performance
+    - title: Bug Fixes
+      labels:
+        - bug
+    - title: Documentation & Engineering Standards
+      labels:
+        - documentation
+        - refactor
+    - title: Dependencies & Maintenance
+      labels:
+        - dependencies
+        - chore
+    - title: Other Changes
+      labels:
+        - "*"

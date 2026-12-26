@@ -1,5 +1,5 @@
 class Ferkit < Formula
-  desc "Offline developer toolbox (162 tools) delivered as CLI and MCP server"
+  desc "Offline Privacy Airlock, verification gates, and MCP/CLI tools for AI agents"
   homepage "https://github.com/AllureCurtain/ferkit"
   version "0.1.0"
   license any_of: ["MIT", "Apache-2.0"]
