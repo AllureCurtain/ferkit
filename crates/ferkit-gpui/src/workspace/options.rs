@@ -399,7 +399,7 @@ impl FerKitWorkspace {
                     self.select_option_states.insert(key.to_owned(), select);
                     self._option_subs.push(sub);
                 }
-                OptionKind::Bool | OptionKind::Select { .. } => {}
+                _ => {}
             }
         }
     }

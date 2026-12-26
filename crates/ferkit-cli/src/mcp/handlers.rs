@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ferkit_core::{
     evaluate_assertions, parse_inline_assertion, AirlockOptions, AirlockVault, BinarySource,
-    CancellationToken, GateReport, Pipeline, RecipeAssertion, RecipeOverride, SmartDetector, Tool,
-    ToolCategory, ToolInput, ToolOptions, ToolOutput, ToolRegistry,
+    CancellationToken, GateReport, Pipeline, RecipeAssertion, RecipeOverride, SmartDetector,
+    StepCapture, Tool, ToolCategory, ToolInput, ToolOptions, ToolOutput, ToolRegistry,
 };
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
@@ -439,17 +439,22 @@ fn handle_pipeline_call(
     let step_ids: Vec<String> = pipeline.steps().iter().map(|s| s.tool_id.clone()).collect();
     let total_steps = step_ids.len().max(1);
 
-    let rep =
-        match pipeline.execute_with_progress(registry, &initial_input, cancel, false, |step_num| {
+    let rep = match pipeline.execute_with_progress(
+        registry,
+        &initial_input,
+        cancel,
+        StepCapture::Skip,
+        |step_num| {
             let tool_label = step_ids
                 .get(step_num.saturating_sub(1))
                 .map_or("step", String::as_str);
             let msg = format!("Step {step_num}/{total_steps}: {tool_label}");
             emit_progress(progress_writer, progress_token, step_num, total_steps, &msg);
-        }) {
-            Ok(rep) => rep,
-            Err(err) => return tool_result_err(req_id, err.to_string()),
-        };
+        },
+    ) {
+        Ok(rep) => rep,
+        Err(err) => return tool_result_err(req_id, err.to_string()),
+    };
 
     let gate_report: Option<GateReport> = if skip_assertions {
         None
@@ -585,6 +590,12 @@ fn handle_detect_call(
                             Ok(m) => m,
                             Err(err) => return tool_result_err(req_id, err.to_string()),
                         }
+                    }
+                    Ok(_) => {
+                        return tool_result_err(
+                            req_id,
+                            "Unsupported binary source variant".to_owned(),
+                        );
                     }
                     Err(err) => return tool_result_err(req_id, err.to_string()),
                 }

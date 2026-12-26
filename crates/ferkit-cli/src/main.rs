@@ -22,7 +22,7 @@ use clap_complete::Shell;
 use ferkit_core::{
     discover_project_recipes, evaluate_assertions, parse_inline_assertion, BinarySource,
     CancellationToken, Pipeline, ProjectRecipe, RecipeAssertion, RecipeOverride, SmartDetector,
-    Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
+    StepCapture, Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
 
@@ -1313,8 +1313,13 @@ fn execute_pipeline(
     let want_json = cli.output == OutputFormat::Json;
     let detected = detect_input_best(registry, &tool_input, want_json);
 
+    let capture = if want_json {
+        StepCapture::Capture
+    } else {
+        StepCapture::Skip
+    };
     let report =
-        pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), want_json)?;
+        pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), capture)?;
 
     let gate = if assertions.is_empty() {
         None

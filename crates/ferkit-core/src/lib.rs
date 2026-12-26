@@ -4,6 +4,11 @@
 //! and the `ferkit-gpui` GPU-accelerated desktop developer toolbox.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![warn(missing_docs)]
+#![warn(clippy::must_use_candidate)]
+#![warn(clippy::return_self_not_must_use)]
+#![warn(clippy::missing_errors_doc)]
+#![warn(clippy::wildcard_imports)]
 
 #[cfg(feature = "crypto-auth")]
 pub mod airlock;
@@ -24,7 +29,7 @@ pub use error::{ToolError, ToolResult};
 pub use pipeline::{
     discover_project_recipes, evaluate_assertions, parse_inline_assertion, AssertionResult,
     GateReport, OverrideTarget, Pipeline, PipelineReport, PipelineStep, ProjectRecipe,
-    RecipeAssertion, RecipeInputSpec, RecipeOverride, StepTrace,
+    RecipeAssertion, RecipeInputSpec, RecipeOverride, StepCapture, StepTrace,
 };
 pub use registry::{fuzzy_match_indices, SearchHit, ToolRegistry};
 pub use ropey::Rope;

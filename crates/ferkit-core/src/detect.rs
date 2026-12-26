@@ -16,9 +16,13 @@ pub const MAX_DETECTION_SAMPLE_BYTES: usize = 64 * 1024;
 /// A candidate tool recommendation returned by `SmartDetector`.
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectionMatch {
+    /// Canonical identifier of the matched tool.
     pub tool_id: &'static str,
+    /// Human-readable display name of the matched tool.
     pub tool_name: &'static str,
+    /// Category that the matched tool belongs to.
     pub category: ToolCategory,
+    /// Heuristic confidence score in `[0.0, 1.0]`.
     pub confidence: f32,
 }
 
@@ -27,6 +31,7 @@ pub struct SmartDetector;
 
 impl SmartDetector {
     /// Extracts a valid UTF-8 prefix of at most `MAX_DETECTION_SAMPLE_BYTES`.
+    #[must_use]
     pub fn sample_prefix(input: &str) -> &str {
         if input.len() <= MAX_DETECTION_SAMPLE_BYTES {
             return input;
@@ -39,6 +44,7 @@ impl SmartDetector {
     }
 
     /// Runs lightweight heuristics across all registered tools and returns ranked matches.
+    #[must_use]
     pub fn detect(registry: &ToolRegistry, input: &str) -> Vec<DetectionMatch> {
         let sample = Self::sample_prefix(input).trim();
         if sample.is_empty() {
@@ -74,11 +80,13 @@ impl SmartDetector {
     }
 
     /// Convenience helper returning the highest-confidence tool match, if any.
+    #[must_use]
     pub fn detect_best(registry: &ToolRegistry, input: &str) -> Option<DetectionMatch> {
         Self::detect(registry, input).into_iter().next()
     }
 
     /// Runs binary and (when valid UTF-8 without NUL) text heuristics on up to 64 KiB of bytes.
+    #[must_use]
     pub fn detect_bytes(registry: &ToolRegistry, bytes: &[u8]) -> Vec<DetectionMatch> {
         if bytes.is_empty() {
             return Vec::new();
@@ -127,11 +135,16 @@ impl SmartDetector {
     }
 
     /// Convenience helper returning the highest-confidence match for raw bytes, if any.
+    #[must_use]
     pub fn detect_bytes_best(registry: &ToolRegistry, bytes: &[u8]) -> Option<DetectionMatch> {
         Self::detect_bytes(registry, bytes).into_iter().next()
     }
 
     /// Reads at most `MAX_DETECTION_SAMPLE_BYTES` (64 KiB) from `path` and runs `detect_bytes`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `path` cannot be opened or read.
     pub fn detect_file(registry: &ToolRegistry, path: &Path) -> ToolResult<Vec<DetectionMatch>> {
         let file = File::open(path).map_err(|e| {
             ToolError::InvalidInput(format!("failed to open file `{}`: {e}", path.display()))
@@ -146,6 +159,10 @@ impl SmartDetector {
     }
 
     /// Convenience helper returning the highest-confidence match for a file, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `path` cannot be opened or read.
     pub fn detect_file_best(
         registry: &ToolRegistry,
         path: &Path,

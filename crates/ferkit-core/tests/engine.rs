@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::fs;
 
 use ferkit_core::{
-    discover_project_recipes, CancellationToken, OptionSpec, Pipeline, SmartDetector, ToolCategory,
-    ToolInput, ToolOptions, ToolRegistry,
+    discover_project_recipes, CancellationToken, OptionSpec, Pipeline, SmartDetector, StepCapture,
+    ToolCategory, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
 
@@ -219,7 +219,7 @@ fn pipeline_executes_roundtrips_traces_and_propagates_cancellation() {
 
     let input = ToolInput::from_text("eyJiIjoxLCJhIjoyfQ%3D%3D");
     let report = pipeline
-        .execute_with_trace(&reg, &input, &cancel, true)
+        .execute_with_trace(&reg, &input, &cancel, StepCapture::Capture)
         .expect("pipeline succeeds");
     assert_eq!(report.steps.len(), 3);
     assert!(!report.steps[0].output_text.is_empty());
@@ -231,10 +231,23 @@ fn pipeline_executes_roundtrips_traces_and_propagates_cancellation() {
 
     // Without intermediate output capture, output_text in traces is omitted while output_bytes is recorded.
     let light = pipeline
-        .execute_with_trace(&reg, &input, &cancel, false)
+        .execute_with_trace(&reg, &input, &cancel, StepCapture::Skip)
         .expect("light pipeline succeeds");
     assert!(light.steps[0].output_text.is_empty());
     assert!(light.steps[0].output_bytes > 0);
+
+    // Existing library callers can still pass a boolean to both entry points.
+    let traced = pipeline
+        .execute_with_trace(&reg, &input, &cancel, true)
+        .unwrap();
+    assert_eq!(traced.steps[0].output_text, report.steps[0].output_text);
+    let mut progress = Vec::new();
+    let skipped = pipeline
+        .execute_with_progress(&reg, &input, &cancel, false, |step| progress.push(step))
+        .unwrap();
+    assert_eq!(progress, [1, 2, 3]);
+    assert!(skipped.steps.iter().all(|step| step.output_text.is_empty()));
+    assert_eq!(skipped.final_output.text, report.final_output.text);
 
     // Pre-cancelled token propagates ToolError::Cancelled (is_cancelled() == true).
     cancel.cancel();

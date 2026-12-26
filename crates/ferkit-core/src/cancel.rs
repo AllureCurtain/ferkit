@@ -16,6 +16,7 @@ pub struct CancellationToken {
 
 impl CancellationToken {
     /// Creates a new uncancelled token.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -27,11 +28,16 @@ impl CancellationToken {
 
     /// Returns `true` if cancellation has been requested.
     #[inline]
+    #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// Returns `Err(ToolError::Cancelled)` if cancellation has been requested.
+    /// Checks whether cancellation has been requested.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Cancelled`] if cancellation has been requested.
     #[inline]
     pub fn check(&self) -> ToolResult<()> {
         if self.is_cancelled() {

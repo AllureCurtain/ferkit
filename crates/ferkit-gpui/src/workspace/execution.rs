@@ -7,7 +7,9 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ferkit_core::{BinarySource, CancellationToken, OptionValue, Pipeline, ToolInput, ToolOptions};
+use ferkit_core::{
+    BinarySource, CancellationToken, OptionValue, Pipeline, StepCapture, ToolInput, ToolOptions,
+};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{RangeDecoration, RangeDecorationStyle};
 use gpui_kit::*;
@@ -62,6 +64,7 @@ fn extract_source_image_bytes(input: &ToolInput) -> Option<Vec<u8>> {
                 (!b.is_empty() && b.len() <= MAX_SOURCE_IMAGE_BYTES).then(|| b.clone())
             }
             BinarySource::File(path) => read_file_capped(path),
+            _ => None,
         },
         ToolInput::Text(s) => decode_inline_image_bytes(s),
         ToolInput::Rope(r) => {
@@ -77,9 +80,7 @@ fn extract_source_image_bytes(input: &ToolInput) -> Option<Vec<u8>> {
             }
             decode_inline_image_bytes(&left.to_string())
         }
-        ToolInput::Empty | ToolInput::Stdin | ToolInput::MultiFile(_) | ToolInput::Directory(_) => {
-            None
-        }
+        _ => None,
     }
 }
 
@@ -196,7 +197,7 @@ impl FerKitWorkspace {
                             &registry,
                             &input,
                             &token,
-                            true,
+                            StepCapture::Capture,
                             |step| progress.store(step, std::sync::atomic::Ordering::Relaxed),
                         )
                     })

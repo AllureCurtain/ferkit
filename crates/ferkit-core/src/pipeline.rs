@@ -16,12 +16,15 @@ use crate::tool::{ToolInput, ToolOutput};
 /// A single step inside a pipeline recipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineStep {
+    /// Canonical tool identifier or alias invoked by this step.
     pub tool_id: String,
+    /// Raw `key=value` option pairs supplied for this step.
     pub raw_options: Vec<(String, String)>,
 }
 
 /// Target selector for a [`RecipeOverride`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum OverrideTarget {
     /// Applies to the unique step in the pipeline whose schema declares `key`.
     AnyUnique,
@@ -34,13 +37,21 @@ pub enum OverrideTarget {
 /// Option override applied to a [`Pipeline`] before execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecipeOverride {
+    /// Selector identifying which step(s) in the pipeline receive this override.
     pub target: OverrideTarget,
+    /// Option key name to set or replace.
     pub key: String,
+    /// Raw string value parsed against the target step's option schema.
     pub value: String,
 }
 
 impl RecipeOverride {
     /// Parses `key=val`, `1.key=val`, or `tool-id.key=val` into a [`RecipeOverride`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `spec` lacks `=`, has an empty key or target, or
+    /// specifies an invalid or zero 1-based step index.
     pub fn parse(spec: &str) -> ToolResult<Self> {
         let (lhs, value) = spec.split_once('=').ok_or_else(|| {
             ToolError::InvalidInput(format!(
@@ -90,15 +101,40 @@ impl RecipeOverride {
     }
 }
 
+/// Controls whether intermediate per-step text outputs are captured in [`StepTrace::output_text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StepCapture {
+    /// Capture up to 64 KiB of each step's intermediate text output for visual inspection.
+    #[default]
+    Capture,
+    /// Skip cloning intermediate outputs (recommended for CLI/MCP runs on large payloads).
+    Skip,
+}
+
+// Keep callers using the original capture_step_outputs flag source-compatible.
+impl From<bool> for StepCapture {
+    fn from(capture_step_outputs: bool) -> Self {
+        if capture_step_outputs {
+            Self::Capture
+        } else {
+            Self::Skip
+        }
+    }
+}
+
 /// Execution timing and output trace for a single step.
 #[derive(Debug, Clone, Serialize)]
 pub struct StepTrace {
+    /// 1-based index of this step in the pipeline.
     pub step: usize,
+    /// Canonical identifier of the tool executed at this step.
     pub tool_id: String,
+    /// Wall-clock execution duration of this step in microseconds.
     pub duration_us: u128,
+    /// Byte length of the step's text or binary output (whichever is larger).
     pub output_bytes: usize,
     /// Captures the intermediate output produced by this step when requested by the GPUI
-    /// Visual Pipeline Composer; empty when `capture_step_outputs` is `false`.
+    /// Visual Pipeline Composer; empty when [`StepCapture::Skip`] is passed.
     #[serde(skip_serializing)]
     pub output_text: String,
 }
@@ -106,8 +142,11 @@ pub struct StepTrace {
 /// Result of running a complete multi-tool pipeline.
 #[derive(Debug, Clone, Serialize)]
 pub struct PipelineReport {
+    /// Output produced by the final step of the pipeline.
     pub final_output: ToolOutput,
+    /// Per-step timing and output traces in execution order.
     pub steps: Vec<StepTrace>,
+    /// Total wall-clock duration across the entire pipeline run in microseconds.
     pub total_duration_us: u128,
 }
 
@@ -123,6 +162,11 @@ impl Pipeline {
     ///
     /// Top-level `|` characters outside single or double quotes split steps,
     /// while quoted option values (`key="a b | c"` or `'key=a | b'`) are preserved intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if quotes are unclosed, any step argument is not in
+    /// `key=value` form, or the expression contains no steps.
     pub fn parse(spec: &str) -> ToolResult<Self> {
         let mut steps = Vec::new();
         for raw_segment in split_unquoted_pipes(spec)? {
@@ -160,8 +204,13 @@ impl Pipeline {
         Ok(Self { steps })
     }
 
-    /// Parses only the `key=value` option string of a single step (used by GPUI's per-step option input),
-    /// supporting shell quotes such as `filter='.items[] | .id' sort_keys=true`.
+    /// Parses only the `key=value` option string of a single step (used by GPUI's per-step option
+    /// input), supporting shell quotes such as `filter='.items[] | .id' sort_keys=true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if quotes are unclosed, an argument lacks `=`, or an
+    /// option key is empty.
     pub fn parse_step_options(raw_args: &str) -> ToolResult<Vec<(String, String)>> {
         let trimmed = raw_args.trim();
         if trimmed.is_empty() {
@@ -186,12 +235,15 @@ impl Pipeline {
         Ok(raw_options)
     }
 
+    /// Returns the ordered slice of steps in this pipeline.
+    #[must_use]
     pub fn steps(&self) -> &[PipelineStep] {
         &self.steps
     }
 
     /// Formats a pipeline back into a shell-safe `ferkit pipe` recipe string
     /// (e.g. `url-decode | base64-decode | json-query filter=".roles | .[1]"`).
+    #[must_use]
     pub fn to_recipe_string(&self) -> String {
         self.steps
             .iter()
@@ -210,12 +262,21 @@ impl Pipeline {
             .join(" | ")
     }
 
-    /// Creates a `Pipeline` directly from structured `PipelineStep` items (used by GPUI Recipe Composer).
+    /// Creates a `Pipeline` directly from structured `PipelineStep` items (used by GPUI Recipe
+    /// Composer).
+    #[must_use]
     pub fn from_steps(steps: Vec<PipelineStep>) -> Self {
         Self { steps }
     }
 
     /// Clones the pipeline and applies validated option overrides to targeted steps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::UnknownTool`] if a pipeline step references an unregistered tool,
+    /// [`ToolError::InvalidInput`] if a step index or target tool is out of range/missing, or
+    /// [`ToolError::InvalidOption`] if an override key is unknown, ambiguous, or has an invalid
+    /// value.
     pub fn with_option_overrides(
         &self,
         registry: &ToolRegistry,
@@ -337,42 +398,58 @@ impl Pipeline {
     }
 
     /// Executes all steps sequentially and captures intermediate step outputs for inspection.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Cancelled`] if `cancel` is triggered, [`ToolError::UnknownTool`] if a
+    /// step tool is not registered, [`ToolError::InvalidInput`] if an empty pipeline receives
+    /// non-UTF-8 binary input, or [`ToolError::PipelineStep`] wrapping any step option/execution
+    /// failure.
     pub fn execute(
         &self,
         registry: &ToolRegistry,
         initial_input: &ToolInput,
         cancel: &CancellationToken,
     ) -> ToolResult<PipelineReport> {
-        self.execute_with_trace(registry, initial_input, cancel, true)
+        self.execute_with_trace(registry, initial_input, cancel, StepCapture::Capture)
     }
 
-    /// Executes all steps sequentially, optionally skipping intermediate output cloning
-    /// (recommended for CLI/MCP runs on large payloads).
+    /// Executes all steps sequentially, controlled by `capture` to optionally skip intermediate
+    /// output cloning (recommended for CLI/MCP runs on large payloads).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Cancelled`] if `cancel` is triggered, [`ToolError::UnknownTool`] if a
+    /// step tool is not registered, [`ToolError::InvalidInput`] if an empty pipeline receives
+    /// non-UTF-8 binary input, or [`ToolError::PipelineStep`] wrapping any step option/execution
+    /// failure.
     pub fn execute_with_trace(
         &self,
         registry: &ToolRegistry,
         initial_input: &ToolInput,
         cancel: &CancellationToken,
-        capture_step_outputs: bool,
+        capture: impl Into<StepCapture>,
     ) -> ToolResult<PipelineReport> {
-        self.execute_with_progress(
-            registry,
-            initial_input,
-            cancel,
-            capture_step_outputs,
-            |_| {},
-        )
+        self.execute_with_progress(registry, initial_input, cancel, capture, |_| {})
     }
 
     /// Reports the one-based step number just before each tool starts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Cancelled`] if `cancel` is triggered, [`ToolError::UnknownTool`] if a
+    /// step tool is not registered, [`ToolError::InvalidInput`] if an empty pipeline receives
+    /// non-UTF-8 binary input, or [`ToolError::PipelineStep`] wrapping any step option/execution
+    /// failure.
     pub fn execute_with_progress(
         &self,
         registry: &ToolRegistry,
         initial_input: &ToolInput,
         cancel: &CancellationToken,
-        capture_step_outputs: bool,
+        capture: impl Into<StepCapture>,
         mut on_step: impl FnMut(usize),
     ) -> ToolResult<PipelineReport> {
+        let capture = capture.into();
         let total_start = Instant::now();
         if self.steps.is_empty() {
             cancel.check()?;
@@ -454,7 +531,7 @@ impl Pipeline {
                 .text
                 .len()
                 .max(out.binary.as_ref().map_or(0, |b| b.bytes.len()));
-            let captured = if capture_step_outputs {
+            let captured = if capture == StepCapture::Capture {
                 if out.text.len() > 64 * 1024 {
                     let mut end = 64 * 1024;
                     while !out.text.is_char_boundary(end) {
@@ -603,12 +680,16 @@ const MAX_RECIPE_FILE_BYTES: u64 = 256 * 1024;
 /// Declares the expected input shape for a project recipe contract.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RecipeInputSpec {
+    /// Input kind identifier (for example `text`, `pair`, or `file`).
     #[serde(default)]
     pub kind: String,
+    /// Optional human-readable description of the expected input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional description of the left input pane for two-pane recipes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<String>,
+    /// Optional description of the right input pane for two-pane recipes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right: Option<String>,
 }
@@ -616,8 +697,11 @@ pub struct RecipeInputSpec {
 /// Deterministic gate assertion evaluated against a pipeline's final output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecipeAssertion {
+    /// Short display name identifying this assertion.
     pub name: String,
+    /// Expression evaluated against the pipeline output (jq syntax when `json-data` is enabled).
     pub expr: String,
+    /// Optional custom failure message shown when the assertion does not pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -625,10 +709,15 @@ pub struct RecipeAssertion {
 /// Outcome of evaluating a single [`RecipeAssertion`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssertionResult {
+    /// Display name of the evaluated assertion.
     pub name: String,
+    /// Normalized assertion expression that was evaluated.
     pub expr: String,
+    /// Whether the assertion evaluated to a truthy verdict.
     pub passed: bool,
+    /// Concrete JSON value produced by evaluating `expr`.
     pub actual: serde_json::Value,
+    /// Optional custom message carried over from [`RecipeAssertion::message`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -636,24 +725,35 @@ pub struct AssertionResult {
 /// Aggregate gate verdict across all assertions on a pipeline run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GateReport {
+    /// `true` if every assertion in [`Self::results`] passed.
     pub passed: bool,
+    /// Individual evaluation outcomes in declaration order.
     pub results: Vec<AssertionResult>,
 }
 
 /// Validated, secret-sanitized project recipe discovered from `<root>/.ferkit/recipes/*.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectRecipe {
+    /// Display name of the recipe (defaults to the JSON file stem).
     pub name: String,
+    /// Filesystem path to the discovered recipe JSON file.
     pub path: PathBuf,
+    /// Canonical tool identifiers for each step in execution order.
     pub steps: Vec<String>,
+    /// Secret-stripped formatted option strings aligned with [`Self::steps`].
     pub step_args: Vec<String>,
+    /// Full shell-safe pipe expression reconstructed from the sanitized steps.
     pub recipe_expr: String,
+    /// Optional summary describing what the recipe does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Optional guidance explaining when to run this recipe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when_to_use: Option<String>,
+    /// Optional input contract expected by the recipe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inputs: Option<RecipeInputSpec>,
+    /// Optional deterministic gate assertions attached to the recipe.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assertions: Vec<RecipeAssertion>,
 }
@@ -679,6 +779,10 @@ struct RawProjectRecipe {
 }
 
 /// Parses an inline CLI/MCP assertion spec in either `expr` or `name:expr` form.
+///
+/// # Errors
+///
+/// Returns [`ToolError::InvalidInput`] if `spec` is empty or whitespace-only.
 pub fn parse_inline_assertion(spec: &str) -> ToolResult<RecipeAssertion> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -713,6 +817,11 @@ pub fn parse_inline_assertion(spec: &str) -> ToolResult<RecipeAssertion> {
 }
 
 /// Evaluates deterministic gate assertions against a pipeline's final [`ToolOutput`].
+///
+/// # Errors
+///
+/// Returns [`ToolError::InvalidInput`] if an assertion expression is empty or fails to parse/
+/// compile, or [`ToolError::Execution`] if JSON conversion or jq evaluation fails at runtime.
 pub fn evaluate_assertions(
     output: &ToolOutput,
     assertions: &[RecipeAssertion],
@@ -1020,7 +1129,9 @@ fn resolve_fallback_lhs(
 }
 
 /// Discovers validated, secret-stripped `.ferkit/recipes/*.json` files under `root`.
-/// Caps discovery at 100 files and 256 KiB per file; silently skips malformed files or unknown tools.
+/// Caps discovery at 100 files and 256 KiB per file; silently skips malformed files or unknown
+/// tools.
+#[must_use]
 pub fn discover_project_recipes(root: &Path, registry: &ToolRegistry) -> Vec<ProjectRecipe> {
     let ferkit_dir = root.join(".ferkit");
     if !fs::symlink_metadata(&ferkit_dir).is_ok_and(|meta| meta.is_dir()) {
@@ -1061,9 +1172,8 @@ pub fn discover_project_recipes(root: &Path, registry: &ToolRegistry) -> Vec<Pro
         .collect()
 }
 
-fn trim_optional_string(opt: Option<String>) -> Option<String> {
-    opt.as_deref()
-        .map(str::trim)
+fn trim_optional_string(opt: Option<&str>) -> Option<String> {
+    opt.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
 }
@@ -1117,7 +1227,7 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         clean_assertions.push(RecipeAssertion {
             name: name.to_owned(),
             expr: expr.to_owned(),
-            message: trim_optional_string(assertion.message),
+            message: trim_optional_string(assertion.message.as_deref()),
         });
     }
 
@@ -1148,13 +1258,13 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         .and_then(|s| s.to_str())
         .unwrap_or("recipe")
         .to_owned();
-    let name = trim_optional_string(raw.name).unwrap_or(fallback_name);
+    let name = trim_optional_string(raw.name.as_deref()).unwrap_or(fallback_name);
     let recipe_expr = Pipeline::from_steps(clean_steps).to_recipe_string();
     let inputs = raw.inputs.map(|spec| RecipeInputSpec {
         kind: spec.kind.trim().to_owned(),
-        description: trim_optional_string(spec.description),
-        left: trim_optional_string(spec.left),
-        right: trim_optional_string(spec.right),
+        description: trim_optional_string(spec.description.as_deref()),
+        left: trim_optional_string(spec.left.as_deref()),
+        right: trim_optional_string(spec.right.as_deref()),
     });
 
     Some(ProjectRecipe {
@@ -1163,8 +1273,8 @@ fn load_project_recipe(path: &Path, registry: &ToolRegistry) -> Option<ProjectRe
         steps: step_ids,
         step_args: clean_args,
         recipe_expr,
-        description: trim_optional_string(raw.description),
-        when_to_use: trim_optional_string(raw.when_to_use),
+        description: trim_optional_string(raw.description.as_deref()),
+        when_to_use: trim_optional_string(raw.when_to_use.as_deref()),
         inputs,
         assertions: clean_assertions,
     })

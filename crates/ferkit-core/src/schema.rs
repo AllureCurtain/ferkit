@@ -11,12 +11,17 @@ use crate::error::{ToolError, ToolResult};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OptionValue {
+    /// Boolean toggle value.
     Bool(bool),
+    /// Signed 64-bit integer value.
     Int(i64),
+    /// UTF-8 string value.
     Text(String),
 }
 
 impl OptionValue {
+    /// Returns the inner boolean if this value is [`OptionValue::Bool`].
+    #[must_use]
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(v) => Some(*v),
@@ -24,6 +29,8 @@ impl OptionValue {
         }
     }
 
+    /// Returns the inner integer if this value is [`OptionValue::Int`].
+    #[must_use]
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::Int(v) => Some(*v),
@@ -31,6 +38,8 @@ impl OptionValue {
         }
     }
 
+    /// Returns the inner string slice if this value is [`OptionValue::Text`].
+    #[must_use]
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Text(v) => Some(v.as_str()),
@@ -40,12 +49,25 @@ impl OptionValue {
 }
 
 /// Supported UI / CLI control types for a tool parameter.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OptionKind {
+    /// Boolean checkbox or flag.
     Bool,
-    Int { min: Option<i64>, max: Option<i64> },
-    Select { choices: Vec<&'static str> },
+    /// Integer input with optional inclusive bounds.
+    Int {
+        /// Optional inclusive minimum value.
+        min: Option<i64>,
+        /// Optional inclusive maximum value.
+        max: Option<i64>,
+    },
+    /// Fixed list of allowed string values.
+    Select {
+        /// Allowed option values in display order.
+        choices: Vec<&'static str>,
+    },
+    /// Free-form text input.
     Text,
 }
 
@@ -53,19 +75,27 @@ pub enum OptionKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptionWidthHint {
+    /// Narrow control for short flags or delimiters.
     Compact,
+    /// Standard toolbar control width.
     #[default]
     Normal,
+    /// Expanded control for long expressions or keys.
     Wide,
 }
 
 /// Declarative specification of a single tool option.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OptionSpec {
+    /// Unique machine-readable option key.
     pub key: &'static str,
+    /// Human-readable label shown in UI controls.
     pub label: &'static str,
+    /// Short help text describing what the option controls.
     pub description: &'static str,
+    /// Control type and validation constraints.
     pub kind: OptionKind,
+    /// Default value used when the option is omitted.
     pub default: OptionValue,
     /// Hint for GUI controls to mask sensitive values (API secrets, keys, passphrases).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -83,6 +113,8 @@ fn is_normal_width(hint: &OptionWidthHint) -> bool {
 }
 
 impl OptionSpec {
+    /// Creates a boolean option specification.
+    #[must_use]
     pub fn bool_opt(
         key: &'static str,
         label: &'static str,
@@ -101,6 +133,8 @@ impl OptionSpec {
         }
     }
 
+    /// Creates a bounded integer option specification.
+    #[must_use]
     pub fn int_opt(
         key: &'static str,
         label: &'static str,
@@ -121,6 +155,8 @@ impl OptionSpec {
         }
     }
 
+    /// Creates a fixed-choice selection option specification.
+    #[must_use]
     pub fn select_opt(
         key: &'static str,
         label: &'static str,
@@ -140,6 +176,8 @@ impl OptionSpec {
         }
     }
 
+    /// Creates a free-form text option specification.
+    #[must_use]
     pub fn text_opt(
         key: &'static str,
         label: &'static str,
@@ -159,12 +197,14 @@ impl OptionSpec {
     }
 
     /// Marks this text option as sensitive (keys, passphrases, HMAC secrets).
+    #[must_use]
     pub fn as_secret(mut self) -> Self {
         self.secret = true;
         self
     }
 
     /// Marks this text option as needing wider editor space (PEM keys, filters, regexes).
+    #[must_use]
     pub fn as_wide(mut self) -> Self {
         self.wide = true;
         self.width_hint = OptionWidthHint::Wide;
@@ -172,6 +212,7 @@ impl OptionSpec {
     }
 
     /// Marks this text option as needing compact toolbar width (delimiters, short flags).
+    #[must_use]
     pub fn as_compact(mut self) -> Self {
         self.wide = false;
         self.width_hint = OptionWidthHint::Compact;
@@ -179,6 +220,7 @@ impl OptionSpec {
     }
 
     /// Sets an explicit [`OptionWidthHint`].
+    #[must_use]
     pub fn with_width_hint(mut self, hint: OptionWidthHint) -> Self {
         self.width_hint = hint;
         self.wide = hint == OptionWidthHint::Wide;
@@ -186,6 +228,11 @@ impl OptionSpec {
     }
 
     /// Parses a raw CLI `key=value` string according to this option's `OptionKind`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidOption`] if `raw` cannot be parsed as the expected type, is
+    /// outside integer bounds, or is not in the allowed choice list.
     pub fn parse_raw(&self, raw: &str) -> ToolResult<OptionValue> {
         match &self.kind {
             OptionKind::Bool => match raw.trim().to_ascii_lowercase().as_str() {
@@ -223,6 +270,11 @@ impl OptionSpec {
     }
 
     /// Strictly parses a typed JSON value (used by MCP / Agent callers).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidOption`] if `val` has the wrong JSON type, violates integer
+    /// bounds, or is not in the allowed choice list.
     pub fn parse_json(&self, val: &Value) -> ToolResult<OptionValue> {
         match &self.kind {
             OptionKind::Bool => {
@@ -269,6 +321,7 @@ impl OptionSpec {
     }
 
     /// Converts this option specification to a standard JSON Schema property descriptor.
+    #[must_use]
     pub fn to_json_schema(&self) -> Value {
         match &self.kind {
             OptionKind::Bool => json!({
@@ -340,11 +393,14 @@ pub struct ToolOptions {
 }
 
 impl ToolOptions {
+    /// Creates an empty options map.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Initializes options with the schema's defaults.
+    #[must_use]
     pub fn from_defaults(schema: &[OptionSpec]) -> Self {
         let mut opts = Self::new();
         for spec in schema {
@@ -355,6 +411,10 @@ impl ToolOptions {
     }
 
     /// Builds validated `ToolOptions` from `key=value` pairs against a tool's schema.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidOption`] if any key is unknown or its value fails parsing.
     pub fn from_pairs<'a>(
         schema: &[OptionSpec],
         pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -373,6 +433,11 @@ impl ToolOptions {
 
     /// Strictly parses options from a JSON object (rejecting unknown keys and type mismatches),
     /// ignoring any caller-reserved parameter keys (e.g. `["input", "right"]` in MCP).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidOption`] if any non-reserved key is unknown or its JSON value
+    /// fails validation.
     pub fn from_json_object(
         schema: &[OptionSpec],
         obj: &serde_json::Map<String, Value>,
@@ -393,28 +458,42 @@ impl ToolOptions {
         Ok(opts)
     }
 
+    /// Inserts or replaces an option value by key.
     pub fn insert(&mut self, key: impl Into<String>, value: OptionValue) {
         self.values.insert(key.into(), value);
     }
 
+    /// Removes an option by key, returning its previous value if present.
     pub fn remove(&mut self, key: &str) -> Option<OptionValue> {
         self.values.remove(key)
     }
 
+    /// Looks up a raw option value by key.
+    #[must_use]
     pub fn get(&self, key: &str) -> Option<&OptionValue> {
         self.values.get(key)
     }
 
+    /// Iterates over `(key, value)` pairs in sorted key order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &OptionValue)> {
         self.values.iter().map(|(k, v)| (k.as_str(), v))
     }
 
+    /// Returns the number of stored option entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Returns `true` if no option entries are stored.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
 
     /// Returns a cloned copy of these options with all secret fields stripped according to `schema`
     /// (safe for persisting to disk in desktop configuration files).
+    #[must_use]
     pub fn without_secrets(&self, schema: &[OptionSpec]) -> Self {
         let mut filtered = Self::new();
         for (k, v) in &self.values {
@@ -426,6 +505,8 @@ impl ToolOptions {
         filtered
     }
 
+    /// Returns the boolean value for `key`, or `fallback` if absent or of another type.
+    #[must_use]
     pub fn get_bool(&self, key: &str, fallback: bool) -> bool {
         self.values
             .get(key)
@@ -433,6 +514,8 @@ impl ToolOptions {
             .unwrap_or(fallback)
     }
 
+    /// Returns the integer value for `key`, or `fallback` if absent or of another type.
+    #[must_use]
     pub fn get_i64(&self, key: &str, fallback: i64) -> i64 {
         self.values
             .get(key)
@@ -440,6 +523,8 @@ impl ToolOptions {
             .unwrap_or(fallback)
     }
 
+    /// Returns the string value for `key`, or `fallback` if absent or of another type.
+    #[must_use]
     pub fn get_str<'a>(&'a self, key: &str, fallback: &'a str) -> &'a str {
         self.values
             .get(key)
