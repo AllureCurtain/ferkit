@@ -169,7 +169,7 @@ fn to_halfwidth(input: &str, cancel: &CancellationToken) -> ToolResult<String> {
         }
         let mapped = match c {
             '\u{3000}' => ' ',
-            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xFEE0).unwrap_or(c),
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32((c as u32) - 0xfee0).unwrap_or(c),
             '。' => '.',
             '、' => ',',
             '【' => '[',
@@ -193,7 +193,7 @@ fn to_fullwidth(input: &str, cancel: &CancellationToken) -> ToolResult<String> {
         }
         let mapped = match c {
             ' ' => '\u{3000}',
-            '!'..='~' => char::from_u32((c as u32) + 0xFEE0).unwrap_or(c),
+            '!'..='~' => char::from_u32((c as u32) + 0xfee0).unwrap_or(c),
             _ => c,
         };
         out.push(mapped);
@@ -2159,12 +2159,12 @@ fn script_stats(input: &str, cancel: &CancellationToken) -> ToolResult<ToolOutpu
             cancel.check()?;
         }
         match c as u32 {
-            0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0xF900..=0xFAFF | 0x20000..=0x2A6DF => hanzi += 1,
-            0x3040..=0x309F => hiragana += 1,
-            0x30A0..=0x30FF => katakana += 1,
-            0xAC00..=0xD7AF => hangul += 1,
-            0x3000..=0x303F => cjk_punct += 1,
-            0xFF01..=0xFF5E => fullwidth += 1,
+            0x4e00..=0x9fff | 0x3400..=0x4dbf | 0xf900..=0xfaff | 0x20000..=0x2a6df => hanzi += 1,
+            0x3040..=0x309f => hiragana += 1,
+            0x30a0..=0x30ff => katakana += 1,
+            0xac00..=0xd7af => hangul += 1,
+            0x3000..=0x303f => cjk_punct += 1,
+            0xff01..=0xff5e => fullwidth += 1,
             _ if c.is_ascii_alphabetic() => ascii_letters += 1,
             _ if c.is_ascii_digit() => ascii_digits += 1,
             _ => other += 1,

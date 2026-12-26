@@ -2,10 +2,8 @@ use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
-use phonenumbers_rs::{
-    format::{format_number, PhoneNumberFormat as Style},
-    validation::{is_valid_number, region_code_for_number},
-};
+use phonenumbers_rs::format::{format_number, PhoneNumberFormat as Style};
+use phonenumbers_rs::validation::{is_valid_number, region_code_for_number};
 use serde_json::json;
 
 pub struct PhoneFormat;

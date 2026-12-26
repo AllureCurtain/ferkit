@@ -998,9 +998,8 @@ const JS_PUNCTS: &[&str] = &[
 /// Scans a quoted string literal starting at `start`; returns the end offset
 /// (after the closing quote, or at a line terminator/EOF for unterminated strings).
 fn scan_js_string(src: &str, start: usize) -> usize {
-    let quote = match char_at(src, start) {
-        Some(q) => q,
-        None => return start + 1,
+    let Some(quote) = char_at(src, start) else {
+        return start + 1;
     };
     let mut i = start + quote.len_utf8();
     while let Some(ch) = char_at(src, i) {

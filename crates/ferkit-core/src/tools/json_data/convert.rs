@@ -1,6 +1,6 @@
 //! Bidirectional data format conversion across JSON, YAML, TOML, CSV, XML, Query String, INI, and Java `.properties`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as FmtWrite;
 
 use quick_xml::events::Event;
@@ -196,17 +196,12 @@ impl Tool for DataConvertTool {
                 .map_err(|e| ToolError::Execution(format!("JSON encode failed: {e}")))?,
             "yaml" => serde_yaml_ng::to_string(&value)
                 .map_err(|e| ToolError::Execution(format!("YAML encode failed: {e}")))?,
-            "toml" => {
-                let toml_target = if value.is_object() {
-                    value.clone()
-                } else {
-                    let mut wrapper = Map::new();
-                    wrapper.insert("items".to_owned(), value.clone());
-                    Value::Object(wrapper)
-                };
-                toml::to_string_pretty(&toml_target)
-                    .map_err(|e| ToolError::Execution(format!("TOML encode failed: {e}")))?
+            "toml" => if value.is_object() {
+                toml::to_string_pretty(&value)
+            } else {
+                toml::to_string_pretty(&BTreeMap::from([("items", &value)]))
             }
+            .map_err(|e| ToolError::Execution(format!("TOML encode failed: {e}")))?,
             "csv" => encode_csv(&value, cancel)?,
             "xml" => encode_xml(&value)?,
             "query" => encode_query_string(&value)?,

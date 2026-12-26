@@ -42,7 +42,7 @@ impl Tool for ImageInspectTool {
 
     fn detect_bytes(&self, header: &[u8]) -> Confidence {
         let is_png = header.starts_with(b"\x89PNG\r\n\x1a\n");
-        let is_jpeg = header.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let is_jpeg = header.starts_with(&[0xff, 0xd8, 0xff]);
         let is_webp = header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP";
         let is_gif = header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a");
         let is_bmp =
@@ -596,15 +596,15 @@ fn detect_ancillary_metadata(bytes: &[u8], fmt: ImageFormat) -> bool {
 }
 
 fn jpeg_has_ancillary_metadata(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return false;
     }
     let mut pos = 2usize;
     while pos + 1 < bytes.len() {
-        if bytes[pos] != 0xFF {
+        if bytes[pos] != 0xff {
             break;
         }
-        while pos < bytes.len() && bytes[pos] == 0xFF {
+        while pos < bytes.len() && bytes[pos] == 0xff {
             pos += 1;
         }
         let Some(&marker) = bytes.get(pos) else {
@@ -612,11 +612,11 @@ fn jpeg_has_ancillary_metadata(bytes: &[u8]) -> bool {
         };
         pos += 1;
         // End of image or start of scan: stop before entropy-coded pixel data.
-        if marker == 0xD9 || marker == 0xDA {
+        if marker == 0xd9 || marker == 0xda {
             break;
         }
         // Standalone markers without a length field.
-        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
             continue;
         }
         let Some(len_bytes) = bytes.get(pos..pos + 2) else {
@@ -632,7 +632,7 @@ fn jpeg_has_ancillary_metadata(bytes: &[u8]) -> bool {
         let data_end = seg_end.min(bytes.len());
         let data = bytes.get(pos + 2..data_end).unwrap_or(&[]);
         match marker {
-            0xE1 => {
+            0xe1 => {
                 // APP1: Exif or XMP.
                 if data.starts_with(b"Exif\0\0")
                     || data.starts_with(b"http://ns.adobe.com/xap/1.0/\0")
@@ -641,7 +641,7 @@ fn jpeg_has_ancillary_metadata(bytes: &[u8]) -> bool {
                 }
             }
             // APP2 (ICC profile), APP13 (IPTC/Photoshop), COM comment.
-            0xE2 | 0xED | 0xFE if !data.is_empty() => return true,
+            0xe2 | 0xed | 0xfe if !data.is_empty() => return true,
             _ => {}
         }
         if seg_end > bytes.len() {
@@ -653,7 +653,7 @@ fn jpeg_has_ancillary_metadata(bytes: &[u8]) -> bool {
 }
 
 fn png_has_ancillary_metadata(bytes: &[u8]) -> bool {
-    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     if !bytes.starts_with(&PNG_SIG) {
         return false;
     }

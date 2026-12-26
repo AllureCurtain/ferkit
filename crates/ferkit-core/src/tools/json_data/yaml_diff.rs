@@ -1,3 +1,5 @@
+//! Semantic YAML comparison tool.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
@@ -5,6 +7,7 @@ use crate::{
 use serde::Deserialize;
 use serde_json::Value;
 
+/// Compares two YAML documents semantically, resolving anchors and merge keys.
 pub struct YamlDiffTool;
 
 impl Tool for YamlDiffTool {
@@ -98,7 +101,7 @@ impl Tool for YamlDiffTool {
         } else {
             (Value::Array(a), Value::Array(b))
         };
-        let mut result = super::json_diff::compare(a, b, options, cancel)?;
+        let mut result = super::json_diff::compare(&a, b, options, cancel)?;
         if options.get_str("format", "report") == "report" {
             result.text = result
                 .text

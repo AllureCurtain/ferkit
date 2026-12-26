@@ -149,7 +149,7 @@ fn multi_file_and_directory_tool_input_guards_and_execution() {
 
     // ToolInput::Directory with duplicate-files
     let dup_dir = make_temp_dir("dup-dir");
-    let payload = vec![0x5Au8; 4096];
+    let payload = vec![0x5au8; 4096];
     fs::write(dup_dir.0.join("alpha.bin"), &payload).expect("write alpha");
     fs::write(dup_dir.0.join("beta.bin"), &payload).expect("write beta");
     fs::write(dup_dir.0.join("unique.bin"), b"different").expect("write unique");
@@ -185,13 +185,13 @@ fn smart_detector_detect_bytes_and_detect_file_across_formats() {
     assert!(SmartDetector::detect_bytes_best(&reg, &[]).is_none());
 
     let pdf_bytes = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n";
-    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+    let png_bytes: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
     let zip_bytes = make_zip(&[("notes.txt", b"hello archive")]);
     let docx_bytes = make_zip(&[("word/document.xml", b"<w:document/>")]);
     let xlsx_bytes = make_zip(&[("xl/workbook.xml", b"<workbook/>")]);
     let parquet_bytes = b"PAR1\x00\x00\x00\x00PAR1";
-    let gzip_bytes: &[u8] = &[0x1F, 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
-    let zstd_bytes: &[u8] = &[0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x58, 0x00, 0x00];
+    let gzip_bytes: &[u8] = &[0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let zstd_bytes: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58, 0x00, 0x00];
     let mut tar_bytes = vec![0u8; 512];
     tar_bytes[257..262].copy_from_slice(b"ustar");
     let mut der_bytes = vec![0u8; 72];
@@ -199,7 +199,7 @@ fn smart_detector_detect_bytes_and_detect_file_across_formats() {
     der_bytes[1] = 0x82;
     der_bytes[2] = 0x00;
     der_bytes[3] = 0x44;
-    let unknown_bin: &[u8] = &[0x00, 0xFF, 0x01, 0x02, 0x03, 0x04];
+    let unknown_bin: &[u8] = &[0x00, 0xff, 0x01, 0x02, 0x03, 0x04];
     let utf8_json = br#"{"service":"ferkit","version":2,"ok":true}"#;
 
     let cases: &[(&str, &[u8], &str)] = &[
@@ -238,7 +238,7 @@ fn smart_detector_detect_bytes_and_detect_file_across_formats() {
 
     // Truncated trailing UTF-8 sequence still detects valid UTF-8 prefix
     let mut truncated_utf8 = br#"{"hello":"world","tag":"ok"}"#.to_vec();
-    truncated_utf8.extend_from_slice(&[0xE4, 0xB8]); // incomplete 3-byte UTF-8 char
+    truncated_utf8.extend_from_slice(&[0xe4, 0xb8]); // incomplete 3-byte UTF-8 char
     assert_eq!(
         SmartDetector::detect_bytes_best(&reg, &truncated_utf8).map(|m| m.tool_id),
         Some("json-format")

@@ -95,6 +95,11 @@ fn data_convert_handles_json_yaml_toml_and_sparse_csv_union() {
     .expect("json->toml");
     assert!(toml_out.text.contains("name = \"ferkit\""));
 
+    let array = run(&reg, "data-convert", "[1, 2]", &[("to", "toml")]).unwrap();
+    let parsed: toml::Value = toml::from_str(&array.text).unwrap();
+    assert_eq!(parsed["items"], toml::Value::try_from([1, 2]).unwrap());
+    assert_eq!(array.structured, Some(serde_json::json!([1, 2])));
+
     // Regression: CSV export must emit the ordered union of keys across ALL rows, not only row 0!
     let sparse = r#"[{"id":1,"a":"x"},{"id":2,"b":"y"},{"id":3,"a":"z","c":true}]"#;
     let csv_out = run(&reg, "data-convert", sparse, &[("to", "csv")]).expect("json->csv");

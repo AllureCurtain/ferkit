@@ -272,7 +272,7 @@ impl Tool for BarcodeGenTool {
 
         let svg = render_barcode_svg(&bits, &label, height, show_label);
         let rendered = match format {
-            "svg" => svg.clone(),
+            "svg" => svg,
             "svg-data-uri" => format!(
                 "data:image/svg+xml;base64,{}",
                 STANDARD.encode(svg.as_bytes())

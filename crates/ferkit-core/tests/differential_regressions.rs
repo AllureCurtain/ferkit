@@ -8,7 +8,8 @@
 #![forbid(unsafe_code)]
 
 use ferkit_core::{CancellationToken, ToolError, ToolInput, ToolOptions, ToolOutput, ToolRegistry};
-use quick_xml::{events::Event, Reader};
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use serde_json::Value;
 
 fn run_single(

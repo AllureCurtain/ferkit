@@ -1,12 +1,16 @@
+//! Reproducible offline mock data generator driven by JSON Schema.
+
 use super::json_schema_validate::offline_validator;
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use serde_json::{json, Map, Value};
 
+/// Tool for generating deterministic, schema-validated JSON or JSONL fixtures.
 pub struct JsonMockTool;
 
 impl Tool for JsonMockTool {

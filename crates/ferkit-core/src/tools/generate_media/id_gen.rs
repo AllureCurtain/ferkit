@@ -117,7 +117,7 @@ impl Tool for IdGenTool {
             .as_millis() as u64;
         let now_secs = now_ms / 1000;
         let random_worker: u64 = rng.random_range(0..1024);
-        let oid_counter: u32 = rng.random_range(0..0x00FF_FFFF);
+        let oid_counter: u32 = rng.random_range(0..0x00ff_ffff);
         let oid_rand: [u8; 5] = rng.random();
 
         for i in 0..count {
@@ -152,7 +152,7 @@ impl Tool for IdGenTool {
                 }
                 "snowflake" => {
                     let delta_ms = now_ms.saturating_sub(TWITTER_EPOCH_MS);
-                    let seq = (i as u64) & 0xFFF;
+                    let seq = (i as u64) & 0xfff;
                     let id = (delta_ms << 22) | (random_worker << 12) | seq;
                     id.to_string()
                 }
@@ -160,10 +160,10 @@ impl Tool for IdGenTool {
                     let mut raw = [0u8; 12];
                     raw[0..4].copy_from_slice(&(now_secs as u32).to_be_bytes());
                     raw[4..9].copy_from_slice(&oid_rand);
-                    let c = oid_counter.wrapping_add(i as u32) & 0x00FF_FFFF;
-                    raw[9] = ((c >> 16) & 0xFF) as u8;
-                    raw[10] = ((c >> 8) & 0xFF) as u8;
-                    raw[11] = (c & 0xFF) as u8;
+                    let c = oid_counter.wrapping_add(i as u32) & 0x00ff_ffff;
+                    raw[9] = ((c >> 16) & 0xff) as u8;
+                    raw[10] = ((c >> 8) & 0xff) as u8;
+                    raw[11] = (c & 0xff) as u8;
                     hex::encode(raw)
                 }
                 "password" => (0..length)

@@ -245,12 +245,12 @@ fn read_varint(buf: &[u8], pos: &mut usize) -> ToolResult<u64> {
         let byte = buf[*pos];
         *pos += 1;
         // Guard the 10th byte (shift == 63): only bit 0 is valid in u64 varints.
-        if shift == 63 && (byte & 0xFE) != 0 {
+        if shift == 63 && (byte & 0xfe) != 0 {
             return Err(ToolError::InvalidInput(
                 "Protobuf varint overflow (> 64 bits)".to_owned(),
             ));
         }
-        result |= ((byte & 0x7F) as u64) << shift;
+        result |= ((byte & 0x7f) as u64) << shift;
         if (byte & 0x80) == 0 {
             return Ok(result);
         }

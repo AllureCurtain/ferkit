@@ -297,12 +297,12 @@ fn image_inspect_bakes_exif_orientation_and_rejects_decompression_bombs() {
     image::DynamicImage::ImageRgb8(img)
         .write_to(&mut cursor, image::ImageFormat::Jpeg)
         .expect("encode 4x2 JPEG");
-    assert_eq!(&raw_jpg[..2], &[0xFF, 0xD8]);
+    assert_eq!(&raw_jpg[..2], &[0xff, 0xd8]);
 
     let app1_exif: [u8; 36] = [
-        0xFF, 0xE1, 0x00, 0x22, // APP1 marker + length (34)
+        0xff, 0xe1, 0x00, 0x22, // APP1 marker + length (34)
         b'E', b'x', b'i', b'f', 0x00, 0x00, // Exif header
-        b'I', b'I', 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, // Little-endian TIFF header
+        b'I', b'I', 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, // Little-endian TIFF header
         0x01, 0x00, // 1 IFD entry
         0x12, 0x01, // Tag: Orientation (0x0112)
         0x03, 0x00, // Type: SHORT (3)
@@ -344,12 +344,12 @@ fn image_inspect_bakes_exif_orientation_and_rejects_decompression_bombs() {
 
     // 2. Oversized PNG header (50_000 x 50_000) must be rejected cleanly by bounded limits.
     fn png_crc(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
-        let mut crc: u32 = 0xFFFF_FFFF;
+        let mut crc: u32 = 0xffff_ffff;
         for &b in chunk_type.iter().chain(data.iter()) {
             crc ^= u32::from(b);
             for _ in 0..8 {
                 crc = if (crc & 1) != 0 {
-                    (crc >> 1) ^ 0xEDB8_8320
+                    (crc >> 1) ^ 0xedb8_8320
                 } else {
                     crc >> 1
                 };

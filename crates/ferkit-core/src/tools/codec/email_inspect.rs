@@ -132,7 +132,7 @@ fn normalize_emails(raw: &str) -> ToolResult<ToolOutput> {
         let canonical_domain = if domain == "googlemail.com" {
             "gmail.com".to_owned()
         } else {
-            domain.clone()
+            domain
         };
         let mut local = local_raw.trim().to_ascii_lowercase();
         // Strip +tag subaddressing

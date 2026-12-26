@@ -161,7 +161,7 @@ fn parse_dmarc(rec: &str) -> Value {
         "none" => warnings.push("Policy `p=none` is monitoring-only; does not block spoofing"),
         "quarantine" | "reject" => {}
         _ => {
-            warnings.push("Invalid or missing `p=` DMARC policy (expected none/quarantine/reject)")
+            warnings.push("Invalid or missing `p=` DMARC policy (expected none/quarantine/reject)");
         }
     }
     if !tags.contains_key("rua") {

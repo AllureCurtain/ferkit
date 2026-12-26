@@ -105,12 +105,12 @@ impl Tool for JsonDiffTool {
 
         let mut right = right;
         apply_rules(&left, &mut right, options, cancel)?;
-        compare(left, right, options, cancel)
+        compare(&left, right, options, cancel)
     }
 }
 
 pub(super) fn compare(
-    left: Value,
+    left: &Value,
     right: Value,
     options: &ToolOptions,
     cancel: &CancellationToken,
@@ -120,10 +120,10 @@ pub(super) fn compare(
 
     let mut right = right;
     if ignore_array_order {
-        align_unordered(&left, &mut right, cancel)?;
+        align_unordered(left, &mut right, cancel)?;
     }
     let mut ops = Vec::new();
-    diff_values("", &left, &right, &mut ops, cancel)?;
+    diff_values("", left, &right, &mut ops, cancel)?;
 
     let added = ops.iter().filter(|o| o.op == "add").count();
     let removed = ops.iter().filter(|o| o.op == "remove").count();

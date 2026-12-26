@@ -1,4 +1,5 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use ferkit_core::{
     CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolRegistry, ToolResult,
 };
@@ -6,10 +7,10 @@ use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::json;
 use std::io::{Cursor, Read, Write};
 
-fn run(id: &str, input: ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
+fn run(id: &str, input: &ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
     let tool = ToolRegistry::with_builtin_tools().get(id).unwrap();
     let opts = ToolOptions::from_pairs(&tool.options_schema(), options.iter().copied())?;
-    tool.execute(&input, &opts, &CancellationToken::new())
+    tool.execute(input, &opts, &CancellationToken::new())
 }
 fn pdf(labels: &str) -> Vec<u8> {
     let mut doc = Document::with_version("1.7");
@@ -61,7 +62,7 @@ fn pdf_page_order_inheritance_ranges_and_real_pixels() {
     let input = json!({"files":[source("AB"),source("C")]}).to_string();
     let merged = run(
         "pdf-merge",
-        ToolInput::from_text(input),
+        &ToolInput::from_text(input),
         &[(
             "order",
             r#"[{"file":1,"pages":"2,1"},{"file":2,"pages":"1"}]"#,
@@ -72,13 +73,13 @@ fn pdf_page_order_inheritance_ranges_and_real_pixels() {
     .unwrap()
     .bytes;
     assert_eq!(contents(&merged), "BAC");
-    let info = run("pdf-inspect", ToolInput::Bytes(merged.clone()), &[])
+    let info = run("pdf-inspect", &ToolInput::Bytes(merged.clone()), &[])
         .unwrap()
         .structured
         .unwrap();
     assert_eq!(info["pages"][2]["fonts"], json!(["Helvetica"]));
     assert_eq!(info["pages"][1]["width"], 72.0);
-    let png = run("pdf-to-image", ToolInput::Bytes(merged), &[])
+    let png = run("pdf-to-image", &ToolInput::Bytes(merged), &[])
         .unwrap()
         .binary
         .unwrap()
@@ -88,7 +89,7 @@ fn pdf_page_order_inheritance_ranges_and_real_pixels() {
     assert_eq!(img.get_pixel(20, 20).0, [0, 0, 255]);
     let parts = run(
         "pdf-split",
-        ToolInput::Bytes(pdf("ABCDE")),
+        &ToolInput::Bytes(pdf("ABCDE")),
         &[("pages", "1-2;5,3")],
     )
     .unwrap()
@@ -97,7 +98,7 @@ fn pdf_page_order_inheritance_ranges_and_real_pixels() {
     .bytes;
     assert_eq!(contents(&extract(&parts, "part-001.pdf")), "AB");
     assert_eq!(contents(&extract(&parts, "part-002.pdf")), "EC");
-    assert!(run("pdf-split", ToolInput::Bytes(pdf("AB")), &[("pages", "0")]).is_err());
+    assert!(run("pdf-split", &ToolInput::Bytes(pdf("AB")), &[("pages", "0")]).is_err());
 }
 #[test]
 fn docx_markdown_round_trip_and_sanitized_preview() {
@@ -108,7 +109,7 @@ fn docx_markdown_round_trip_and_sanitized_preview() {
         .unwrap()
         .left;
     let md=format!("# Heading\n\n[Example](https://example.org)\n\n- apple\n- pear\n\n| item | count |\n|---|---|\n| test | 2 |\n\n![logo]({image})");
-    let doc = run("docx-markdown", ToolInput::from_text(md), &[])
+    let doc = run("docx-markdown", &ToolInput::from_text(md), &[])
         .unwrap()
         .binary
         .unwrap()
@@ -117,7 +118,7 @@ fn docx_markdown_round_trip_and_sanitized_preview() {
     assert!(xml.contains("w:tbl") && xml.contains("w:hyperlink") && xml.contains("w:drawing"));
     let back = run(
         "docx-markdown",
-        ToolInput::Bytes(doc),
+        &ToolInput::Bytes(doc),
         &[("direction", "docx-to-markdown")],
     )
     .unwrap()
@@ -134,7 +135,7 @@ fn docx_markdown_round_trip_and_sanitized_preview() {
     }
     let html = run(
         "markdown-preview",
-        ToolInput::from_text("# Intro\n\n<script>alert(1)</script>"),
+        &ToolInput::from_text("# Intro\n\n<script>alert(1)</script>"),
         &[],
     )
     .unwrap()
@@ -142,7 +143,7 @@ fn docx_markdown_round_trip_and_sanitized_preview() {
     assert!(html.contains("#intro") && !html.contains("<script>"));
     let info = run(
         "file-type",
-        ToolInput::from_text(image),
+        &ToolInput::from_text(image),
         &[("filename", "wrong.jpg")],
     )
     .unwrap()
@@ -163,7 +164,7 @@ fn files_archives_and_manifest_comparison() {
     for data in [tar, gz.finish().unwrap()] {
         let archive = run(
             "archive-inspect",
-            ToolInput::Bytes(data),
+            &ToolInput::Bytes(data),
             &[("extract", r#"["a/b.txt"]"#)],
         )
         .unwrap()
@@ -172,7 +173,7 @@ fn files_archives_and_manifest_comparison() {
         .bytes;
         assert_eq!(extract(&archive, "a/b.txt"), b"hello");
         assert_eq!(
-            run("archive-inspect", ToolInput::Bytes(archive), &[])
+            run("archive-inspect", &ToolInput::Bytes(archive), &[])
                 .unwrap()
                 .structured
                 .unwrap()["entry_count"],
@@ -184,14 +185,14 @@ fn files_archives_and_manifest_comparison() {
     };
     let diff = run(
         "directory-diff",
-        ToolInput::from_pair(manifest("hello"), manifest("world")),
+        &ToolInput::from_pair(manifest("hello"), manifest("world")),
         &[],
     )
     .unwrap();
     assert_eq!(diff.structured.unwrap()["change_count"], 3);
     let dups = run(
         "duplicate-files",
-        ToolInput::from_text(manifest("hello")),
+        &ToolInput::from_text(manifest("hello")),
         &[],
     )
     .unwrap();
@@ -224,10 +225,10 @@ fn real_disk_directory_diff_and_duplicate_files_with_symlinks_and_prefix_prefilt
     let dir_a = make_temp_dir("dir-a");
     let dir_b = make_temp_dir("dir-b");
 
-    let chunk_a = vec![0xAAu8; 20 * 1024];
-    let chunk_b = vec![0xBBu8; 20 * 1024];
-    let mut same_prefix_diff_tail = vec![0xAAu8; 16 * 1024];
-    same_prefix_diff_tail.extend_from_slice(&vec![0xCCu8; 4 * 1024]);
+    let chunk_a = vec![0xaau8; 20 * 1024];
+    let chunk_b = vec![0xbbu8; 20 * 1024];
+    let mut same_prefix_diff_tail = vec![0xaau8; 16 * 1024];
+    same_prefix_diff_tail.extend_from_slice(&vec![0xccu8; 4 * 1024]);
 
     std::fs::write(dir_a.0.join("same.bin"), &chunk_a).unwrap();
     std::fs::write(dir_a.0.join("dup_copy.bin"), &chunk_a).unwrap();
@@ -247,7 +248,7 @@ fn real_disk_directory_diff_and_duplicate_files_with_symlinks_and_prefix_prefilt
 
     let diff = run(
         "directory-diff",
-        ToolInput::BinaryPair {
+        &ToolInput::BinaryPair {
             left: ferkit_core::BinarySource::File(dir_a.0.clone()),
             right: ferkit_core::BinarySource::File(dir_b.0.clone()),
         },
@@ -261,7 +262,7 @@ fn real_disk_directory_diff_and_duplicate_files_with_symlinks_and_prefix_prefilt
     #[cfg(not(unix))]
     assert_eq!(diff["change_count"], 5);
 
-    let dups = run("duplicate-files", ToolInput::File(dir_a.0.clone()), &[])
+    let dups = run("duplicate-files", &ToolInput::File(dir_a.0.clone()), &[])
         .unwrap()
         .structured
         .unwrap();
@@ -283,7 +284,7 @@ fn archive_inspect_rejects_path_traversal_absolute_and_nul() {
         }
         let zip_bytes = cursor.into_inner();
         assert!(
-            run("archive-inspect", ToolInput::Bytes(zip_bytes), &[]).is_err(),
+            run("archive-inspect", &ToolInput::Bytes(zip_bytes), &[]).is_err(),
             "archive-inspect must reject unsafe entry name: {bad_name:?}"
         );
     }
@@ -307,7 +308,7 @@ fn encrypted_pdf_rejected_by_split_and_merge() {
     assert!(
         run(
             "pdf-split",
-            ToolInput::Bytes(encrypted.clone()),
+            &ToolInput::Bytes(encrypted.clone()),
             &[("pages", "1")]
         )
         .is_err(),
@@ -318,7 +319,7 @@ fn encrypted_pdf_rejected_by_split_and_merge() {
     })
     .to_string();
     assert!(
-        run("pdf-merge", ToolInput::from_text(manifest), &[]).is_err(),
+        run("pdf-merge", &ToolInput::from_text(manifest), &[]).is_err(),
         "pdf-merge must reject encrypted PDF"
     );
 }
@@ -328,7 +329,7 @@ fn input_encoding_data_uri_and_previous_binary_guards() {
     assert!(
         run(
             "file-type",
-            ToolInput::from_text("plain text without data uri"),
+            &ToolInput::from_text("plain text without data uri"),
             &[("input_encoding", "data-uri")]
         )
         .is_err(),
@@ -337,7 +338,7 @@ fn input_encoding_data_uri_and_previous_binary_guards() {
     assert!(
         run(
             "file-type",
-            ToolInput::Bytes(b"raw bytes not a data uri".to_vec()),
+            &ToolInput::Bytes(b"raw bytes not a data uri".to_vec()),
             &[("input_encoding", "data-uri")]
         )
         .is_err(),
@@ -346,7 +347,7 @@ fn input_encoding_data_uri_and_previous_binary_guards() {
     assert!(
         run(
             "file-type",
-            ToolInput::from_text("plain text"),
+            &ToolInput::from_text("plain text"),
             &[("input_encoding", "previous-binary")]
         )
         .is_err(),
@@ -358,7 +359,7 @@ fn input_encoding_data_uri_and_previous_binary_guards() {
 fn pdf_split_all_pages_and_multipage_jpeg_preview_png() {
     let parts = run(
         "pdf-split",
-        ToolInput::Bytes(pdf("ABCD")),
+        &ToolInput::Bytes(pdf("ABCD")),
         &[("pages", "all")],
     )
     .unwrap()
@@ -372,7 +373,7 @@ fn pdf_split_all_pages_and_multipage_jpeg_preview_png() {
 
     let rendered = run(
         "pdf-to-image",
-        ToolInput::Bytes(pdf("AB")),
+        &ToolInput::Bytes(pdf("AB")),
         &[("pages", "1-2"), ("format", "jpeg")],
     )
     .unwrap();
@@ -427,11 +428,15 @@ fn pdf_split_skips_unselected_page_referenced_by_annotation() {
     let mut source_pdf = Vec::new();
     doc.save_to(&mut source_pdf).unwrap();
 
-    let split_bytes = run("pdf-split", ToolInput::Bytes(source_pdf), &[("pages", "1")])
-        .unwrap()
-        .binary
-        .unwrap()
-        .bytes;
+    let split_bytes = run(
+        "pdf-split",
+        &ToolInput::Bytes(source_pdf),
+        &[("pages", "1")],
+    )
+    .unwrap()
+    .binary
+    .unwrap()
+    .bytes;
 
     let marker = b"PAGE_TWO_SECRET_MARKER";
     assert!(
