@@ -417,16 +417,14 @@ pub(super) fn tool_result_ok(
 }
 
 pub(super) fn tool_result_err(req_id: Value, message: String) -> Value {
-    rpc_ok(
-        req_id,
-        json!({
-            "content": [
-                {
-                    "type": "text",
-                    "text": message
-                }
-            ],
-            "isError": true
-        }),
-    )
+    let mut item = Map::with_capacity(2);
+    item.insert("type".to_owned(), Value::String("text".to_owned()));
+    item.insert("text".to_owned(), Value::String(message));
+    let mut result = Map::with_capacity(2);
+    result.insert(
+        "content".to_owned(),
+        Value::Array(vec![Value::Object(item)]),
+    );
+    result.insert("isError".to_owned(), Value::Bool(true));
+    rpc_ok(req_id, Value::Object(result))
 }

@@ -18,21 +18,33 @@ struct PlannedAction {
     description: String,
 }
 
+/// Parameters for [`run_setup`].
+pub struct SetupRequest<'a> {
+    pub client: &'a str,
+    pub project_dir: &'a Path,
+    pub with_hooks: bool,
+    pub allow_dirs: &'a [PathBuf],
+    pub allow_write_dirs: &'a [PathBuf],
+    pub recipes_dir: Option<&'a Path>,
+    pub dry_run: bool,
+    pub output_json: bool,
+}
+
 /// Configures FerKit MCP Router, Agent Skill, and optional hooks for `claude-code`, `cursor`,
 /// `codex`, or `claude-desktop`.
 ///
 /// Honors `dry_run` strictly: writes zero files when `dry_run` is `true`.
-#[allow(clippy::too_many_arguments)]
-pub fn run_setup(
-    client: &str,
-    project_dir: &Path,
-    with_hooks: bool,
-    allow_dirs: &[PathBuf],
-    allow_write_dirs: &[PathBuf],
-    recipes_dir: Option<&Path>,
-    dry_run: bool,
-    output_json: bool,
-) -> Result<()> {
+pub fn run_setup(req: &SetupRequest<'_>) -> Result<()> {
+    let &SetupRequest {
+        client,
+        project_dir,
+        with_hooks,
+        allow_dirs,
+        allow_write_dirs,
+        recipes_dir,
+        dry_run,
+        output_json,
+    } = req;
     let exe = resolve_ferkit_command();
     let mcp_args = build_router_mcp_args(allow_dirs, allow_write_dirs, recipes_dir);
 
@@ -337,16 +349,16 @@ mod tests {
         let tmp = TempDir::new().unwrap();
 
         // Dry run must create zero files.
-        run_setup(
-            "claude-code",
-            tmp.path(),
-            true,
-            &[PathBuf::from("./fixtures")],
-            &[PathBuf::from("./tmp")],
-            Some(Path::new(".")),
-            true,
-            true,
-        )
+        run_setup(&SetupRequest {
+            client: "claude-code",
+            project_dir: tmp.path(),
+            with_hooks: true,
+            allow_dirs: &[PathBuf::from("./fixtures")],
+            allow_write_dirs: &[PathBuf::from("./tmp")],
+            recipes_dir: Some(Path::new(".")),
+            dry_run: true,
+            output_json: true,
+        })
         .unwrap();
         assert!(!tmp.path().join(".mcp.json").exists());
         assert!(!tmp.path().join(".claude/skills/ferkit/SKILL.md").exists());
@@ -359,16 +371,16 @@ mod tests {
         )
         .unwrap();
 
-        run_setup(
-            "claude-code",
-            tmp.path(),
-            true,
-            &[PathBuf::from("./fixtures")],
-            &[],
-            None,
-            false,
-            true,
-        )
+        run_setup(&SetupRequest {
+            client: "claude-code",
+            project_dir: tmp.path(),
+            with_hooks: true,
+            allow_dirs: &[PathBuf::from("./fixtures")],
+            allow_write_dirs: &[],
+            recipes_dir: None,
+            dry_run: false,
+            output_json: true,
+        })
         .unwrap();
 
         let mcp: Value =
@@ -394,8 +406,18 @@ mod tests {
         )
         .unwrap();
 
-        run_setup("codex", tmp.path(), false, &[], &[], None, false, true).unwrap();
-        run_setup("codex", tmp.path(), false, &[], &[], None, false, true).unwrap();
+        let req = SetupRequest {
+            client: "codex",
+            project_dir: tmp.path(),
+            with_hooks: false,
+            allow_dirs: &[],
+            allow_write_dirs: &[],
+            recipes_dir: None,
+            dry_run: false,
+            output_json: true,
+        };
+        run_setup(&req).unwrap();
+        run_setup(&req).unwrap();
 
         let text = fs::read_to_string(&codex_cfg).unwrap();
         assert!(text.contains("[model]"));
@@ -407,17 +429,27 @@ mod tests {
     #[test]
     fn setup_rejects_unknown_client_and_supports_claude_desktop_snippet() {
         let tmp = TempDir::new().unwrap();
-        assert!(run_setup("unknown-ide", tmp.path(), false, &[], &[], None, true, true).is_err());
-        run_setup(
-            "claude-desktop",
-            tmp.path(),
-            false,
-            &[],
-            &[],
-            None,
-            false,
-            true,
-        )
+        assert!(run_setup(&SetupRequest {
+            client: "unknown-ide",
+            project_dir: tmp.path(),
+            with_hooks: false,
+            allow_dirs: &[],
+            allow_write_dirs: &[],
+            recipes_dir: None,
+            dry_run: true,
+            output_json: true,
+        })
+        .is_err());
+        run_setup(&SetupRequest {
+            client: "claude-desktop",
+            project_dir: tmp.path(),
+            with_hooks: false,
+            allow_dirs: &[],
+            allow_write_dirs: &[],
+            recipes_dir: None,
+            dry_run: false,
+            output_json: true,
+        })
         .unwrap();
         assert!(!tmp.path().join(".mcp.json").exists());
     }

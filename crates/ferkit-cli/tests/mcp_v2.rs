@@ -668,7 +668,7 @@ fn progress_notifications_and_binary_file_detect_work() {
 
     run_stdio_with_io(
         &reg,
-        config,
+        &config,
         Cursor::new(input_stream.into_bytes()),
         Box::new(SharedBufWriter(Arc::clone(&output_buf))),
     )
@@ -742,7 +742,7 @@ fn streamable_http_transport_lifecycle_and_security_guards() {
             jobs: 2,
             ..Default::default()
         };
-        serve_http_listener(&reg, config, listener, Some(shutdown_bg)).unwrap();
+        serve_http_listener(&reg, &config, listener, Some(shutdown_bg)).unwrap();
     });
 
     // 1. Disallowed Origin -> 403 Forbidden

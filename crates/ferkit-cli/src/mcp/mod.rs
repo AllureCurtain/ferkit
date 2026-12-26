@@ -134,7 +134,7 @@ pub struct ClientConfigOptions<'a> {
 
 /// Unified entry point launching either the local Streamable HTTP MCP server (`--http`) or
 /// the line-delimited stdio MCP server.
-pub fn run_server(registry: &ToolRegistry, config: McpServerConfig) -> Result<()> {
+pub fn run_server(registry: &ToolRegistry, config: &McpServerConfig) -> Result<()> {
     if config.http_bind.is_some() {
         http::run_http_server(registry, config)
     } else {

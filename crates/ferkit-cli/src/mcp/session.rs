@@ -548,20 +548,20 @@ fn request_id_key(id: &Value) -> String {
 }
 
 pub(super) fn rpc_ok(id: Value, result: Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "result": result
-    })
+    let mut obj = serde_json::Map::with_capacity(3);
+    obj.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    obj.insert("id".to_owned(), id);
+    obj.insert("result".to_owned(), result);
+    Value::Object(obj)
 }
 
 pub(super) fn rpc_err(id: Value, code: i32, message: impl Into<String>) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": code,
-            "message": message.into()
-        }
-    })
+    let mut error = serde_json::Map::with_capacity(2);
+    error.insert("code".to_owned(), Value::from(code));
+    error.insert("message".to_owned(), Value::String(message.into()));
+    let mut obj = serde_json::Map::with_capacity(3);
+    obj.insert("jsonrpc".to_owned(), Value::String("2.0".to_owned()));
+    obj.insert("id".to_owned(), id);
+    obj.insert("error".to_owned(), Value::Object(error));
+    Value::Object(obj)
 }

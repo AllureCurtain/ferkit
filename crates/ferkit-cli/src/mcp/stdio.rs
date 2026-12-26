@@ -37,7 +37,7 @@ pub fn run_stdio_server(
 ) -> Result<()> {
     run_server(
         registry,
-        McpServerConfig {
+        &McpServerConfig {
             allowed_categories,
             mode,
             jobs,
@@ -50,13 +50,13 @@ pub fn run_stdio_server(
 /// streams (used by both `run_server` over stdio and integration tests).
 pub fn run_stdio_with_io<R: BufRead>(
     registry: &ToolRegistry,
-    config: McpServerConfig,
+    config: &McpServerConfig,
     reader: R,
     writer: Box<dyn Write + Send>,
 ) -> Result<()> {
     let sandbox = PathSandbox::from_dirs(&config.allow_dirs, &config.allow_write_dirs)?;
     let jobs = config.jobs.clamp(1, 8);
-    let mut session = McpSession::from_server_config(&config, sandbox);
+    let mut session = McpSession::from_server_config(config, sandbox);
     let shared_writer: SharedWriter = Arc::new(Mutex::new(writer));
 
     let (tx, rx) = mpsc::sync_channel::<WorkerJob>(32);
@@ -70,7 +70,7 @@ pub fn run_stdio_with_io<R: BufRead>(
             let out_writer = Arc::clone(&shared_writer);
             workers.push(scope.spawn(move || -> Result<()> {
                 loop {
-                    let job = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let job = rx.lock().expect("MCP stdio receiver mutex poisoned").recv();
                     let Ok(job) = job else { break };
                     let resp = match job {
                         WorkerJob::Emit(v) => v,
@@ -198,7 +198,7 @@ fn queue_job(
 
 fn write_frame(writer: &SharedWriter, frame: &Value) -> Result<()> {
     let line = serde_json::to_string(frame)?;
-    let mut guard = writer.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = writer.lock().expect("MCP stdio writer mutex poisoned");
     writeln!(guard, "{line}")?;
     guard.flush()?;
     Ok(())

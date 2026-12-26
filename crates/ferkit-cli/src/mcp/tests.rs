@@ -367,11 +367,11 @@ fn mcp_rejects_duplicate_in_flight_request_id_and_enforces_6mib_limit() {
         }
     });
     let first = session.classify_message(&req, &reg);
-    let (req_key, req_seq) = match first {
-        IncomingAction::ExecuteToolCall {
-            req_key, req_seq, ..
-        } => (req_key, req_seq),
-        _ => panic!("expected ExecuteToolCall for first request"),
+    let IncomingAction::ExecuteToolCall {
+        req_key, req_seq, ..
+    } = first
+    else {
+        panic!("expected ExecuteToolCall for first request");
     };
 
     // Second request with the same in-flight ID must be rejected with -32600

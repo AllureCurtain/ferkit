@@ -103,7 +103,7 @@ pub fn evaluate_tool_use_hook(stdin_json: &str) -> Result<HookVerdict> {
                 if is_sensitive_filename(&path) {
                     return Ok(build_tool_use_block(
                         &path,
-                        format!(
+                        &format!(
                             "Blocked command referencing sensitive file `{}`.",
                             path.display()
                         ),
@@ -120,7 +120,7 @@ pub fn evaluate_tool_use_hook(stdin_json: &str) -> Result<HookVerdict> {
         if is_sensitive_filename(&path) {
             return Ok(build_tool_use_block(
                 &path,
-                format!(
+                &format!(
                     "Blocked direct access to sensitive file `{}`.",
                     path.display()
                 ),
@@ -128,7 +128,7 @@ pub fn evaluate_tool_use_hook(stdin_json: &str) -> Result<HookVerdict> {
         }
 
         if let Some(reason) = inspect_file_for_secrets(&path) {
-            return Ok(build_tool_use_block(&path, reason));
+            return Ok(build_tool_use_block(&path, &reason));
         }
     }
 
@@ -443,7 +443,7 @@ pub fn run_install_hook(
     Ok(())
 }
 
-fn build_tool_use_block(path: &Path, headline: String) -> HookVerdict {
+fn build_tool_use_block(path: &Path, headline: &str) -> HookVerdict {
     let reason = format!(
         "{headline} Use MCP `ferkit_airlock_seal` or run `ferkit airlock seal -f {}` to redact secrets locally before reading.",
         path.display()

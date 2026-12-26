@@ -21,6 +21,15 @@ use super::session::{discover_allowed_recipes, find_recipe_by_name, rpc_err, Cal
 use super::stdio::{emit_progress, SharedWriter};
 use super::MAX_MCP_PAYLOAD_BYTES;
 
+struct DispatchEnv<'a> {
+    registry: &'a ToolRegistry,
+    ctx: &'a CallContext,
+    cancel: &'a CancellationToken,
+    emit_structured: bool,
+    progress_writer: Option<&'a SharedWriter>,
+    progress_token: Option<&'a Value>,
+}
+
 pub(super) fn handle_tool_call(
     req_id: Value,
     params: &Value,
@@ -29,15 +38,12 @@ pub(super) fn handle_tool_call(
     cancel: &CancellationToken,
     progress_writer: Option<&SharedWriter>,
 ) -> Value {
-    let raw_name = match params.get("name").and_then(Value::as_str) {
-        Some(n) => n,
-        None => {
-            return rpc_err(
-                req_id,
-                -32602,
-                "Invalid params: missing `name` in tools/call",
-            )
-        }
+    let Some(raw_name) = params.get("name").and_then(Value::as_str) else {
+        return rpc_err(
+            req_id,
+            -32602,
+            "Invalid params: missing `name` in tools/call",
+        );
     };
 
     let empty_map = Map::new();
@@ -73,30 +79,20 @@ pub(super) fn handle_tool_call(
         return handle_list_recipes(req_id, args, registry, ctx, emit_structured);
     }
 
-    if raw_name == "ferkit_run" {
-        return handle_router_run(
-            req_id,
-            args,
+    if raw_name == "ferkit_run" || raw_name == "ferkit_pipeline" {
+        let env = DispatchEnv {
             registry,
             ctx,
             cancel,
             emit_structured,
             progress_writer,
-            progress_token.as_ref(),
-        );
-    }
-
-    if raw_name == "ferkit_pipeline" {
-        return handle_pipeline_call(
-            req_id,
-            args,
-            registry,
-            ctx,
-            cancel,
-            emit_structured,
-            progress_writer,
-            progress_token.as_ref(),
-        );
+            progress_token: progress_token.as_ref(),
+        };
+        return if raw_name == "ferkit_run" {
+            handle_router_run(req_id, args, &env)
+        } else {
+            handle_pipeline_call(req_id, args, &env)
+        };
     }
 
     if raw_name == "ferkit_detect" {
@@ -225,17 +221,15 @@ fn handle_list_recipes(
     tool_result_ok(req_id, &out, None, emit_structured)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_pipeline_call(
-    req_id: Value,
-    args: &Map<String, Value>,
-    registry: &ToolRegistry,
-    ctx: &CallContext,
-    cancel: &CancellationToken,
-    emit_structured: bool,
-    progress_writer: Option<&SharedWriter>,
-    progress_token: Option<&Value>,
-) -> Value {
+fn handle_pipeline_call(req_id: Value, args: &Map<String, Value>, env: &DispatchEnv<'_>) -> Value {
+    let &DispatchEnv {
+        registry,
+        ctx,
+        cancel,
+        emit_structured,
+        progress_writer,
+        progress_token,
+    } = env;
     let mut allowed = vec![
         "recipe",
         "recipe_name",
@@ -781,17 +775,15 @@ fn handle_describe_tool(
     tool_result_ok(req_id, &out, None, emit_structured)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_router_run(
-    req_id: Value,
-    args: &Map<String, Value>,
-    registry: &ToolRegistry,
-    ctx: &CallContext,
-    cancel: &CancellationToken,
-    emit_structured: bool,
-    progress_writer: Option<&SharedWriter>,
-    progress_token: Option<&Value>,
-) -> Value {
+fn handle_router_run(req_id: Value, args: &Map<String, Value>, env: &DispatchEnv<'_>) -> Value {
+    let &DispatchEnv {
+        registry,
+        ctx,
+        cancel,
+        emit_structured,
+        progress_writer,
+        progress_token,
+    } = env;
     let mut allowed = vec!["tool", "input", "left", "right", "options"];
     if ctx.sandbox.has_read_access() {
         allowed.push("file_path");
