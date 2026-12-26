@@ -3,7 +3,8 @@
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use gpui_kit::{profiler::FrameDurationSnapshot, App, Entity, EntityInputHandler, Window};
+use gpui_kit::profiler::FrameDurationSnapshot;
+use gpui_kit::{App, Entity, EntityInputHandler, Window};
 
 use crate::workspace::{replace_editor_text, FerKitWorkspace};
 
@@ -174,7 +175,7 @@ fn schedule(
                 }
                 _ => {}
             }
-            report(baseline.expect("warmup finished"), window);
+            report(&baseline.expect("warmup finished"), window);
             let next = match scene {
                 Scene::Redraw => Scene::Scroll,
                 Scene::Scroll => Scene::Typing,
@@ -276,7 +277,7 @@ fn schedule(
     });
 }
 
-fn report(before: Baseline, window: &Window) {
+fn report(before: &Baseline, window: &Window) {
     let elapsed = before.start.elapsed().as_secs_f64();
     let after = window.frame_duration_snapshot();
     let mut intervals = after.present_interval_histogram;

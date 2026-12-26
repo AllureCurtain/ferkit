@@ -116,10 +116,10 @@ pub struct ToolbarProps<'a> {
 const COLLAPSED_OPTION_LIMIT: usize = 5;
 
 pub fn render_toolbar(
-    props: ToolbarProps<'_>,
+    props: &ToolbarProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
-    let ToolbarProps {
+    let &ToolbarProps {
         tool,
         layout,
         locale,

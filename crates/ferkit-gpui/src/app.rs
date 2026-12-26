@@ -382,7 +382,12 @@ fn smoke_frame(
         };
         if frame == 70 {
             let ws = workspace.read(cx);
-            assert!(ws.last_error.is_none() && ws.output_editor.read(cx).text().len() > 0);
+            let output_len = ws.output_editor.read(cx).text().len();
+            assert!(
+                ws.last_error.is_none() && output_len > 0,
+                "smoke frame expected clean initial tool execution with non-empty output, got last_error={:?}, output_len={output_len}",
+                ws.last_error,
+            );
             println!(
                 "FerKit GUI ready, 60 frame intervals in {:.2} ms (callbacks, active={}, visible={}, power={:?}, thermal={:?})",
                 start.elapsed().as_secs_f64() * 1000.0,

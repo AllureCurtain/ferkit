@@ -1088,7 +1088,7 @@ fn decode_b64_for_test(s: &str) -> Vec<u8> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            out.push(((buf >> bits) & 0xFF) as u8);
+            out.push(((buf >> bits) & 0xff) as u8);
         }
     }
     out
@@ -1115,7 +1115,7 @@ fn loading_files_cannot_overwrite_new_edits_or_another_tab(cx: &mut TestAppConte
             ws.open_new_tab(window, cx);
             ws.primary_input
                 .update(cx, |ed, cx| ed.set_value("tab B", window, cx));
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1124,7 +1124,7 @@ fn loading_files_cannot_overwrite_new_edits_or_another_tab(cx: &mut TestAppConte
             ws.load_file_path(file.path().to_owned(), window, cx);
             ws.primary_input
                 .update(cx, |ed, cx| ed.replace_all("new edit", window, cx));
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1133,7 +1133,7 @@ fn loading_files_cannot_overwrite_new_edits_or_another_tab(cx: &mut TestAppConte
             assert!(ws.dirty);
             assert!(!ws.request_close(Some(ws.active_tab_id), window, cx));
             assert!(ws.close_pending);
-        })
+        });
     });
 }
 
@@ -1150,7 +1150,7 @@ fn failed_or_cancelled_run_has_no_exportable_output(cx: &mut TestAppContext) {
             ws.primary_input
                 .update(cx, |ed, cx| ed.set_value("{", window, cx));
             ws.trigger_execute_immediate(window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1160,14 +1160,14 @@ fn failed_or_cancelled_run_has_no_exportable_output(cx: &mut TestAppContext) {
             ws.select_tool(PIPELINE_TARGET_ID, false, window, cx);
             ws.pipeline_clear_steps(window, cx);
             ws.pipeline_add_step("base64-encode", window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
         ws.update(cx, |ws, cx| {
             assert_eq!(ws.pipeline_traces.len(), 1);
             ws.pipeline_add_step("json-format", window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1178,7 +1178,7 @@ fn failed_or_cancelled_run_has_no_exportable_output(cx: &mut TestAppContext) {
             assert_eq!(ws.output_editor.read(cx).text().len(), 0);
             ws.pipeline_remove_step(1, window, cx);
             ws.cancel_execution(cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
@@ -1277,7 +1277,7 @@ fn large_diff_compares_files_instead_of_previews(cx: &mut TestAppContext) {
         workspace.update(cx, |ws, cx| {
             ws.select_tool("text-diff", false, window, cx);
             ws.handle_external_paths_drop(&[left, right], window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -1285,7 +1285,7 @@ fn large_diff_compares_files_instead_of_previews(cx: &mut TestAppContext) {
             assert!(ws.pending_binary_file.is_some() && ws.right_file.is_some());
             assert!(ws.primary_input.read(cx).text().len() < 32768);
             ws.trigger_execute_immediate(window, cx);
-        })
+        });
     });
     cx.run_until_parked();
     cx.update(|_, cx| {

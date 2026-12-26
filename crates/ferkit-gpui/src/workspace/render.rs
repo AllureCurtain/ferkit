@@ -100,7 +100,7 @@ impl Render for FerKitWorkspace {
             let saved_recipes_snapshot = self.saved_recipes.clone();
             let project_recipes_snapshot = self.project_recipes.clone();
             render_pipeline_canvas(
-                PipelineCanvasProps {
+                &PipelineCanvasProps {
                     registry: &self.registry,
                     steps: &steps_snapshot,
                     arg_inputs: &arg_inputs_snapshot,
@@ -533,7 +533,7 @@ impl Render for FerKitWorkspace {
                                 cx,
                             ))
                             .child(render_toolbar(
-                                ToolbarProps {
+                                &ToolbarProps {
                                     tool: active_tool.as_ref(),
                                     layout,
                                     locale,
@@ -645,7 +645,7 @@ impl Render for FerKitWorkspace {
                                     .child(main_body),
                             )
                             .child(render_status_bar(
-                                StatusBarProps {
+                                &StatusBarProps {
                                     active_target_id: self.active_tool_id,
                                     in_lang,
                                     out_lang,
@@ -858,7 +858,7 @@ impl FerKitWorkspace {
                                     .ghost()
                                     .icon(IconName::Close)
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_command_palette(window, cx)
+                                        this.close_command_palette(window, cx);
                                     })),
                             ),
                     )

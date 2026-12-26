@@ -178,7 +178,7 @@ impl TabSession {
         ws.active_tool_id = self.target_id;
         ws.dirty = self.dirty;
         ws.pipeline_recipe_name_input.update(cx, |state, cx| {
-            state.set_value(self.recipe.name.clone(), window, cx)
+            state.set_value(self.recipe.name.clone(), window, cx);
         });
         ws.pending_binary_file = self.pending_binary_file.take();
         ws.pending_multi_files = std::mem::take(&mut self.pending_multi_files);
@@ -792,7 +792,7 @@ impl FerKitWorkspace {
             &self.output_editor,
         ] {
             editor.update(cx, |state, cx| {
-                state.set_soft_wrap(self.soft_wrap, window, cx)
+                state.set_soft_wrap(self.soft_wrap, window, cx);
             });
         }
         self.rebuild_option_inputs(window, cx);

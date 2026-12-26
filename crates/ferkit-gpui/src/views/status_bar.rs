@@ -24,10 +24,10 @@ pub struct StatusBarProps {
 }
 
 pub fn render_status_bar(
-    props: StatusBarProps,
+    props: &StatusBarProps,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
-    let StatusBarProps {
+    let &StatusBarProps {
         active_target_id,
         in_lang,
         out_lang,

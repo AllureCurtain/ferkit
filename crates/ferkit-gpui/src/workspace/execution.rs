@@ -168,7 +168,7 @@ impl FerKitWorkspace {
 
         if self.active_tool_id == PIPELINE_TARGET_ID {
             let registry = self.registry.clone();
-            let progress = self.step_progress.clone();
+            let progress = std::sync::Arc::clone(&self.step_progress);
             let steps_res = self.build_pipeline_steps();
             let input = match &self.pending_binary_file {
                 Some(bin) => ToolInput::from_file(bin.path.clone()),
@@ -666,7 +666,7 @@ impl FerKitWorkspace {
         }
         let sanitized_args = arg_pairs.join(" ");
         self.select_tool(PIPELINE_TARGET_ID, false, window, cx);
-        self.pipeline_add_step_with_args(tool_id, sanitized_args, window, cx);
+        self.pipeline_add_step_with_args(tool_id, &sanitized_args, window, cx);
     }
 
     /// Clears all persisted execution history entries.

@@ -140,16 +140,16 @@ impl DebouncedConfigSaver {
     fn worker_loop(this: &Self) {
         loop {
             let task = {
-                let mut guard = match this.state.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
+                let mut guard = this
+                    .state
+                    .lock()
+                    .expect("config saver state mutex poisoned");
                 loop {
                     if guard.pending.is_none() {
-                        guard = match this.cvar.wait(guard) {
-                            Ok(g) => g,
-                            Err(poisoned) => poisoned.into_inner(),
-                        };
+                        guard = this
+                            .cvar
+                            .wait(guard)
+                            .expect("config saver state mutex poisoned while waiting");
                         continue;
                     }
                     let immediate = guard.flush_target > guard.flushed_generation;
@@ -157,10 +157,10 @@ impl DebouncedConfigSaver {
                         if let Some(deadline) = guard.deadline {
                             let now = Instant::now();
                             if now < deadline {
-                                let (g, _) = match this.cvar.wait_timeout(guard, deadline - now) {
-                                    Ok(res) => res,
-                                    Err(poisoned) => poisoned.into_inner(),
-                                };
+                                let (g, _) = this
+                                    .cvar
+                                    .wait_timeout(guard, deadline - now)
+                                    .expect("config saver state mutex poisoned during debounce");
                                 guard = g;
                                 continue;
                             }
@@ -180,10 +180,10 @@ impl DebouncedConfigSaver {
                 if let Err(err) = &result {
                     tracing::warn!(?err, ?path, "failed to persist workspace config");
                 }
-                let mut guard = match this.state.lock() {
-                    Ok(g) => g,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
+                let mut guard = this
+                    .state
+                    .lock()
+                    .expect("config saver state mutex poisoned after save");
                 guard.last_save_failed = result.is_err();
                 guard.flushed_generation = guard.flushed_generation.max(generation);
                 this.cvar.notify_all();
@@ -192,10 +192,10 @@ impl DebouncedConfigSaver {
     }
 
     fn enqueue(&self, path: PathBuf, cfg: WorkspaceConfig) {
-        let mut guard = match self.state.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = self
+            .state
+            .lock()
+            .expect("config saver state mutex poisoned during enqueue");
         guard.generation = guard.generation.saturating_add(1);
         guard.pending = Some((path, cfg));
         guard.deadline = Some(Instant::now() + Self::DEBOUNCE);
@@ -203,10 +203,10 @@ impl DebouncedConfigSaver {
     }
 
     fn flush(&self) -> bool {
-        let mut guard = match self.state.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut guard = self
+            .state
+            .lock()
+            .expect("config saver state mutex poisoned during flush");
         let target = guard.generation;
         if guard.flushed_generation >= target && guard.pending.is_none() {
             return !guard.last_save_failed;
@@ -219,10 +219,10 @@ impl DebouncedConfigSaver {
             if now >= deadline {
                 break;
             }
-            let (g, _) = match self.cvar.wait_timeout(guard, deadline - now) {
-                Ok(res) => res,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let (g, _) = self
+                .cvar
+                .wait_timeout(guard, deadline - now)
+                .expect("config saver state mutex poisoned while waiting for flush");
             guard = g;
         }
         guard.flushed_generation >= target && !guard.last_save_failed

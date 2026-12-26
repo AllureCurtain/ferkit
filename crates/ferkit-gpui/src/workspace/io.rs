@@ -329,15 +329,20 @@ fn route_hotkey(id: u32, signal: &Arc<HotkeySignal>) {
             if ev.state != HotKeyState::Pressed {
                 return;
             }
-            let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let active = ACTIVE
+                .lock()
+                .expect("global hotkey active slot mutex poisoned")
+                .clone();
             if let Some((_, signal)) = active.filter(|(id, _)| *id == ev.id) {
                 if let Some(signal) = signal.upgrade() {
                     signal.trigger();
                 }
             }
-        }))
+        }));
     });
-    *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, Arc::downgrade(signal)));
+    *ACTIVE
+        .lock()
+        .expect("global hotkey active slot mutex poisoned") = Some((id, Arc::downgrade(signal)));
 }
 
 /// Registers the requested global wakeup hotkey and wires a zero-polling event-driven signal.

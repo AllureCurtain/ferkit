@@ -351,7 +351,7 @@ pub fn render_visual_preview(
     match preview {
         VisualPreview::FileDoc(doc) => {
             return render_file_doc_preview(
-                FileDocViewProps {
+                &FileDocViewProps {
                     preview: doc,
                     collapsed_dirs: state.collapsed_dirs,
                     selected_extract_paths: state.selected_extract_paths,
@@ -364,7 +364,7 @@ pub fn render_visual_preview(
         }
         VisualPreview::InteractiveImage(img_preview) => {
             return render_interactive_image_preview(
-                InteractiveImageProps {
+                &InteractiveImageProps {
                     preview: img_preview,
                     split_ratio: state.image_compare_split,
                     side_by_side: state.image_compare_side_by_side,
@@ -383,7 +383,7 @@ pub fn render_visual_preview(
         }
         VisualPreview::DevInteractive(dev_preview) => {
             return render_dev_interactive_preview(
-                DevViewProps {
+                &DevViewProps {
                     preview: dev_preview,
                     breaking_only: state.breaking_only_filter,
                     active_hex_diff_index: state.active_hex_diff_index,
@@ -404,7 +404,7 @@ pub fn render_visual_preview(
             byte_len,
             is_binary_exportable,
         } => {
-            let img_arc = render_image.clone();
+            let img_arc = Arc::clone(render_image);
             let size_text = crate::theme::format_bytes(*byte_len);
             let dims_text = format!("{width_px} × {height_px}");
             let (nat_w, nat_h) = (*width_px as f32, *height_px as f32);
