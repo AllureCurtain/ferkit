@@ -408,7 +408,15 @@ impl<'a> RepairParser<'a> {
                 _ => {}
             }
 
+            // A bare value can stop at a delimiter belonging to the enclosing object.
+            let start = self.pos;
             let val = self.parse_value(depth)?;
+            if self.pos == start {
+                return Err(ToolError::InvalidInput(format!(
+                    "unexpected delimiter in JSON array at character {}",
+                    start + 1
+                )));
+            }
             items.push(val);
 
             self.skip_ws_and_comments();

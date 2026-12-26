@@ -384,6 +384,22 @@ fn image_inspect_bakes_exif_orientation_and_rejects_decompression_bombs() {
 }
 
 #[test]
+fn json_repair_rejects_stalled_array_values_and_keeps_truncation_repair() {
+    for input in ["[}", "[1:2]", "{items: [1, /* missing value */ }"] {
+        assert!(
+            matches!(
+                run_text("json-repair", input, &[]),
+                Err(ferkit_core::ToolError::InvalidInput(_))
+            ),
+            "expected an invalid array delimiter in {input:?}"
+        );
+    }
+
+    let repaired = run_text("json-repair", "[1 2,", &[("minify", "true")]).unwrap();
+    assert_eq!(repaired.text, "[1,2]");
+}
+
+#[test]
 fn high_risk_parsers_never_panic_on_malformed_or_truncated_inputs() {
     let weird_strings = [
         "",
