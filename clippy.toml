@@ -1,0 +1,11 @@
+# Clippy configuration aligned with docs/RUST_STYLE_GUIDE.md.
+# See https://doc.rust-lang.org/clippy/configuration.html
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+too-many-arguments-threshold = 7
+
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Prohibited by docs/RUST_STYLE_GUIDE.md (Section 7): handle errors via Result/Option instead of catching panics." },
+    { path = "std::sync::PoisonError::into_inner", reason = "Prohibited by docs/RUST_STYLE_GUIDE.md (Section 7): never recover a poisoned mutex; propagate with `.expect(\"<context> mutex poisoned\")`." },
+]

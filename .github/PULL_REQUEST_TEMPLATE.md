@@ -9,8 +9,10 @@
 ## Checklist
 
 - [ ] Code formatted with `cargo fmt --all -- --check`
+- [ ] Style guard passes: `python3 scripts/check-style.py`
 - [ ] Zero Clippy warnings: `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] Workspace tests pass: `cargo test --workspace`
+- [ ] Follows [docs/RUST_STYLE_GUIDE.md](./docs/RUST_STYLE_GUIDE.md) (thin non-leaf modules, single-module `use`, no poisoned mutex recovery, `#[must_use]` / docs on new `ferkit-core` public APIs)
 - [ ] MSRV checked:
   - `cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets`
   - `cargo +1.100 check -p ferkit-gpui --all-targets` (if `ferkit-gpui` touched)

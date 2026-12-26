@@ -157,6 +157,7 @@ Add unit/integration tests under `crates/ferkit-core/tests/` (e.g. `tools_text_d
 
 ```bash
 cargo fmt --all -- --check
+python3 scripts/check-style.py
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo +1.89 check -p ferkit-core -p ferkit-cli --all-targets
@@ -167,11 +168,14 @@ cargo deny check bans licenses sources
 cargo audit --deny warnings
 ```
 
-## Architecture Guidelines
+## Architecture & Rust Style Guidelines
+
+All contributions follow [docs/RUST_STYLE_GUIDE.md](./docs/RUST_STYLE_GUIDE.md) (adapted from the Google Rust Style Guide) and [AGENTS.md](./AGENTS.md). Key highlights:
 
 - **Pure-Rust Core (`ferkit-core`)**: Never add UI or windowing dependencies to `ferkit-core`. Keep `#![forbid(unsafe_code)]` enforced across all crates.
 - **100% Offline & Zero Telemetry**: Keep network calls out of tool execution. The optional desktop version check contacts GitHub only on request or after opt-in. Avoid remote schema fetching (`jsonschema` must stay `.offline()`), or telemetry. All tool execution must work without internet access.
-- **No Production `.unwrap()`**: Crates deny `clippy::unwrap_used` outside tests (`#![cfg_attr(not(test), deny(clippy::unwrap_used))]`). Return `ToolError::InvalidInput` / `InvalidOption` / `Execution` instead.
+- **No Production `.unwrap()` & No Poison Recovery**: Workspace lints deny `clippy::unwrap_used` outside tests, `std::panic::catch_unwind`, and recovering poisoned mutexes via `PoisonError::into_inner()`. Return `ToolError::InvalidInput` / `InvalidOption` / `Execution` instead.
+- **Module & Import Hygiene**: Keep non-leaf `mod.rs` files free of business logic (declarations, re-exports, and `register()` only), avoid glob imports (except `use super::*;` in tests, focused local enum imports, and `use gpui_kit::*;` in `ferkit-gpui`), and keep one module per `use` statement.
 - **Large-Payload Discipline**: Prefer `input.try_borrow_text()?` or `input.for_each_chunk(...)` over `input.to_text()`, omit multi-megabyte AST duplicates from `ToolOutput.structured`, and call `cancel.check()?` inside loops over large buffers so GPUI's background executor can abort superseded tasks cleanly.
 - **Secret Hygiene**: Never persist `OptionSpec::secret == true` values (the GPUI config layer filters them explicitly). Use `zeroize::Zeroizing` for sensitive key/passphrase buffers and avoid printing secrets in error messages or structured output.
 - **Domain Isolation**: Tools in one category module must compile when only that category's Cargo feature is enabled. Use `tools/util.rs` for cross-category helpers.
