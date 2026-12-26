@@ -196,7 +196,9 @@ fn build_outline(items: &[(usize, String)]) -> Vec<OutlineNode> {
         };
         while let Some((top_indent, _)) = stack.last() {
             if *top_indent >= *indent {
-                let (_, finished) = stack.pop().expect("non-empty");
+                let (_, finished) = stack
+                    .pop()
+                    .expect("stack is non-empty because stack.last() just returned Some");
                 if let Some((_, parent)) = stack.last_mut() {
                     parent.children.push(finished);
                 } else {
@@ -316,10 +318,10 @@ fn display_width(s: &str) -> usize {
     s.chars()
         .map(|c| {
             let cp = c as u32;
-            if (0x2E80..=0x9FFF).contains(&cp)
-                || (0xAC00..=0xD7AF).contains(&cp)
-                || (0xF900..=0xFAFF).contains(&cp)
-                || (0xFF01..=0xFF60).contains(&cp)
+            if (0x2e80..=0x9fff).contains(&cp)
+                || (0xac00..=0xd7af).contains(&cp)
+                || (0xf900..=0xfaff).contains(&cp)
+                || (0xff01..=0xff60).contains(&cp)
             {
                 2
             } else {

@@ -3,10 +3,10 @@ use ferkit_core::{
 };
 use serde_json::json;
 
-fn run(id: &str, input: ToolInput, pairs: &[(&str, &str)]) -> ToolResult<ToolOutput> {
+fn run(id: &str, input: &ToolInput, pairs: &[(&str, &str)]) -> ToolResult<ToolOutput> {
     let tool = ToolRegistry::with_builtin_tools().get(id).unwrap();
     let opts = ToolOptions::from_pairs(&tool.options_schema(), pairs.iter().copied())?;
-    tool.execute(&input, &opts, &CancellationToken::new())
+    tool.execute(input, &opts, &CancellationToken::new())
 }
 
 #[test]
@@ -19,7 +19,7 @@ fn json_lines_chunk_boundaries_errors_and_lossless_round_trip() {
     std::fs::write(&path, &data).unwrap();
     let result = run(
         "jsonl-convert",
-        ToolInput::from_file(&path),
+        &ToolInput::from_file(&path),
         &[("on_error", "skip")],
     )
     .unwrap();
@@ -33,7 +33,7 @@ fn json_lines_chunk_boundaries_errors_and_lossless_round_trip() {
         .ends_with("汉\",false,null,[],12345678901234567890123]"));
     assert!(run(
         "jsonl-convert",
-        ToolInput::from_text(data),
+        &ToolInput::from_text(data),
         &[("blank_lines", "error")]
     )
     .unwrap_err()
@@ -53,7 +53,7 @@ fn json_lines_chunk_boundaries_errors_and_lossless_round_trip() {
     );
     assert!(run(
         "jsonl-convert",
-        ToolInput::from_text("{}"),
+        &ToolInput::from_text("{}"),
         &[("direction", "array-to-jsonl")]
     )
     .is_err());
@@ -64,7 +64,7 @@ fn unicode_graphemes_normalization_and_control_offsets() {
     let text = "e\u{301}👩‍💻";
     let result = run(
         "unicode-inspect",
-        ToolInput::from_text(text),
+        &ToolInput::from_text(text),
         &[
             ("normalization", "nfc"),
             ("unit", "grapheme"),
@@ -87,7 +87,7 @@ fn unicode_graphemes_normalization_and_control_offsets() {
     assert_eq!(d["matches"][0]["start"], 7);
     let result = run(
         "unicode-inspect",
-        ToolInput::from_text("Ａ\u{202e}A"),
+        &ToolInput::from_text("Ａ\u{202e}A"),
         &[("normalization", "nfkc"), ("limit", "1")],
     )
     .unwrap()
@@ -101,7 +101,7 @@ fn unicode_graphemes_normalization_and_control_offsets() {
 #[test]
 fn raw_charset_bytes_and_pipeline_attachments() {
     let text = ToolInput::from_text("中文");
-    let result = run("charset-convert", text.clone(), &[("to", "gbk")]).unwrap();
+    let result = run("charset-convert", &text, &[("to", "gbk")]).unwrap();
     assert_eq!(result.binary.unwrap().bytes, [0xd6, 0xd0, 0xce, 0xc4]);
     let recipe="charset-convert to=gbk | charset-convert input_encoding=previous-binary from=gbk to=utf-16be bom=add";
     let report = Pipeline::parse(recipe)
@@ -131,7 +131,7 @@ fn raw_charset_bytes_and_pipeline_attachments() {
     assert_eq!(
         run(
             "charset-convert",
-            ToolInput::from_text("cafÃ©"),
+            &ToolInput::from_text("cafÃ©"),
             &[("mode", "repair")]
         )
         .unwrap()
@@ -140,11 +140,11 @@ fn raw_charset_bytes_and_pipeline_attachments() {
     );
     assert!(run(
         "charset-convert",
-        ToolInput::from_bytes([0]),
+        &ToolInput::from_bytes([0]),
         &[("from", "utf-16be")]
     )
     .is_err());
-    assert!(run("charset-convert", text, &[("to", "windows-1252")]).is_err());
+    assert!(run("charset-convert", &text, &[("to", "windows-1252")]).is_err());
 }
 
 #[test]
@@ -156,7 +156,7 @@ fn binary_ranges_span_chunks_survive_eof_and_limit() {
     };
     let result = run(
         "file-compare",
-        pair(vec![0, 255, 16], vec![0, 0, 16, 32]),
+        &pair(vec![0, 255, 16], vec![0, 0, 16, 32]),
         &[],
     )
     .unwrap()
@@ -170,7 +170,7 @@ fn binary_ranges_span_chunks_survive_eof_and_limit() {
     right[65538] = 1;
     let result = run(
         "file-compare",
-        pair(vec![0; 65539], right),
+        &pair(vec![0; 65539], right),
         &[("max_ranges", "1")],
     )
     .unwrap()
@@ -180,7 +180,7 @@ fn binary_ranges_span_chunks_survive_eof_and_limit() {
     assert_eq!(result["truncated"], true);
     assert_eq!(result["different_bytes"], 3);
     assert_eq!(
-        run("file-compare", pair(vec![], vec![]), &[])
+        run("file-compare", &pair(vec![], vec![]), &[])
             .unwrap()
             .structured
             .unwrap()["equal"],
@@ -193,18 +193,14 @@ fn pointer_edits_search_and_tree_rows() {
     let doc = ToolInput::from_text(r#"{"a/b":{"~x":[0,false]}}"#);
     let ptr = "/a~1b/~0x/1";
     assert_eq!(
-        run(
-            "json-tree",
-            doc.clone(),
-            &[("action", "get"), ("pointer", ptr)]
-        )
-        .unwrap()
-        .text,
+        run("json-tree", &doc, &[("action", "get"), ("pointer", ptr)])
+            .unwrap()
+            .text,
         "false"
     );
     let found = run(
         "json-tree",
-        doc.clone(),
+        &doc,
         &[("action", "search"), ("query", "false")],
     )
     .unwrap()
@@ -214,7 +210,7 @@ fn pointer_edits_search_and_tree_rows() {
     assert_eq!(found[0]["jsonpath"], r#"$["a/b"]["~x"][1]"#);
     let result = run(
         "json-tree",
-        doc.clone(),
+        &doc,
         &[
             ("action", "replace"),
             ("pointer", ptr),
@@ -225,7 +221,7 @@ fn pointer_edits_search_and_tree_rows() {
     assert_eq!(result.structured.unwrap().pointer(ptr), Some(&json!(true)));
     assert!(run(
         "json-tree",
-        doc,
+        &doc,
         &[("action", "remove"), ("pointer", "/missing")]
     )
     .is_err());
@@ -242,19 +238,15 @@ fn pointer_edits_search_and_tree_rows() {
 fn seeded_schema_generation_validates_constraints() {
     let input = ToolInput::from_text(r#"{"type":"integer","minimum":7,"maximum":7}"#);
     assert_eq!(
-        run("json-mock", input, &[("count", "3")]).unwrap().text,
+        run("json-mock", &input, &[("count", "3")]).unwrap().text,
         "[7,7,7]"
     );
     let schema = json!({"$defs":{"code":{"type":"string","pattern":"^[A-Z]{2}[0-9]{3}$"}},"type":"object","properties":{"code":{"$ref":"#/$defs/code"},"items":{"type":"array","items":{"type":"integer","multipleOf":2},"minItems":3,"uniqueItems":true}},"required":["code","items"],"additionalProperties":false});
     let input = ToolInput::from_text(schema.to_string());
     let make = || {
-        run(
-            "json-mock",
-            input.clone(),
-            &[("count", "5"), ("seed", "123")],
-        )
-        .unwrap()
-        .text
+        run("json-mock", &input, &[("count", "5"), ("seed", "123")])
+            .unwrap()
+            .text
     };
     let a = make();
     assert_eq!(a, make());
@@ -264,7 +256,7 @@ fn seeded_schema_generation_validates_constraints() {
     }
     assert!(run(
         "json-mock",
-        ToolInput::from_text(r#"{"type":"integer","minimum":10,"maximum":1}"#),
+        &ToolInput::from_text(r#"{"type":"integer","minimum":10,"maximum":1}"#),
         &[]
     )
     .is_err());
@@ -274,7 +266,7 @@ fn seeded_schema_generation_validates_constraints() {
 fn semantic_diffs_and_json_rendering() {
     let yaml = run(
         "yaml-diff",
-        ToolInput::from_pair("a: &x 1\nb: *x\n---\na: 1", "{b: 1, a: 1}\n---\na: '1'"),
+        &ToolInput::from_pair("a: &x 1\nb: *x\n---\na: 1", "{b: 1, a: 1}\n---\na: '1'"),
         &[],
     )
     .unwrap()
@@ -291,7 +283,7 @@ fn semantic_diffs_and_json_rendering() {
     let compare = |a: &serde_json::Value| {
         run(
             "json-diff",
-            ToolInput::from_pair(a.to_string(), new.to_string()),
+            &ToolInput::from_pair(a.to_string(), new.to_string()),
             &opts,
         )
         .unwrap()
@@ -305,7 +297,7 @@ fn semantic_diffs_and_json_rendering() {
     assert_eq!(compare(&old)["equal"], true);
     let formatted = run(
         "json-format",
-        ToolInput::from_text(r#"{"item10":1,"item2":[1,2]}"#),
+        &ToolInput::from_text(r#"{"item10":1,"item2":[1,2]}"#),
         &[
             ("key_order", "natural"),
             ("output_format", "json5"),
@@ -322,7 +314,7 @@ fn xpath_namespaces_sequences_and_offline_boundaries() {
     let query = |expr: &str| {
         run(
             "xml-query",
-            xml.clone(),
+            &xml,
             &[("xpath", expr), ("namespaces", r#"{"p":"urn:x"}"#)],
         )
     };
@@ -337,13 +329,13 @@ fn xpath_namespaces_sequences_and_offline_boundaries() {
     assert!(query("unparsed-text('file:///example.txt')").is_err());
     let fragment = run(
         "xml-query",
-        xml.clone(),
+        &xml,
         &[("xpath", "/*/*[1]"), ("output", "xml")],
     )
     .unwrap();
     assert!(fragment.text.contains("urn:x") && fragment.text.contains(">7</a>"));
     assert!(query("doc('https://example.org/')").is_err());
-    assert!(run("xml-query", ToolInput::from_text("<!DOCTYPE r><r/>"), &[]).is_err());
+    assert!(run("xml-query", &ToolInput::from_text("<!DOCTYPE r><r/>"), &[]).is_err());
 }
 #[test]
 fn templates_are_strict_bounded_and_escape_html() {
@@ -354,7 +346,7 @@ fn templates_are_strict_bounded_and_escape_html() {
     assert_eq!(
         run(
             "text-template",
-            input.clone(),
+            &input,
             &[("batch", "true"), ("html_escape", "true")]
         )
         .unwrap()
@@ -363,19 +355,19 @@ fn templates_are_strict_bounded_and_escape_html() {
     );
     assert!(run(
         "text-template",
-        input,
+        &input,
         &[("batch", "true"), ("max_bytes", "3")]
     )
     .is_err());
     assert!(run(
         "text-template",
-        ToolInput::from_pair("{{ missing }}", "{}"),
+        &ToolInput::from_pair("{{ missing }}", "{}"),
         &[]
     )
     .is_err());
     assert!(run(
         "text-template",
-        ToolInput::from_pair("{% for n in range(5000) %}{{n}}{% endfor %}", "{}"),
+        &ToolInput::from_pair("{% for n in range(5000) %}{{n}}{% endfor %}", "{}"),
         &[("fuel", "20")]
     )
     .is_err());
@@ -390,7 +382,7 @@ fn sql_transpile_all_directions_preserve_literals_and_statement_boundaries() {
             }
             let out = run(
                 "sql-transpile",
-                ToolInput::from_text("SELECT 'a;b' AS s; /* ; */ SELECT 1 LIMIT 10 OFFSET 5;"),
+                &ToolInput::from_text("SELECT 'a;b' AS s; /* ; */ SELECT 1 LIMIT 10 OFFSET 5;"),
                 &[("from", from), ("to", to)],
             )
             .unwrap();
@@ -401,12 +393,12 @@ fn sql_transpile_all_directions_preserve_literals_and_statement_boundaries() {
     }
     let out = run(
         "sql-transpile",
-        ToolInput::from_text("SELECT IFNULL(a, 0) FROM t LIMIT 5, 10"),
+        &ToolInput::from_text("SELECT IFNULL(a, 0) FROM t LIMIT 5, 10"),
         &[],
     )
     .unwrap();
     assert_eq!(out.text, "SELECT COALESCE(a, 0) FROM t LIMIT 10 OFFSET 5");
-    assert!(run("sql-transpile", ToolInput::from_text("SELECT ("), &[]).is_err());
+    assert!(run("sql-transpile", &ToolInput::from_text("SELECT ("), &[]).is_err());
 }
 
 #[test]
@@ -421,7 +413,7 @@ fn code_diff_locates_literals_and_ignores_only_trivia() {
         let compare = |b: &str| {
             run(
                 "code-diff",
-                ToolInput::from_pair(before, b),
+                &ToolInput::from_pair(before, b),
                 &[("language", language)],
             )
             .unwrap()
@@ -443,21 +435,18 @@ fn code_diff_locates_literals_and_ignores_only_trivia() {
     }
     let input = ToolInput::from_pair(r#"fn f(){g("a b");}"#, r#"fn f(){g("ab");}"#);
     assert_eq!(
-        run("code-diff", input.clone(), &[])
-            .unwrap()
-            .structured
-            .unwrap()["equal"],
+        run("code-diff", &input, &[]).unwrap().structured.unwrap()["equal"],
         false
     );
     assert!(run(
         "code-diff",
-        input,
+        &input,
         &[("max_nodes", "2"), ("fallback", "text")]
     )
     .is_err());
     let invalid = ToolInput::from_pair("fn (", "fn a(){}");
-    assert!(run("code-diff", invalid.clone(), &[]).is_err());
-    assert!(run("code-diff", invalid, &[("fallback", "text")])
+    assert!(run("code-diff", &invalid, &[]).is_err());
+    assert!(run("code-diff", &invalid, &[("fallback", "text")])
         .unwrap()
         .text
         .starts_with("Text fallback"));
@@ -474,7 +463,7 @@ fn openapi_diff_resolves_refs_and_checks_request_and_response_directions() {
     let compare = |a: &serde_json::Value, b: &serde_json::Value| {
         run(
             "openapi-diff",
-            ToolInput::from_pair(a.to_string(), serde_yaml_ng::to_string(b).unwrap()),
+            &ToolInput::from_pair(a.to_string(), serde_yaml_ng::to_string(b).unwrap()),
             &[("output", "json")],
         )
         .map(|o| o.structured.unwrap())
@@ -516,7 +505,7 @@ fn csv_query_preserves_quoted_fields_leading_zero_and_multiline_values() {
     );
     let out = run(
         "csv-query",
-        input,
+        &input,
         &[
             ("select", r#"["tag","id"]"#),
             ("sort", "amount,-id"),
@@ -530,33 +519,30 @@ fn csv_query_preserves_quoted_fields_leading_zero_and_multiline_values() {
     assert_eq!(out.text, "tag,id\nz,004\n\"x\ny\",002\na;b,001");
     let out = run(
         "csv-query",
-        ToolInput::from_text("a,b\nx, \ny,3"),
+        &ToolInput::from_text("a,b\nx, \ny,3"),
         &[("header", "false"), ("offset", "1"), ("limit", "1")],
     )
     .unwrap();
     assert_eq!(out.text, "column1,column2\nx, ");
-    assert!(run("csv-query", ToolInput::from_text("a,b\n1"), &[]).is_err());
+    assert!(run("csv-query", &ToolInput::from_text("a,b\n1"), &[]).is_err());
 }
 #[test]
 fn table_keys_join_diff_pivot_and_stable_dedup() {
     let pair = ToolInput::from_pair("id,name\n1,A\n2,B", "id,name\n2,C\n2,D\n3,E");
     for (mode, n) in [("inner", 2), ("left", 3), ("full", 4)] {
-        let result = run("csv-join", pair.clone(), &[("join", mode)]).unwrap();
+        let result = run("csv-join", &pair, &[("join", mode)]).unwrap();
         assert_eq!(result.structured.unwrap()["rows"], n);
         if mode == "full" {
             assert_eq!(result.text, "id,name,name_right\n1,A,\n2,B,C\n2,B,D\n3,,E");
         }
     }
-    assert!(run("csv-diff", pair, &[]).is_err());
+    assert!(run("csv-diff", &pair, &[]).is_err());
     let pair = ToolInput::from_pair("id,name\n1,A\n2,B", "name,id\nB,2\nX,1");
-    let change = run("csv-diff", pair.clone(), &[])
-        .unwrap()
-        .structured
-        .unwrap();
+    let change = run("csv-diff", &pair, &[]).unwrap().structured.unwrap();
     assert_eq!(change["total_changes"], 1);
     assert_eq!(change["changes"][0]["right_row"], 2);
     assert_eq!(
-        run("csv-diff", pair, &[("ignore_columns", "name")])
+        run("csv-diff", &pair, &[("ignore_columns", "name")])
             .unwrap()
             .structured
             .unwrap()["total_changes"],
@@ -564,13 +550,13 @@ fn table_keys_join_diff_pivot_and_stable_dedup() {
     );
     let data = ToolInput::from_text("id,month,n\n1,a,2\n2,b,1\n1,a,3");
     assert_eq!(
-        run("csv-pivot", data.clone(), &[]).unwrap().text,
+        run("csv-pivot", &data, &[]).unwrap().text,
         "id,a,b\n1,5,\n2,,1"
     );
     assert_eq!(
         run(
             "data-dedup",
-            data,
+            &data,
             &[("keys", "id,month"), ("keep", "last")]
         )
         .unwrap()
@@ -580,7 +566,7 @@ fn table_keys_join_diff_pivot_and_stable_dedup() {
 }
 #[test]
 fn csv_statistics_and_profile_preserve_missing_and_find_outliers() {
-    let result = run("csv-stats", ToolInput::from_text("v\n1\n2\n3\n\"\""), &[])
+    let result = run("csv-stats", &ToolInput::from_text("v\n1\n2\n3\n\"\""), &[])
         .unwrap()
         .structured
         .unwrap();
@@ -590,7 +576,7 @@ fn csv_statistics_and_profile_preserve_missing_and_find_outliers() {
     assert_eq!(x["sample_variance"], 1.0);
     let result = run(
         "data-profile",
-        ToolInput::from_text("v\n1\n2\n2\n3\n100"),
+        &ToolInput::from_text("v\n1\n2\n2\n3\n100"),
         &[],
     )
     .unwrap()
@@ -605,14 +591,14 @@ fn fixed_width_rejects_partial_characters_and_roundtrips_cjk() {
     for (unit, widths) in [("bytes", "3,3"), ("display", "2,2"), ("chars", "1,1")] {
         let encoded = run(
             "fixed-width",
-            ToolInput::from_text("甲,乙"),
+            &ToolInput::from_text("甲,乙"),
             &[("widths", widths), ("unit", unit), ("direction", "encode")],
         )
         .unwrap();
         assert_eq!(encoded.text, "甲乙");
         let decoded = run(
             "fixed-width",
-            ToolInput::from_text(encoded.text),
+            &ToolInput::from_text(encoded.text),
             &[("widths", widths), ("unit", unit)],
         )
         .unwrap();
@@ -620,7 +606,7 @@ fn fixed_width_rejects_partial_characters_and_roundtrips_cjk() {
     }
     assert!(run(
         "fixed-width",
-        ToolInput::from_text("甲乙"),
+        &ToolInput::from_text("甲乙"),
         &[("unit", "bytes"), ("widths", "2,4")]
     )
     .is_err());
@@ -631,12 +617,12 @@ fn workbook_roundtrip_preserves_text_and_reads_selected_sheet_range() {
     for to in ["xlsx", "ods"] {
         let out = run(
             "excel-convert",
-            ToolInput::from_text(csv),
+            &ToolInput::from_text(csv),
             &[("sheet", "Contacts"), ("to", to)],
         )
         .unwrap();
         let input = ToolInput::Bytes(out.binary.unwrap().bytes);
-        assert_eq!(run("excel-convert", input.clone(), &[]).unwrap().text, csv);
+        assert_eq!(run("excel-convert", &input, &[]).unwrap().text, csv);
         let pipe=Pipeline::parse(r#"excel-convert sheet=Contacts to=csv | data-dedup keys='["phone"]' keep=first | csv-query select='["phone","name"]' | table-convert from=csv to=json | json-schema-gen target=typescript"#).unwrap();
         let result = pipe
             .execute(
@@ -674,7 +660,7 @@ fn workbook_roundtrip_preserves_text_and_reads_selected_sheet_range() {
     let input = ToolInput::Bytes(book.save_to_buffer().unwrap());
     let out = run(
         "excel-convert",
-        input,
+        &input,
         &[("sheet", "2"), ("range", "B2:C4"), ("formulas", "true")],
     )
     .unwrap();
@@ -749,7 +735,7 @@ fn parquet_projects_selected_row_groups_and_keeps_decimal_and_timestamp_precisio
     let input = ToolInput::Bytes(writer.into_inner().unwrap());
     let out = run(
         "parquet-viewer",
-        input,
+        &input,
         &[("select", "at,amount"), ("row_groups", "2")],
     )
     .unwrap();

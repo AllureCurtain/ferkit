@@ -41,13 +41,12 @@ pub fn category_icon(category: ToolCategory) -> IconName {
         ToolCategory::Codec => IconName::Replace,
         ToolCategory::CryptoAuth => IconName::Cpu,
         ToolCategory::NetworkWeb => IconName::Globe,
-        ToolCategory::TextDiff => IconName::File,
         ToolCategory::FormatDev => IconName::Palette,
         ToolCategory::TimeSchedule => IconName::Calendar,
         ToolCategory::Generator => IconName::Star,
         ToolCategory::TableData => IconName::FileText,
         ToolCategory::ImageDesign => IconName::Palette,
-        ToolCategory::FileDocs => IconName::File,
+        _ => IconName::File,
     }
 }
 

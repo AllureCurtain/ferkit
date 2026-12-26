@@ -1,21 +1,17 @@
+//! Offline namespace-aware XPath query engine for XML documents.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
 use serde_json::json;
-use xmloom::{
-    xdm::item::{Item, Seq},
-    xml::{
-        parser::parse_str,
-        serialize::{serialize, SerParams},
-        tree::{NodeKind, NodeRef},
-    },
-    xpath::{
-        eval::{string_value, Ctx, DynEnv, ResourceResolver},
-        parser::StaticContext,
-        XPath,
-    },
-};
+use xmloom::xdm::item::{Item, Seq};
+use xmloom::xml::parser::parse_str;
+use xmloom::xml::serialize::{serialize, SerParams};
+use xmloom::xml::tree::{NodeKind, NodeRef};
+use xmloom::xpath::eval::{string_value, Ctx, DynEnv, ResourceResolver};
+use xmloom::xpath::parser::StaticContext;
+use xmloom::xpath::XPath;
 
 // A resolver must explicitly reject collections as well as disabling file access.
 struct Offline;
@@ -56,6 +52,7 @@ fn node_path(node: &NodeRef) -> String {
     steps.concat()
 }
 
+/// Tool for evaluating namespace-aware XPath queries against XML documents.
 pub struct XmlQueryTool;
 
 impl Tool for XmlQueryTool {

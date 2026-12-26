@@ -389,7 +389,8 @@ impl Tool for LineToolsTool {
         let sep = options.get_str("separator", "");
         match sort_mode {
             "shuffle" => {
-                use rand::{seq::SliceRandom, SeedableRng};
+                use rand::seq::SliceRandom;
+                use rand::SeedableRng;
                 lines.shuffle(&mut rand::rngs::StdRng::seed_from_u64(
                     options.get_i64("seed", 42) as u64,
                 ));

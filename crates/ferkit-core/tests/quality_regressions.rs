@@ -1,13 +1,14 @@
 //! Quality, performance, and accuracy regression tests for Wave 1B (`ferkit-core`).
 
 use ferkit_core::{
-    CancellationToken, OptionValue, Pipeline, SmartDetector, ToolInput, ToolOptions, ToolRegistry,
+    CancellationToken, OptionValue, Pipeline, SmartDetector, StepCapture, ToolInput, ToolOptions,
+    ToolRegistry,
 };
 
 fn run(
     reg: &ToolRegistry,
     id: &str,
-    input: ToolInput,
+    input: &ToolInput,
     opts: &[(&str, &str)],
 ) -> ferkit_core::ToolResult<ferkit_core::ToolOutput> {
     let tool = reg.get(id).expect("tool should exist");
@@ -21,7 +22,7 @@ fn run(
             options.insert(*k, OptionValue::Text((*v).to_owned()));
         }
     }
-    tool.execute(&input, &options, &CancellationToken::new())
+    tool.execute(input, &options, &CancellationToken::new())
 }
 
 #[test]
@@ -113,7 +114,7 @@ fn code_format_css_nested_pseudo_class_calc_and_scss_minify() {
     let formatted = run(
         &reg,
         "code-format",
-        ToolInput::from_text(nested_css),
+        &ToolInput::from_text(nested_css),
         &[("language", "css"), ("mode", "pretty")],
     )
     .unwrap();
@@ -134,7 +135,7 @@ fn code_format_css_nested_pseudo_class_calc_and_scss_minify() {
     let minified = run(
         &reg,
         "code-format",
-        ToolInput::from_text(calc_css),
+        &ToolInput::from_text(calc_css),
         &[("language", "css"), ("mode", "minify")],
     )
     .unwrap();
@@ -148,7 +149,7 @@ fn code_format_css_nested_pseudo_class_calc_and_scss_minify() {
     let scss_min = run(
         &reg,
         "code-format",
-        ToolInput::from_text(scss),
+        &ToolInput::from_text(scss),
         &[("language", "scss"), ("mode", "minify")],
     )
     .unwrap();
@@ -171,7 +172,7 @@ fn code_diff_zero_json_roundtrip_for_js_ts_tsx_json() {
     let js_same = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "const re = /a b/g; // old\nconst msg = `hi ${name}`;",
             "/* new */\nconst re=/a b/g;const msg=`hi ${name}`;",
         ),
@@ -186,7 +187,7 @@ fn code_diff_zero_json_roundtrip_for_js_ts_tsx_json() {
     let ts_diff = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "export function sum(a: number, b: number): number { return a + b; }",
             "export function sum(a: number, b: bigint): bigint { return BigInt(a) + b; }",
         ),
@@ -202,7 +203,7 @@ fn code_diff_zero_json_roundtrip_for_js_ts_tsx_json() {
     let tsx_diff = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "export const App = () => <Button label=\"Save\" />;",
             "export const App = () => <Button label=\"Publish\" />;",
         ),
@@ -219,7 +220,7 @@ fn code_diff_zero_json_roundtrip_for_js_ts_tsx_json() {
     let json_diff = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "{\"version\": 1.5, \"ok\": true}",
             "{\n  \"version\": 2.5,\n  \"ok\": true\n}",
         ),
@@ -239,7 +240,7 @@ fn cjk_pangu_spacing_streaming_and_cancellation() {
     let out = run(
         &reg,
         "cjk-text",
-        ToolInput::from_text("使用Rust和GPUI构建FerKit1.0工具箱"),
+        &ToolInput::from_text("使用Rust和GPUI构建FerKit1.0工具箱"),
         &[("mode", "pangu-spacing")],
     )
     .unwrap();
@@ -294,7 +295,7 @@ paths:
     let rename_out = run(
         &reg,
         "openapi-diff",
-        ToolInput::from_pair(old_path_spec, new_path_spec),
+        &ToolInput::from_pair(old_path_spec, new_path_spec),
         &[("output", "json")],
     )
     .unwrap()
@@ -368,7 +369,7 @@ paths:
     let diff = run(
         &reg,
         "openapi-diff",
-        ToolInput::from_pair(old_spec, new_spec),
+        &ToolInput::from_pair(old_spec, new_spec),
         &[("output", "json")],
     )
     .unwrap()
@@ -413,7 +414,7 @@ fn schema_gen_widens_arrays_and_disambiguates_colliding_nested_types() {
     let rust_out = run(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(sample),
+        &ToolInput::from_text(sample),
         &[("target", "rust-serde"), ("root_name", "Report")],
     )
     .unwrap();
@@ -449,7 +450,7 @@ fn schema_gen_widens_arrays_and_disambiguates_colliding_nested_types() {
     let ts_out = run(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(colliding),
+        &ToolInput::from_text(colliding),
         &[("target", "typescript"), ("root_name", "Root")],
     )
     .unwrap();
@@ -483,10 +484,15 @@ fn pipeline_empty_cancel_and_final_step_preview_truncation() {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert!(empty
-        .execute_with_trace(&reg, &ToolInput::from_text("hi"), &cancelled, false)
+        .execute_with_trace(
+            &reg,
+            &ToolInput::from_text("hi"),
+            &cancelled,
+            StepCapture::Skip,
+        )
         .is_err());
 
-    // Final step > 64 KiB output is truncated in StepTrace.output_text when capture_step_outputs is true,
+    // Final step > 64 KiB output is truncated in StepTrace.output_text when StepCapture::Capture is set,
     // while final_output.text stays intact and output_bytes reports true size.
     let pipe = Pipeline::parse("base64-encode").unwrap();
     let big_input = "A".repeat(80 * 1024);
@@ -495,7 +501,7 @@ fn pipeline_empty_cancel_and_final_step_preview_truncation() {
             &reg,
             &ToolInput::from_text(big_input),
             &CancellationToken::new(),
-            true,
+            StepCapture::Capture,
         )
         .unwrap();
     assert!(result.final_output.text.len() > 100 * 1024);
@@ -530,7 +536,7 @@ fn schema_gen_mixed_3_element_array_does_not_revive_uuid_or_timestamp() {
     let uuid_ddl = run(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(mixed_uuid),
+        &ToolInput::from_text(mixed_uuid),
         &[("target", "sql-ddl"), ("root_name", "Events")],
     )
     .unwrap();
@@ -553,7 +559,7 @@ fn schema_gen_mixed_3_element_array_does_not_revive_uuid_or_timestamp() {
     let ts_ddl = run(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(mixed_ts),
+        &ToolInput::from_text(mixed_ts),
         &[("target", "sql-ddl"), ("root_name", "Logs")],
     )
     .unwrap();
@@ -576,7 +582,7 @@ fn code_diff_tsx_text_apostrophes_do_not_swallow_closing_tags() {
     let single_apostrophe = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "const A = () => <p>It's a test</p>;",
             "const A = () => <p>It's a real test</p>;",
         ),
@@ -592,7 +598,7 @@ fn code_diff_tsx_text_apostrophes_do_not_swallow_closing_tags() {
     let multi_apostrophe = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "const A = () => <p>We don't and won't break</p>;",
             "const A = () => <p>We don't and won't fail</p>;",
         ),
@@ -609,7 +615,7 @@ fn code_diff_tsx_text_apostrophes_do_not_swallow_closing_tags() {
     let attr_diff = run(
         &reg,
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "const B = () => <div title=\"it's ok\">Hello</div>;",
             "const B = () => <div title=\"it's fine\">Hello</div>;",
         ),

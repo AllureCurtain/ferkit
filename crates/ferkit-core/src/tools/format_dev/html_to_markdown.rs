@@ -1,9 +1,9 @@
 //! HTML to clean GFM Markdown converter (`html-to-markdown`) powered by the WHATWG-compliant `html5ever` tokenizer.
 
 use html5ever::tendril::StrTendril;
+use html5ever::tokenizer::states::RawKind;
 use html5ever::tokenizer::{
-    states::RawKind, BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
-    TokenizerOpts,
+    BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts,
 };
 use serde_json::json;
 

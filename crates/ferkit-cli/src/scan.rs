@@ -61,7 +61,7 @@ pub fn run_scan(
 
     let mut files = Vec::new();
     for root in &roots {
-        collect_files(root, &glob_set, &mut files)?;
+        collect_files(root, glob_set.as_ref(), &mut files)?;
     }
     files.sort();
     files.dedup();
@@ -188,7 +188,7 @@ fn build_glob_set(globs: &[String]) -> Result<Option<GlobSet>> {
     Ok(Some(set))
 }
 
-fn collect_files(path: &Path, glob_set: &Option<GlobSet>, out: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_files(path: &Path, glob_set: Option<&GlobSet>, out: &mut Vec<PathBuf>) -> Result<()> {
     if !path.exists() {
         anyhow::bail!("scan path does not exist: `{}`", path.display());
     }
@@ -233,7 +233,7 @@ fn collect_files(path: &Path, glob_set: &Option<GlobSet>, out: &mut Vec<PathBuf>
     Ok(())
 }
 
-fn matches_glob(path: &Path, glob_set: &Option<GlobSet>) -> bool {
+fn matches_glob(path: &Path, glob_set: Option<&GlobSet>) -> bool {
     let Some(set) = glob_set else {
         return true;
     };

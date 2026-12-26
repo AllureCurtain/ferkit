@@ -334,7 +334,7 @@ impl Tool for TotpTool {
         let prev_code = compute_hotp(&secret_bytes, used_counter.saturating_sub(1), digits, &alg)?;
         let current_code = compute_hotp(&secret_bytes, used_counter, digits, &alg)?;
         let next_code = compute_hotp(&secret_bytes, used_counter.saturating_add(1), digits, &alg)?;
-        let uri = build_otpauth_uri(OtpUriParams {
+        let uri = build_otpauth_uri(&OtpUriParams {
             otp_type,
             secret: &secret_b32,
             algorithm: &alg,
@@ -391,7 +391,7 @@ struct OtpUriParams<'a> {
     account: Option<&'a str>,
 }
 
-fn build_otpauth_uri(params: OtpUriParams<'_>) -> String {
+fn build_otpauth_uri(params: &OtpUriParams<'_>) -> String {
     let label = match (
         params.issuer.filter(|s| !s.is_empty()),
         params.account.filter(|s| !s.is_empty()),
@@ -451,7 +451,7 @@ fn decode_base32(input: &str) -> ToolResult<Vec<u8>> {
         bits_left += 5;
         if bits_left >= 8 {
             bits_left -= 8;
-            out.push(((buffer >> bits_left) & 0xFF) as u8);
+            out.push(((buffer >> bits_left) & 0xff) as u8);
         }
     }
     Ok(out)

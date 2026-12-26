@@ -29,6 +29,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Enforce rustfmt formatting
         run: cargo fmt --all -- --check
+      - name: Enforce Rust style guard (single-module imports)
+        run: python3 scripts/check-style.py
       - name: Zero-warning Clippy on core, CLI, bench & library tests
         run: cargo clippy --locked -p ferkit-core -p ferkit-cli -p ferkit-bench --all-targets -- -D warnings
       - name: Run core & CLI tests (tools + CLI + MCP stdio JSON-RPC 2.0)

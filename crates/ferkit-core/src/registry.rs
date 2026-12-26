@@ -13,6 +13,7 @@ use crate::tools;
 /// Single ranked search hit returned by [`ToolRegistry::search_with_highlights`].
 #[derive(Clone)]
 pub struct SearchHit {
+    /// Matched tool instance.
     pub tool: Arc<dyn Tool>,
     /// Composite relevance score (higher is better).
     pub score: u32,
@@ -24,6 +25,7 @@ pub struct SearchHit {
 
 /// Runs `nucleo-matcher` fuzzy matching of `query` against `haystack`, returning the match
 /// score and sorted unique character indices in `haystack`.
+#[must_use]
 pub fn fuzzy_match_indices(haystack: &str, query: &str) -> Option<(u32, Vec<u32>)> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -52,11 +54,13 @@ pub struct ToolRegistry {
 
 impl ToolRegistry {
     /// Creates an empty registry.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Creates a registry pre-populated with all built-in tools.
+    #[must_use]
     pub fn with_builtin_tools() -> Self {
         let mut registry = Self::new();
         tools::register_builtin_tools(&mut registry);
@@ -64,6 +68,11 @@ impl ToolRegistry {
     }
 
     /// Registers a tool and rejects duplicate canonical IDs or colliding aliases.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Execution`] if the tool's canonical ID or any alias collides with an
+    /// existing registration (or with its own ID).
     pub fn try_register<T: Tool + 'static>(&mut self, tool: T) -> ToolResult<()> {
         let id_key = tool.id().to_ascii_lowercase();
         if self.by_id_or_alias.contains_key(&id_key) {
@@ -131,6 +140,7 @@ impl ToolRegistry {
     }
 
     /// Looks up a tool by canonical ID or alias (case-insensitive).
+    #[must_use]
     pub fn get(&self, id_or_alias: &str) -> Option<Arc<dyn Tool>> {
         let key = id_or_alias.trim().to_ascii_lowercase();
         self.by_id_or_alias
@@ -140,11 +150,13 @@ impl ToolRegistry {
     }
 
     /// Returns all registered tools in registration order.
+    #[must_use]
     pub fn list(&self) -> &[Arc<dyn Tool>] {
         &self.tools
     }
 
     /// Groups tools by `ToolCategory` for GPUI sidebar navigation.
+    #[must_use]
     pub fn by_category(&self) -> BTreeMap<ToolCategory, Vec<Arc<dyn Tool>>> {
         let mut grouped: BTreeMap<ToolCategory, Vec<Arc<dyn Tool>>> = BTreeMap::new();
         for tool in &self.tools {
@@ -157,6 +169,7 @@ impl ToolRegistry {
     }
 
     /// Ranked fuzzy search across ID, name, aliases, keywords, and summary for `Cmd+K` palette.
+    #[must_use]
     pub fn search(&self, query: &str) -> Vec<Arc<dyn Tool>> {
         self.search_with_highlights(query)
             .into_iter()
@@ -165,6 +178,7 @@ impl ToolRegistry {
     }
 
     /// Ranked fuzzy search returning both tools and matched character indices for UI highlighting.
+    #[must_use]
     pub fn search_with_highlights(&self, query: &str) -> Vec<SearchHit> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
@@ -293,6 +307,7 @@ impl ToolRegistry {
     }
 
     /// Exports JSON Schema descriptors for all registered tools.
+    #[must_use]
     pub fn describe_all(&self) -> Vec<ToolDescriptor> {
         self.tools.iter().map(|t| t.descriptor()).collect()
     }

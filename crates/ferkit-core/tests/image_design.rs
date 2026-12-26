@@ -6,10 +6,10 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use serde_json::json;
 use std::io::{Cursor, Read};
 
-fn execute(id: &str, input: ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
+fn execute(id: &str, input: &ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
     let tool = ToolRegistry::with_builtin_tools().get(id).unwrap();
     let opts = ToolOptions::from_pairs(&tool.options_schema(), options.iter().copied())?;
-    tool.execute(&input, &opts, &CancellationToken::new())
+    tool.execute(input, &opts, &CancellationToken::new())
 }
 fn png(image: &RgbaImage) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
@@ -42,20 +42,20 @@ fn pixelmatch_alpha_mask_bounds_and_color_projection() {
     let a = fixture();
     let mut b = a.clone();
     b[(1, 1)] = Rgba([255, 255, 255, 255]);
-    let diff = execute("image-diff", pair(&a, &b), &[("diff_mask", "true")]).unwrap();
+    let diff = execute("image-diff", &pair(&a, &b), &[("diff_mask", "true")]).unwrap();
     let data = diff.structured.as_ref().unwrap();
     assert_eq!(data["difference_ratio"], 0.25);
     assert_eq!(data["bounds"], json!([1, 1, 1, 1]));
     assert_eq!(pixels(&diff)[(0, 0)][3], 0);
     assert_eq!(pixels(&diff)[(1, 1)], Rgba([255, 0, 0, 255]));
-    let mut c = a.clone();
+    let mut c = a;
     c[(1, 1)] = Rgba([0, 0, 0, 0]);
     b[(1, 1)] = Rgba([255, 255, 255, 0]);
-    let same = execute("image-diff", pair(&b, &c), &[("threshold", "0")]).unwrap();
+    let same = execute("image-diff", &pair(&b, &c), &[("threshold", "0")]).unwrap();
     assert_eq!(same.structured.unwrap()["different_pixels"], 0);
     let neutral = execute(
         "color-blindness",
-        ToolInput::Bytes(png(&c)),
+        &ToolInput::Bytes(png(&c)),
         &[("strength", "0")],
     )
     .unwrap();
@@ -67,7 +67,7 @@ fn pixelmatch_alpha_mask_bounds_and_color_projection() {
     ] {
         let out = execute(
             "color-blindness",
-            ToolInput::Bytes(png(&c)),
+            &ToolInput::Bytes(png(&c)),
             &[("vision", kind)],
         )
         .unwrap();
@@ -86,23 +86,23 @@ fn pixelmatch_alpha_mask_bounds_and_color_projection() {
 fn transforms_preserve_pixels_proportions_and_quality_limits() {
     let img = fixture();
     let input = || ToolInput::Bytes(png(&img));
-    let rotated = execute("image-crop", input(), &[("height", "1"), ("rotate", "90")]).unwrap();
+    let rotated = execute("image-crop", &input(), &[("height", "1"), ("rotate", "90")]).unwrap();
     let dst = pixels(&rotated);
     assert_eq!(dst.dimensions(), (1, 2));
     assert_eq!(dst[(0, 0)], img[(0, 0)]);
     assert_eq!(dst[(0, 1)], img[(1, 0)]);
-    assert!(execute("image-crop", input(), &[("width", "3")]).is_err());
-    let palette = execute("image-palette", input(), &[]).unwrap();
+    assert!(execute("image-crop", &input(), &[("width", "3")]).is_err());
+    let palette = execute("image-palette", &input(), &[]).unwrap();
     assert!(palette.text.contains("#FF0000") && palette.text.contains("#0000FF"));
     let data = palette.structured.unwrap();
     assert_eq!(data["colors"].as_array().unwrap().len(), 2);
     assert_eq!(data["colors"][0]["ratio"], 0.5);
     let mark = RgbaImage::from_pixel(1, 1, Rgba([235, 10, 205, 255]));
-    let transparent = execute("image-watermark", pair(&img, &mark), &[("opacity", "0")]).unwrap();
+    let transparent = execute("image-watermark", &pair(&img, &mark), &[("opacity", "0")]).unwrap();
     assert_eq!(pixels(&transparent), img);
     let tiled = execute(
         "image-watermark",
-        pair(&img, &mark),
+        &pair(&img, &mark),
         &[("position", "tile"), ("margin", "0"), ("opacity", "100")],
     )
     .unwrap();
@@ -110,7 +110,7 @@ fn transforms_preserve_pixels_proportions_and_quality_limits() {
     for fmt in ["png", "jpeg", "webp"] {
         let out = execute(
             "image-compress",
-            input(),
+            &input(),
             &[("format", fmt), ("target_bytes", "1")],
         )
         .unwrap();
@@ -163,7 +163,7 @@ fn design_preview_keeps_css_and_svg_references() {
     let svg = r##"<svg viewBox="0 0 10 10"><!-- note --><defs><linearGradient id="g"/><mask id="m"/></defs><path d="M0.000 0 l10.001 0" mask="url(#m)" fill="url(#g)"/></svg>"##;
     let text = execute(
         "svg-optimize",
-        ToolInput::from_text(svg),
+        &ToolInput::from_text(svg),
         &[("precision", "2")],
     )
     .unwrap()
@@ -177,7 +177,7 @@ fn design_preview_keeps_css_and_svg_references() {
     );
     let gradient = execute(
         "gradient-gen",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             r#"[{"color":"red","position":0},{"color":"transparent","position":100}]"#,
         ),
         &[("gradient_type", "conic"), ("angle", "50")],
@@ -189,7 +189,7 @@ fn design_preview_keeps_css_and_svg_references() {
     assert!(gradient.preview_png.is_some() && gradient.binary.is_none());
     let shadow = execute(
         "css-shadow",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             r#"[{"x":1,"y":2,"color":"red"},{"x":-1,"y":3,"color":"blue","inset":true}]"#,
         ),
         &[],
@@ -202,11 +202,12 @@ fn design_preview_keeps_css_and_svg_references() {
 }
 #[test]
 fn styled_qr_reads_back_and_retail_check_digits_are_validated() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
     let logo = format!("data:image/png;base64,{}", STANDARD.encode(png(&fixture())));
     let qr = execute(
         "qr-generate",
-        ToolInput::from_text("二维码 FerKit"),
+        &ToolInput::from_text("二维码 FerKit"),
         &[
             ("ec_level", "H"),
             ("render", "png-data-uri"),
@@ -220,7 +221,12 @@ fn styled_qr_reads_back_and_retail_check_digits_are_validated() {
     )
     .unwrap();
     assert_eq!(pixels(&qr)[(0, 0)][3], 0);
-    let decoded = execute("qr-decode", ToolInput::Bytes(qr.binary.unwrap().bytes), &[]).unwrap();
+    let decoded = execute(
+        "qr-decode",
+        &ToolInput::Bytes(qr.binary.unwrap().bytes),
+        &[],
+    )
+    .unwrap();
     assert_eq!(decoded.text, "二维码 FerKit");
     for (kind, raw, expected, len) in [
         ("ean8", "9638507", "96385074", 67),
@@ -229,7 +235,7 @@ fn styled_qr_reads_back_and_retail_check_digits_are_validated() {
     ] {
         let out = execute(
             "barcode-gen",
-            ToolInput::from_text(raw),
+            &ToolInput::from_text(raw),
             &[("symbology", kind)],
         )
         .unwrap()
@@ -240,13 +246,13 @@ fn styled_qr_reads_back_and_retail_check_digits_are_validated() {
     }
     assert!(execute(
         "barcode-gen",
-        ToolInput::from_text("96385071"),
+        &ToolInput::from_text("96385071"),
         &[("symbology", "ean8")]
     )
     .is_err());
     assert!(execute(
         "barcode-gen",
-        ToolInput::from_text("FerKit"),
+        &ToolInput::from_text("FerKit"),
         &[("symbology", "datamatrix")]
     )
     .unwrap()
@@ -254,7 +260,7 @@ fn styled_qr_reads_back_and_retail_check_digits_are_validated() {
     .contains("<path"));
     let avif = execute(
         "image-inspect",
-        ToolInput::Bytes(png(&fixture())),
+        &ToolInput::Bytes(png(&fixture())),
         &[("mode", "strip-to-avif")],
     )
     .unwrap();

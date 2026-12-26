@@ -93,7 +93,7 @@ fn generate_http_session_id() -> String {
     hex
 }
 
-pub(super) fn run_http_server(registry: &ToolRegistry, config: McpServerConfig) -> Result<()> {
+pub(super) fn run_http_server(registry: &ToolRegistry, config: &McpServerConfig) -> Result<()> {
     let bind_addr = config
         .http_bind
         .as_deref()
@@ -110,7 +110,7 @@ pub(super) fn run_http_server(registry: &ToolRegistry, config: McpServerConfig) 
 /// Passing `Some(shutdown)` allows integration tests to stop the server cleanly.
 pub fn serve_http_listener(
     registry: &ToolRegistry,
-    config: McpServerConfig,
+    config: &McpServerConfig,
     listener: TcpListener,
     shutdown: Option<Arc<AtomicBool>>,
 ) -> Result<()> {
@@ -121,7 +121,6 @@ pub fn serve_http_listener(
     let (tx, rx) = mpsc::sync_channel::<TcpStream>(usize::from(jobs) * 4);
     let receiver = Mutex::new(rx);
     let rx = &receiver;
-    let config_ref = &config;
     let sandbox_ref = &sandbox;
 
     std::thread::scope(move |scope| -> Result<()> {
@@ -129,10 +128,9 @@ pub fn serve_http_listener(
         for _ in 0..jobs {
             let sessions = Arc::clone(&sessions);
             workers.push(scope.spawn(move || loop {
-                let stream = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                let stream = rx.lock().expect("MCP HTTP receiver mutex poisoned").recv();
                 let Ok(stream) = stream else { break };
-                let _ =
-                    handle_http_connection(stream, registry, config_ref, sandbox_ref, &sessions);
+                let _ = handle_http_connection(stream, registry, config, sandbox_ref, &sessions);
             }));
         }
 
@@ -385,7 +383,7 @@ fn handle_http_connection(
                 }
                 (Some(new_sid), action, in_flight)
             } else if let Some(sid) = incoming_sid {
-                let mut guard = sessions.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = sessions.lock().expect("MCP HTTP sessions mutex poisoned");
                 let Some(session) = guard.get_mut(&sid) else {
                     let body = json!({ "error": "Unknown or expired Mcp-Session-Id" }).to_string();
                     return write_http_response(

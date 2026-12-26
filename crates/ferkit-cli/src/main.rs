@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
+#![warn(clippy::wildcard_imports)]
 
 mod airlock_cmd;
 mod hooks;
@@ -22,7 +23,7 @@ use clap_complete::Shell;
 use ferkit_core::{
     discover_project_recipes, evaluate_assertions, parse_inline_assertion, BinarySource,
     CancellationToken, Pipeline, ProjectRecipe, RecipeAssertion, RecipeOverride, SmartDetector,
-    Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
+    StepCapture, Tool, ToolCategory, ToolError, ToolInput, ToolOptions, ToolRegistry,
 };
 use serde_json::json;
 
@@ -761,16 +762,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
             let out = resolved.execute(&tool_input, &tool_opts, &CancellationToken::new())?;
             let duration_ms = start.elapsed().as_secs_f64() * 1000.0;
 
-            emit_tool_output(
-                resolved.id(),
-                &out,
-                duration_ms,
-                detected,
-                cli.output,
-                cli.no_newline,
-                cli.out_file.as_deref(),
-                cli.raw_binary,
-            )?;
+            emit_tool_output(cli, resolved.id(), &out, duration_ms, detected)?;
         }
 
         Commands::Pipe {
@@ -783,16 +775,13 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
         } => {
             let pipeline = Pipeline::parse(recipe)?;
             let parsed_assertions = parse_inline_assertions(assertions)?;
-            return execute_pipeline(
-                cli,
-                registry,
-                &pipeline,
-                input.as_deref(),
-                file.as_deref(),
-                right.as_deref(),
-                right_file.as_deref(),
-                &parsed_assertions,
-            );
+            let args = PipelineInputArgs {
+                input: input.as_deref(),
+                file: file.as_deref(),
+                right: right.as_deref(),
+                right_file: right_file.as_deref(),
+            };
+            return execute_pipeline(cli, registry, &pipeline, &args, &parsed_assertions);
         }
 
         Commands::Recipes { action } => match action {
@@ -840,16 +829,13 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                     recipe.assertions.clone()
                 };
                 effective_assertions.extend(parse_inline_assertions(assertions)?);
-                return execute_pipeline(
-                    cli,
-                    registry,
-                    &pipeline,
-                    input.as_deref(),
-                    file.as_deref(),
-                    right.as_deref(),
-                    right_file.as_deref(),
-                    &effective_assertions,
-                );
+                let args = PipelineInputArgs {
+                    input: input.as_deref(),
+                    file: file.as_deref(),
+                    right: right.as_deref(),
+                    right_file: right_file.as_deref(),
+                };
+                return execute_pipeline(cli, registry, &pipeline, &args, &effective_assertions);
             }
         },
 
@@ -901,16 +887,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 let exec_start = Instant::now();
                 let out = resolved.execute(&apply_input, &opts, &CancellationToken::new())?;
                 let duration_ms = detect_ms + exec_start.elapsed().as_secs_f64() * 1000.0;
-                emit_tool_output(
-                    resolved.id(),
-                    &out,
-                    duration_ms,
-                    Some(top.tool_id),
-                    cli.output,
-                    cli.no_newline,
-                    cli.out_file.as_deref(),
-                    cli.raw_binary,
-                )?;
+                emit_tool_output(cli, resolved.id(), &out, duration_ms, Some(top.tool_id))?;
                 return Ok(0);
             }
 
@@ -1055,7 +1032,7 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                     let filter = resolve_mcp_categories(categories, *profile)?;
                     mcp::run_server(
                         registry,
-                        mcp::McpServerConfig {
+                        &mcp::McpServerConfig {
                             allowed_categories: filter,
                             mode: *mode,
                             jobs: *jobs,
@@ -1079,16 +1056,16 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
                 dotenv_keys,
             } => {
                 reject_raw_binary_only(cli, "airlock seal")?;
-                airlock_cmd::run_seal(
-                    input.as_deref(),
-                    file.as_deref(),
-                    session.as_deref(),
-                    key_env.as_deref(),
-                    *include_pii,
-                    *dotenv_keys,
-                    cli.out_file.as_deref(),
-                    cli.output == OutputFormat::Json,
-                )?;
+                airlock_cmd::run_seal(&airlock_cmd::SealRequest {
+                    input: input.as_deref(),
+                    file: file.as_deref(),
+                    session_id: session.as_deref(),
+                    key_env: key_env.as_deref(),
+                    include_pii: *include_pii,
+                    include_dotenv_keys: *dotenv_keys,
+                    out_file: cli.out_file.as_deref(),
+                    output_json: cli.output == OutputFormat::Json,
+                })?;
             }
             AirlockAction::Unseal {
                 input,
@@ -1163,16 +1140,16 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
         } => {
             reject_unsupported_output_flags(cli, "setup")?;
             let root = resolve_recipe_root(dir.as_deref())?;
-            setup::run_setup(
+            setup::run_setup(&setup::SetupRequest {
                 client,
-                &root,
-                *with_hooks,
+                project_dir: &root,
+                with_hooks: *with_hooks,
                 allow_dirs,
                 allow_write_dirs,
-                recipes_dir.as_deref(),
-                *dry_run,
-                cli.output == OutputFormat::Json,
-            )?;
+                recipes_dir: recipes_dir.as_deref(),
+                dry_run: *dry_run,
+                output_json: cli.output == OutputFormat::Json,
+            })?;
         }
 
         Commands::Scan {
@@ -1209,13 +1186,15 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
             reject_unsupported_output_flags(cli, "open")?;
             open_gui::run_open(
                 registry,
-                tool.as_deref(),
-                recipe.as_deref(),
-                recipes_dir.as_deref(),
-                files,
-                right_file.as_deref(),
-                options,
-                *no_run,
+                &open_gui::OpenGuiRequest {
+                    tool: tool.as_deref(),
+                    recipe: recipe.as_deref(),
+                    recipes_dir: recipes_dir.as_deref(),
+                    files,
+                    right_file: right_file.as_deref(),
+                    options,
+                    no_run: *no_run,
+                },
                 *dry_run,
                 cli.output == OutputFormat::Json,
             )?;
@@ -1233,17 +1212,26 @@ fn dispatch(cli: &Cli, registry: &ToolRegistry) -> Result<u8> {
     Ok(0)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PipelineInputArgs<'a> {
+    input: Option<&'a str>,
+    file: Option<&'a Path>,
+    right: Option<&'a str>,
+    right_file: Option<&'a Path>,
+}
+
 fn execute_pipeline(
     cli: &Cli,
     registry: &ToolRegistry,
     pipeline: &Pipeline,
-    input: Option<&str>,
-    file: Option<&Path>,
-    right: Option<&str>,
-    right_file: Option<&Path>,
+    args: &PipelineInputArgs<'_>,
     assertions: &[RecipeAssertion],
 ) -> Result<u8> {
+    let &PipelineInputArgs {
+        input,
+        file,
+        right,
+        right_file,
+    } = args;
     reject_conflicting_raw_binary(cli)?;
     let first = pipeline
         .steps()
@@ -1313,8 +1301,13 @@ fn execute_pipeline(
     let want_json = cli.output == OutputFormat::Json;
     let detected = detect_input_best(registry, &tool_input, want_json);
 
+    let capture = if want_json {
+        StepCapture::Capture
+    } else {
+        StepCapture::Skip
+    };
     let report =
-        pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), want_json)?;
+        pipeline.execute_with_trace(registry, &tool_input, &CancellationToken::new(), capture)?;
 
     let gate = if assertions.is_empty() {
         None
@@ -1534,18 +1527,14 @@ fn emit_binary_or_text(
     emit_plain_text(&out.text, no_newline)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_tool_output(
+    cli: &Cli,
     tool_id: &str,
     out: &ferkit_core::ToolOutput,
     duration_ms: f64,
     detected_type: Option<&str>,
-    mode: OutputFormat,
-    no_newline: bool,
-    out_file: Option<&Path>,
-    raw_binary: bool,
 ) -> Result<()> {
-    if mode == OutputFormat::Json {
+    if cli.output == OutputFormat::Json {
         let envelope = json!({
             "ok": true,
             "tool": tool_id,
@@ -1556,13 +1545,13 @@ fn emit_tool_output(
             }
         });
         let rendered = serde_json::to_string_pretty(&envelope)?;
-        if let Some(path) = out_file {
+        if let Some(path) = cli.out_file.as_deref() {
             write_output_file(path, rendered.as_bytes())?;
         } else {
             writeln!(io::stdout().lock(), "{rendered}")?;
         }
     } else {
-        emit_binary_or_text(out, no_newline, out_file, raw_binary)?;
+        emit_binary_or_text(out, cli.no_newline, cli.out_file.as_deref(), cli.raw_binary)?;
     }
     Ok(())
 }

@@ -249,7 +249,7 @@ fn zigzag_decode(n: u64) -> i64 {
 fn encode_varint(mut v: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(10);
     loop {
-        let mut byte = (v & 0x7F) as u8;
+        let mut byte = (v & 0x7f) as u8;
         v >>= 7;
         if v != 0 {
             byte |= 0x80;
@@ -271,7 +271,7 @@ fn decode_varint(bytes: &[u8]) -> ToolResult<(u64, usize)> {
                 "varint overflow: exceeded 64 bits".into(),
             ));
         }
-        result |= ((b & 0x7F) as u64) << shift;
+        result |= ((b & 0x7f) as u64) << shift;
         if (b & 0x80) == 0 {
             return Ok((result, i + 1));
         }
@@ -332,7 +332,7 @@ fn base45_decode(input: &str) -> ToolResult<Vec<u8>> {
                 return Err(ToolError::InvalidInput("Base45 triplet overflow".into()));
             }
             out.push((x >> 8) as u8);
-            out.push((x & 0xFF) as u8);
+            out.push((x & 0xff) as u8);
         } else {
             let x = chunk[0] + chunk[1] * 45;
             if x > 255 {

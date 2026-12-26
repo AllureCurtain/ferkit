@@ -1,3 +1,5 @@
+//! Character encoding detection, mojibake repair, and charset conversion tool.
+
 use crate::tools::util::{decode_base64_auto, strip_data_uri};
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
@@ -7,6 +9,7 @@ use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{EncoderResult, Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use serde_json::json;
 
+/// Tool for detecting character encodings, repairing mojibake, and converting byte charsets.
 pub struct CharsetConvertTool;
 
 impl Tool for CharsetConvertTool {

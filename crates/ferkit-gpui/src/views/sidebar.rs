@@ -56,8 +56,8 @@ impl SidebarState {
 }
 
 impl Sidebar {
-    pub(crate) fn new(workspace: Entity<FerKitWorkspace>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&workspace, |sidebar, ws, cx| {
+    pub(crate) fn new(workspace: &Entity<FerKitWorkspace>, cx: &mut Context<Self>) -> Self {
+        cx.observe(workspace, |sidebar, ws, cx| {
             if sidebar
                 .rendered
                 .as_ref()
@@ -102,7 +102,7 @@ impl Render for Sidebar {
                     ws,
                     &self.collapsed_categories,
                     history_expanded,
-                    sidebar_weak,
+                    &sidebar_weak,
                     cx,
                 )
                 .into_any_element()
@@ -115,7 +115,7 @@ fn render_sidebar(
     ws: &FerKitWorkspace,
     collapsed_categories: &HashSet<ToolCategory>,
     history_expanded: bool,
-    sidebar_weak: WeakEntity<Sidebar>,
+    sidebar_weak: &WeakEntity<Sidebar>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
     let registry = &ws.registry;
@@ -190,7 +190,7 @@ fn render_sidebar(
         let mut fav_items = v_flex().gap_0p5();
         for tool in pinned_tools {
             fav_items = fav_items.child(render_tool_item(
-                tool,
+                tool.as_ref(),
                 active_target_id,
                 true,
                 "fav",
@@ -365,7 +365,7 @@ fn render_sidebar(
         for tool in recent_resolved {
             let is_fav = favorites.contains(&tool.id());
             recent_items = recent_items.child(render_tool_item(
-                tool,
+                tool.as_ref(),
                 active_target_id,
                 is_fav,
                 "recent",
@@ -462,7 +462,7 @@ fn render_sidebar(
             for tool in tools {
                 let is_fav = favorites.contains(&tool.id());
                 items = items.child(render_tool_item(
-                    tool,
+                    tool.as_ref(),
                     active_target_id,
                     is_fav,
                     "cat",
@@ -528,7 +528,7 @@ fn render_sidebar(
 }
 
 fn render_tool_item(
-    tool: Arc<dyn Tool>,
+    tool: &dyn Tool,
     active_tool_id: &'static str,
     is_favorite: bool,
     id_prefix: &'static str,

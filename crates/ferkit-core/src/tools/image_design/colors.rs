@@ -1,4 +1,8 @@
-use super::*;
+use super::css;
+use super::design::{edited, invalid};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use image::{Rgba, RgbaImage};
+use serde_json::json;
 
 // Brettel 1997 transforms from DevToys.Tools. See THIRD_PARTY_NOTICES.md.
 pub(super) fn simulate(
@@ -114,7 +118,7 @@ fn split_axis(bins: &[Bin]) -> (u64, usize) {
         .unwrap_or_default()
 }
 pub(super) fn palette(
-    img: RgbaImage,
+    img: &RgbaImage,
     o: &ToolOptions,
     cancel: &CancellationToken,
 ) -> ToolResult<ToolOutput> {
@@ -198,6 +202,6 @@ pub(super) fn palette(
     css::preview(
         text,
         json!({"colors":colors,"visible_pixels":total}),
-        preview,
+        &preview,
     )
 }

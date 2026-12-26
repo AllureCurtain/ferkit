@@ -58,10 +58,10 @@ pub struct PipelineCanvasProps<'a> {
 }
 
 pub fn render_pipeline_canvas(
-    props: PipelineCanvasProps<'_>,
+    props: &PipelineCanvasProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
-    let PipelineCanvasProps {
+    let &PipelineCanvasProps {
         registry,
         steps,
         arg_inputs,
@@ -293,7 +293,7 @@ pub fn render_pipeline_canvas(
                                                 locale.ui("edit_params")
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.edit_step(idx, window, cx)
+                                                this.edit_step(idx, window, cx);
                                             })),
                                     ),
                             )
@@ -478,135 +478,136 @@ pub fn render_pipeline_canvas(
             )
         });
 
-    let recipe_column =
-        v_flex()
-            .size_full()
-            .overflow_hidden()
-            .bg(theme.background)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .p_3()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.list_head)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(locale.recipe_steps(steps.len())),
-                            )
-                            .child(
-                                Button::new("pipe-clear-steps")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Delete)
-                                    .label(locale.clear_label())
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pipeline_clear_steps(window, cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div().w_full().child(
-                            Select::new(tool_picker)
-                                .id("pipe-all-tools-picker")
-                                .small()
-                                .placeholder(locale.pipeline_add_placeholder(total_tools))
-                                .search_placeholder(locale.pipeline_search_placeholder())
-                                .accessibility_label(locale.add_pipeline_step_a11y()),
+    let recipe_column = v_flex()
+        .size_full()
+        .overflow_hidden()
+        .bg(theme.background)
+        .border_r_1()
+        .border_color(theme.border)
+        .child(
+            v_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .p_3()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.list_head)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(locale.recipe_steps(steps.len())),
+                        )
+                        .child(
+                            Button::new("pipe-clear-steps")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Delete)
+                                .label(locale.clear_label())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pipeline_clear_steps(window, cx);
+                                })),
                         ),
-                    )
-                    .child(quick_rows)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("import-recipe")
-                                    .xsmall()
-                                    .outline()
-                                    .label(locale.ui("import_recipe"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.import_recipe(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("export-recipe")
-                                    .xsmall()
-                                    .outline()
-                                    .disabled(cli_command.is_err())
-                                    .label(locale.ui("export_recipe"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.export_recipe(cx))),
-                            ),
+                )
+                .child(
+                    div().w_full().child(
+                        Select::new(tool_picker)
+                            .id("pipe-all-tools-picker")
+                            .small()
+                            .placeholder(locale.pipeline_add_placeholder(total_tools))
+                            .search_placeholder(locale.pipeline_search_placeholder())
+                            .accessibility_label(locale.add_pipeline_step_a11y()),
                     ),
-            )
-            .child(steps_list)
-            .child(saved_recipes_section)
-            .child(
-                v_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .p_3()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.list_head)
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(Icon::new(IconName::SquareTerminal).xsmall())
-                                    .child(locale.equivalent_cli()),
-                            )
-                            .child(
-                                Button::new("pipe-copy-cli")
-                                    .disabled(cli_command.is_err())
-                                    .outline()
-                                    .xsmall()
-                                    .icon(if cli_copied {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Copy
-                                    })
-                                    .label(if cli_copied {
-                                        locale.copied_label()
-                                    } else {
-                                        locale.copy_cli()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.copy_pipeline_cli(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .p_2()
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.background)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(cli_command.map(str::to_owned).unwrap_or_else(|e| {
-                                locale.localize_error(&e.to_string()).to_string()
-                            })),
-                    ),
-            );
+                )
+                .child(quick_rows)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("import-recipe")
+                                .xsmall()
+                                .outline()
+                                .label(locale.ui("import_recipe"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.import_recipe(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("export-recipe")
+                                .xsmall()
+                                .outline()
+                                .disabled(cli_command.is_err())
+                                .label(locale.ui("export_recipe"))
+                                .on_click(cx.listener(|this, _, _, cx| this.export_recipe(cx))),
+                        ),
+                ),
+        )
+        .child(steps_list)
+        .child(saved_recipes_section)
+        .child(
+            v_flex()
+                .flex_shrink_0()
+                .gap_1p5()
+                .p_3()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.list_head)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(Icon::new(IconName::SquareTerminal).xsmall())
+                                .child(locale.equivalent_cli()),
+                        )
+                        .child(
+                            Button::new("pipe-copy-cli")
+                                .disabled(cli_command.is_err())
+                                .outline()
+                                .xsmall()
+                                .icon(if cli_copied {
+                                    IconName::Check
+                                } else {
+                                    IconName::Copy
+                                })
+                                .label(if cli_copied {
+                                    locale.copied_label()
+                                } else {
+                                    locale.copy_cli()
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.copy_pipeline_cli(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_2()
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(
+                            cli_command
+                                .map(str::to_owned)
+                                .unwrap_or_else(|e| locale.localize_error(&e.to_string())),
+                        ),
+                ),
+        );
 
     div().size_full().overflow_hidden().child(
         h_resizable("ferkit-pipeline-three-column")

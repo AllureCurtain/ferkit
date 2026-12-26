@@ -274,20 +274,22 @@ proptest! {
     /// Errors (invalid input, missing required options, etc.) are fine.
     #[test]
     fn no_tool_panics_on_arbitrary_text(text in arbitrary_text()) {
+        struct ToolPanicContext<'a>(&'static str, &'a str);
+        impl Drop for ToolPanicContext<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    eprintln!("tool `{}` panicked on input {:?}", self.0, self.1);
+                }
+            }
+        }
+
         let reg = registry();
         let input = ToolInput::from_text(text.as_str());
         let cancel = CancellationToken::new();
         for tool in reg.list() {
+            let _guard = ToolPanicContext(tool.id(), &text);
             let opts = ToolOptions::from_defaults(&tool.options_schema());
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = tool.execute(&input, &opts, &cancel);
-            }));
-            prop_assert!(
-                result.is_ok(),
-                "tool `{}` panicked on input {:?}",
-                tool.id(),
-                text
-            );
+            let _ = tool.execute(&input, &opts, &cancel);
         }
     }
 }

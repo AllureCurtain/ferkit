@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
+/// Compares two OpenAPI 3.0/3.1 specifications and reports breaking changes.
 pub struct OpenApiDiffTool;
 const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
@@ -103,7 +104,7 @@ impl Tool for OpenApiDiffTool {
                         let pointer = format!("/paths/{}/{method}", escape(new_path));
                         match (a.get(method), b.get(method)) {
                             (Some(before), Some(after)) => {
-                                diff.operation(a, b, before, after, &pointer, &param_renames)?
+                                diff.operation(a, b, before, after, &pointer, &param_renames)?;
                             }
                             (Some(before), None) => diff.record(
                                 "operation-removed",

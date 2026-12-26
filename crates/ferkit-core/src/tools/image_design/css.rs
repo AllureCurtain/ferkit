@@ -1,11 +1,13 @@
-use super::*;
-use image::{imageops, GrayImage, Luma, Pixel};
+use super::design::{color, invalid, png};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use image::{imageops, GrayImage, Luma, Pixel, Rgba, RgbaImage};
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-pub(super) fn preview(text: String, mut data: Value, img: RgbaImage) -> ToolResult<ToolOutput> {
+pub(super) fn preview(text: String, mut data: Value, img: &RgbaImage) -> ToolResult<ToolOutput> {
     data["css"] = json!(text);
     let mut result = ToolOutput::with_structured(text, data);
-    result.preview_png = Some(png(&img)?);
+    result.preview_png = Some(png(img)?);
     Ok(result)
 }
 #[derive(Deserialize)]
@@ -83,7 +85,7 @@ pub(super) fn gradient(
             mix(start, end, (pos - a) / (b - a))
         };
     }
-    preview(css, json!({"type":kind,"stops":labels}), img)
+    preview(css, json!({"type":kind,"stops":labels}), &img)
 }
 
 #[derive(Deserialize)]
@@ -156,6 +158,6 @@ pub(super) fn shadow(raw: &str, cancel: &CancellationToken) -> ToolResult<ToolOu
     preview(
         format!("box-shadow: {};", labels.join(",\n  ")),
         json!({"layers":labels}),
-        img,
+        &img,
     )
 }

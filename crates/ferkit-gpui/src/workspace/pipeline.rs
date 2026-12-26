@@ -268,19 +268,19 @@ impl FerKitWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pipeline_add_step_with_args(tool_id, String::new(), window, cx);
+        self.pipeline_add_step_with_args(tool_id, "", window, cx);
     }
 
     pub fn pipeline_add_step_with_args(
         &mut self,
         tool_id: &str,
-        raw_args: String,
+        raw_args: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(tool) = self.registry.get(tool_id) {
             let sanitized =
-                crate::config::sanitize_pipeline_step_arg(&self.registry, tool.id(), &raw_args);
+                crate::config::sanitize_pipeline_step_arg(&self.registry, tool.id(), raw_args);
             self.pipeline_steps.push(tool.id().to_owned());
             self.pipeline_step_args.push(sanitized);
             self.recipe_changed(window, cx);

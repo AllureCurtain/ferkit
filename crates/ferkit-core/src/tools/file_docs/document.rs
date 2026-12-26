@@ -1,14 +1,16 @@
-use super::*;
+use super::files::{inline, invalid, report, LIMIT, MAX_ENTRIES};
 use crate::tools::markdown_shared::{
     collect_headings, parse_mdast, render_markdown_to_html, slugify_anchor,
 };
-
-use office_oxide::{
-    create::ir_to_docx,
-    ir::{Element, Image, ImageFormat, InlineContent},
-    ir_render::{ImageEmbed, MarkdownOptions},
-    Document, DocumentFormat, DocumentIR,
-};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use office_oxide::create::ir_to_docx;
+use office_oxide::ir::{Element, Image, ImageFormat, InlineContent};
+use office_oxide::ir_render::{ImageEmbed, MarkdownOptions};
+use office_oxide::{Document, DocumentFormat, DocumentIR};
+use serde_json::json;
+use std::io::{Cursor, Read};
 
 pub(super) fn preview(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolResult<ToolOutput> {
     let mut headings = Vec::new();
@@ -198,7 +200,9 @@ pub(super) fn from_docx(data: Vec<u8>, c: &CancellationToken) -> ToolResult<Tool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
     fn make_deflated_zip(payload: &[u8]) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

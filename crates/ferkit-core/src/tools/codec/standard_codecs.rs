@@ -336,7 +336,7 @@ pub(crate) fn sniff_mime_type(bytes: &[u8], input: &ToolInput) -> String {
 pub(crate) fn sniff_mime_bytes(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         "image/jpeg"
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         "image/gif"
@@ -348,7 +348,7 @@ pub(crate) fn sniff_mime_bytes(bytes: &[u8]) -> &'static str {
         "application/pdf"
     } else if bytes.starts_with(b"\x00asm") {
         "application/wasm"
-    } else if bytes.starts_with(&[0x1F, 0x8B]) {
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
         "application/gzip"
     } else if bytes.starts_with(b"PK\x03\x04") {
         "application/zip"

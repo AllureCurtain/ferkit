@@ -1,3 +1,5 @@
+//! Unicode scalar, grapheme, control-character inspection, and normalization tool.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
@@ -7,6 +9,7 @@ use std::fmt::Write;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Inspects Unicode scalars, graphemes, hidden controls, and normalization forms.
 pub struct UnicodeInspectTool;
 
 impl Tool for UnicodeInspectTool {

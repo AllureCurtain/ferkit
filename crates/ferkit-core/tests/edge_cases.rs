@@ -72,19 +72,25 @@ impl Drop for TempFile {
 /// Every tool must either succeed or return an error on empty input — never panic.
 #[test]
 fn no_tool_panics_on_empty_input() {
+    struct ToolPanicContext(&'static str);
+    impl Drop for ToolPanicContext {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!(
+                    "tool `{}` panicked on empty input with default options",
+                    self.0
+                );
+            }
+        }
+    }
+
     let reg = registry();
     let input = ToolInput::from_text("");
     let cancel = CancellationToken::new();
     for tool in reg.list() {
+        let _guard = ToolPanicContext(tool.id());
         let opts = ToolOptions::from_defaults(&tool.options_schema());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = tool.execute(&input, &opts, &cancel);
-        }));
-        assert!(
-            result.is_ok(),
-            "tool `{}` panicked on empty input with default options",
-            tool.id()
-        );
+        let _ = tool.execute(&input, &opts, &cancel);
     }
 }
 

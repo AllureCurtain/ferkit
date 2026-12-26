@@ -117,7 +117,7 @@ pub fn parse_dev_interactive_preview(
 
 /// Renders a [`DevInteractivePreview`] inside the output visual preview pane.
 pub fn render_dev_interactive_preview(
-    props: DevViewProps<'_>,
+    props: &DevViewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
     match props.preview {
@@ -151,14 +151,16 @@ pub fn render_dev_interactive_preview(
             truncated,
             ranges,
         } => render_hex_compare(
-            *equal,
-            *different_bytes,
-            *compared_bytes,
-            *left_size,
-            *right_size,
-            *truncated,
-            ranges,
-            props.active_hex_diff_index,
+            &HexCompareView {
+                equal: *equal,
+                different_bytes: *different_bytes,
+                compared_bytes: *compared_bytes,
+                left_size: *left_size,
+                right_size: *right_size,
+                truncated: *truncated,
+                ranges,
+                active_index: props.active_hex_diff_index,
+            },
             props.locale,
             cx,
         ),
@@ -169,12 +171,14 @@ pub fn render_dev_interactive_preview(
             total_changes,
             items,
         } => render_structured_changes(
-            tool_label,
-            *supports_breaking_filter,
-            *breaking_count,
-            *total_changes,
-            items,
-            props.breaking_only,
+            &StructuredChangesView {
+                tool_label,
+                supports_breaking_filter: *supports_breaking_filter,
+                breaking_count: *breaking_count,
+                total_changes: *total_changes,
+                items,
+                breaking_only: props.breaking_only,
+            },
             props.locale,
             cx,
         ),
@@ -876,19 +880,32 @@ fn render_cron_builder(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_hex_compare(
+struct HexCompareView<'a> {
     equal: bool,
     different_bytes: u64,
     compared_bytes: u64,
     left_size: u64,
     right_size: u64,
     truncated: bool,
-    ranges: &[HexDiffRange],
+    ranges: &'a [HexDiffRange],
     active_index: usize,
+}
+
+fn render_hex_compare(
+    view: &HexCompareView<'_>,
     locale: Locale,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &HexCompareView {
+        equal,
+        different_bytes,
+        compared_bytes,
+        left_size,
+        right_size,
+        truncated,
+        ranges,
+        active_index,
+    } = view;
     let theme = cx.theme().clone();
     let count = ranges.len();
     let clamped = if count == 0 {
@@ -1069,17 +1086,28 @@ fn render_hex_compare(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_structured_changes(
+struct StructuredChangesView<'a> {
     tool_label: &'static str,
     supports_breaking_filter: bool,
     breaking_count: usize,
     total_changes: usize,
-    items: &[StructuredChangeItem],
+    items: &'a [StructuredChangeItem],
     breaking_only: bool,
+}
+
+fn render_structured_changes(
+    view: &StructuredChangesView<'_>,
     locale: Locale,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &StructuredChangesView {
+        tool_label,
+        supports_breaking_filter,
+        breaking_count,
+        total_changes,
+        items,
+        breaking_only,
+    } = view;
     let theme = cx.theme().clone();
     let visible: Vec<StructuredChangeItem> = items
         .iter()

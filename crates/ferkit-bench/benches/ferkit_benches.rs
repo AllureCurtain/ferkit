@@ -11,13 +11,16 @@
 //! - 20 MiB streaming SHA-256 / BLAKE3 hashing
 //! - 64 KiB `SmartDetector` sampling and base64 pipeline round-trip
 
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 use std::fmt::Write as _;
 use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{criterion_group, criterion_main, Criterion, Throughput};
 use ferkit_core::{
-    CancellationToken, Pipeline, SmartDetector, Tool, ToolInput, ToolOptions, ToolRegistry,
+    CancellationToken, Pipeline, SmartDetector, StepCapture, Tool, ToolInput, ToolOptions,
+    ToolRegistry,
 };
 
 const MIB: usize = 1024 * 1024;
@@ -48,7 +51,7 @@ fn bench_json_data(c: &mut Criterion) {
     let input = ToolInput::from_text(payload);
     let (tool, opts) = tool_with_options(&reg, "jsonl-convert", &[]);
     group.bench_function("jsonl-convert-100k", |b| {
-        b.iter(|| black_box(tool.execute(&input, &opts, &cancel).expect("jsonl-convert")))
+        b.iter(|| black_box(tool.execute(&input, &opts, &cancel).expect("jsonl-convert")));
     });
 
     let payload = synthesize_large_json(10 * MIB);
@@ -58,7 +61,7 @@ fn bench_json_data(c: &mut Criterion) {
     group.sample_size(10);
     group.throughput(Throughput::Bytes(payload_bytes));
     group.bench_function("json-format-10MiB", |b| {
-        b.iter(|| black_box(tool.execute(&input, &opts, &cancel).expect("json-format")))
+        b.iter(|| black_box(tool.execute(&input, &opts, &cancel).expect("json-format")));
     });
 
     let query_payload = synthesize_large_json(MIB);
@@ -84,7 +87,7 @@ fn bench_json_data(c: &mut Criterion) {
                     .execute(&query_input, &query_opts, &cancel)
                     .expect("jq"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -100,7 +103,7 @@ fn bench_codec(c: &mut Criterion) {
 
     let payload = synthesize_log_lines(24_000); // ~1.2 MiB
     let payload_bytes = payload.len() as u64;
-    let input = ToolInput::from_text(payload.clone());
+    let input = ToolInput::from_text(payload);
     let (enc_tool, enc_opts) = tool_with_options(&reg, "base64-encode", &[]);
     group.throughput(Throughput::Bytes(payload_bytes));
     group.bench_function("base64-encode", |b| {
@@ -110,7 +113,7 @@ fn bench_codec(c: &mut Criterion) {
                     .execute(&input, &enc_opts, &cancel)
                     .expect("b64 encode"),
             )
-        })
+        });
     });
 
     let encoded = enc_tool
@@ -126,7 +129,7 @@ fn bench_codec(c: &mut Criterion) {
                     .execute(&dec_input, &dec_opts, &cancel)
                     .expect("b64 decode"),
             )
-        })
+        });
     });
 
     let compress_payload = synthesize_log_lines(5_000);
@@ -145,7 +148,7 @@ fn bench_codec(c: &mut Criterion) {
                     .execute(&compress_input, &gzip_opts, &cancel)
                     .expect("gzip"),
             )
-        })
+        });
     });
 
     let compressed = gzip_tool
@@ -165,7 +168,7 @@ fn bench_codec(c: &mut Criterion) {
                     .execute(&decompress_input, &gunzip_opts, &cancel)
                     .expect("gunzip"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -187,7 +190,7 @@ fn bench_crypto_auth(c: &mut Criterion) {
     for algo in ["sha256", "blake3"] {
         let (tool, opts) = tool_with_options(&reg, "hash", &[("algorithm", algo)]);
         group.bench_function(format!("hash-{algo}-20MiB"), |b| {
-            b.iter(|| black_box(tool.execute(&hash_input, &opts, &cancel).expect("hash")))
+            b.iter(|| black_box(tool.execute(&hash_input, &opts, &cancel).expect("hash")));
         });
     }
 
@@ -214,7 +217,7 @@ fn bench_crypto_auth(c: &mut Criterion) {
                     .execute(&aead_input, &enc_opts, &cancel)
                     .expect("encrypt"),
             )
-        })
+        });
     });
 
     let ciphertext = enc_tool
@@ -240,7 +243,7 @@ fn bench_crypto_auth(c: &mut Criterion) {
                     .execute(&dec_input, &dec_opts, &cancel)
                     .expect("decrypt"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -264,7 +267,7 @@ fn bench_network_web(c: &mut Criterion) {
                     .execute(&url_input, &url_opts, &cancel)
                     .expect("url-parse"),
             )
-        })
+        });
     });
 
     let header_doc = synthesize_http_response();
@@ -280,7 +283,7 @@ fn bench_network_web(c: &mut Criterion) {
                     .execute(&header_input, &hdr_opts, &cancel)
                     .expect("headers"),
             )
-        })
+        });
     });
 
     let curl_cmd = "curl -sSL -o /tmp/out.json -G -H 'X-Tag: a' -H 'X-Tag: b' -d 'q=rust' -d 'page=2' 'https://api.ferkit.dev/search'";
@@ -293,7 +296,7 @@ fn bench_network_web(c: &mut Criterion) {
                     .execute(&curl_input, &curl_opts, &cancel)
                     .expect("curl"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -316,7 +319,7 @@ fn bench_text_diff(c: &mut Criterion) {
                 tool.execute(&input, &opts, &cancel)
                     .expect("unicode-inspect"),
             )
-        })
+        });
     });
 
     let (left, right) = synthesize_large_diff_pair(100_000, 250);
@@ -332,7 +335,7 @@ fn bench_text_diff(c: &mut Criterion) {
                     .execute(&diff_input, &diff_opts, &cancel)
                     .expect("diff"),
             )
-        })
+        });
     });
 
     let log_payload = synthesize_log_lines(24_000); // ~1.2 MiB
@@ -355,7 +358,7 @@ fn bench_text_diff(c: &mut Criterion) {
                     .execute(&log_input, &regex_opts, &cancel)
                     .expect("regex"),
             )
-        })
+        });
     });
 
     let (rs_left, rs_right) = synthesize_rust_code_pair(200);
@@ -371,7 +374,7 @@ fn bench_text_diff(c: &mut Criterion) {
                     .execute(&rs_input, &rs_diff_opts, &cancel)
                     .expect("code-diff rust"),
             )
-        })
+        });
     });
 
     let (js_left, js_right) = synthesize_js_code_pair(200);
@@ -387,7 +390,7 @@ fn bench_text_diff(c: &mut Criterion) {
                     .execute(&js_input, &js_diff_opts, &cancel)
                     .expect("code-diff js"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -414,7 +417,7 @@ fn bench_format_dev(c: &mut Criterion) {
                     .execute(&md_input, &md_opts, &cancel)
                     .expect("markdown"),
             )
-        })
+        });
     });
 
     let html = synthesize_html(64 * 1024);
@@ -429,7 +432,7 @@ fn bench_format_dev(c: &mut Criterion) {
                     .execute(&html_input, &html_opts, &cancel)
                     .expect("html2md"),
             )
-        })
+        });
     });
 
     let sql = synthesize_sql(64 * 1024);
@@ -444,7 +447,7 @@ fn bench_format_dev(c: &mut Criterion) {
                     .execute(&sql_input, &sql_opts, &cancel)
                     .expect("sql"),
             )
-        })
+        });
     });
 
     let transpile_sql = synthesize_mysql_transpile_sql(200);
@@ -463,7 +466,7 @@ fn bench_format_dev(c: &mut Criterion) {
                     .execute(&transpile_input, &transpile_opts, &cancel)
                     .expect("sql-transpile"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -486,7 +489,7 @@ fn bench_time_schedule(c: &mut Criterion) {
                     .execute(&ts_input, &ts_opts, &cancel)
                     .expect("timestamp"),
             )
-        })
+        });
     });
 
     let cron_input = ToolInput::from_text("*/5 9-17 * * 1-5");
@@ -498,7 +501,7 @@ fn bench_time_schedule(c: &mut Criterion) {
                     .execute(&cron_input, &cron_opts, &cancel)
                     .expect("cron"),
             )
-        })
+        });
     });
 
     let ics = synthesize_ical();
@@ -511,7 +514,7 @@ fn bench_time_schedule(c: &mut Criterion) {
                     .execute(&ics_input, &ical_opts, &cancel)
                     .expect("ical"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -531,7 +534,7 @@ fn bench_generator(c: &mut Criterion) {
     let (qr_tool, qr_opts) =
         tool_with_options(&reg, "qr-generate", &[("render", "svg"), ("ec_level", "M")]);
     group.bench_function("qr-generate-svg", |b| {
-        b.iter(|| black_box(qr_tool.execute(&qr_input, &qr_opts, &cancel).expect("qr")))
+        b.iter(|| black_box(qr_tool.execute(&qr_input, &qr_opts, &cancel).expect("qr")));
     });
 
     let lorem_input = ToolInput::from_text("");
@@ -547,7 +550,7 @@ fn bench_generator(c: &mut Criterion) {
                     .execute(&lorem_input, &lorem_opts, &cancel)
                     .expect("lorem"),
             )
-        })
+        });
     });
 
     let id_input = ToolInput::from_text("");
@@ -560,7 +563,7 @@ fn bench_generator(c: &mut Criterion) {
                     .execute(&id_input, &id_opts, &cancel)
                     .expect("id-gen"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -591,7 +594,7 @@ fn bench_table_data(c: &mut Criterion) {
                     .execute(&csv_3k_input, &query_opts, &cancel)
                     .expect("csv-query"),
             )
-        })
+        });
     });
 
     let (stats_tool, stats_opts) = tool_with_options(&reg, "csv-stats", &[]);
@@ -602,7 +605,7 @@ fn bench_table_data(c: &mut Criterion) {
                     .execute(&csv_3k_input, &stats_opts, &cancel)
                     .expect("csv-stats"),
             )
-        })
+        });
     });
 
     let csv_500 = synthesize_csv_rows(500);
@@ -618,7 +621,7 @@ fn bench_table_data(c: &mut Criterion) {
                     .execute(&csv_500_input, &excel_opts, &cancel)
                     .expect("excel-convert"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -664,7 +667,7 @@ fn bench_image_design(c: &mut Criterion) {
                     .execute(&diff_input, &diff_opts, &cancel)
                     .expect("image-diff"),
             )
-        })
+        });
     });
 
     let compress_input = ToolInput::from_text(png_left);
@@ -677,7 +680,7 @@ fn bench_image_design(c: &mut Criterion) {
                     .execute(&compress_input, &compress_opts, &cancel)
                     .expect("image-compress"),
             )
-        })
+        });
     });
 
     let svg_doc = synthesize_svg(80);
@@ -697,7 +700,7 @@ fn bench_image_design(c: &mut Criterion) {
                     .execute(&svg_input, &svg_opts, &cancel)
                     .expect("svg-optimize"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -726,7 +729,7 @@ fn bench_file_docs(c: &mut Criterion) {
                     .execute(&pdf_input, &pdf_inspect_opts, &cancel)
                     .expect("pdf-inspect"),
             )
-        })
+        });
     });
 
     let (pdf_split_tool, pdf_split_opts) = tool_with_options(&reg, "pdf-split", &[("pages", "1")]);
@@ -737,7 +740,7 @@ fn bench_file_docs(c: &mut Criterion) {
                     .execute(&pdf_input, &pdf_split_opts, &cancel)
                     .expect("pdf-split"),
             )
-        })
+        });
     });
 
     let (archive_tool, archive_opts) = tool_with_options(&reg, "archive-inspect", &[]);
@@ -754,7 +757,7 @@ fn bench_file_docs(c: &mut Criterion) {
                     .execute(&archive_input, &archive_opts, &cancel)
                     .expect("archive-inspect"),
             )
-        })
+        });
     });
 
     group.finish();
@@ -772,7 +775,7 @@ fn bench_detector_and_pipeline(c: &mut Criterion) {
     let sample_bytes = sample.len() as u64;
     group.throughput(Throughput::Bytes(sample_bytes));
     group.bench_function("smart-detector-64KiB", |b| {
-        b.iter(|| black_box(SmartDetector::detect(&reg, &sample)))
+        b.iter(|| black_box(SmartDetector::detect(&reg, &sample)));
     });
 
     let pipeline = Pipeline::parse("base64-encode | base64-decode").expect("valid pipeline");
@@ -784,10 +787,10 @@ fn bench_detector_and_pipeline(c: &mut Criterion) {
         b.iter(|| {
             black_box(
                 pipeline
-                    .execute_with_trace(&reg, &pipeline_input, &cancel, false)
+                    .execute_with_trace(&reg, &pipeline_input, &cancel, StepCapture::Skip)
                     .expect("pipeline"),
             )
-        })
+        });
     });
 
     group.finish();

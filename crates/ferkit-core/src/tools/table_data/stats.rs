@@ -1,5 +1,8 @@
-use super::*;
-use rows::number;
+use super::rows::{number, read_table};
+use super::table_tool::report;
+use crate::tools::table::TableData;
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn stats(
@@ -7,14 +10,14 @@ pub(super) fn stats(
     o: &ToolOptions,
     cancel: &CancellationToken,
 ) -> ToolResult<ToolOutput> {
-    analyze(read_table(input, o, cancel)?, false, cancel)
+    analyze(&read_table(input, o, cancel)?, false, cancel)
 }
 pub(super) fn profile(
     input: &ToolInput,
     o: &ToolOptions,
     cancel: &CancellationToken,
 ) -> ToolResult<ToolOutput> {
-    analyze(read_table(input, o, cancel)?, true, cancel)
+    analyze(&read_table(input, o, cancel)?, true, cancel)
 }
 fn ratio(a: usize, b: usize) -> Option<f64> {
     (b > 0).then_some(a as f64 / b as f64)
@@ -24,7 +27,7 @@ fn quantile(values: &[f64], p: f64) -> f64 {
     let t = position.fract();
     values[position.floor() as usize] * (1. - t) + values[position.ceil() as usize] * t
 }
-fn analyze(table: TableData, profile: bool, cancel: &CancellationToken) -> ToolResult<ToolOutput> {
+fn analyze(table: &TableData, profile: bool, cancel: &CancellationToken) -> ToolResult<ToolOutput> {
     let total = table.rows.len();
     let mut columns = Vec::new();
     for (i, name) in table.headers.iter().enumerate() {

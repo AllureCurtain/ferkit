@@ -41,28 +41,41 @@ pub struct AirlockOptions {
 /// Safe, non-sensitive metadata describing a sealed secret token (never contains raw values).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AirlockReplacementMeta {
+    /// Deterministic placeholder token substituted into sealed text (e.g. `__FK_AWS_KEY_01__`).
     pub token: String,
+    /// Detection rule identifier that matched this secret.
     pub rule_id: String,
+    /// Human-readable label for the matched secret kind.
     pub label: String,
+    /// Severity tier reported by the matching rule (e.g. `HIGH`, `MEDIUM`, `LOW`).
     pub severity: String,
+    /// Number of occurrences of this secret replaced in the operation or vault.
     pub count: usize,
+    /// Redacted preview of the original secret safe for display and logging.
     pub masked_preview: String,
 }
 
 /// Result returned by [`AirlockVault::seal_text`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SealReport {
+    /// Input text with detected secrets replaced by deterministic vault tokens.
     pub sealed_text: String,
+    /// Total number of secret occurrences replaced in this call.
     pub total_replacements: usize,
+    /// Number of distinct secrets replaced in this call.
     pub unique_secrets: usize,
+    /// Non-sensitive metadata for each distinct secret replaced in this call.
     pub replacements: Vec<AirlockReplacementMeta>,
 }
 
 /// Result returned by [`AirlockVault::unseal_text`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UnsealReport {
+    /// Text with all known vault tokens restored to their original secret values.
     pub unsealed_text: String,
+    /// Total number of token occurrences successfully restored.
     pub restored_count: usize,
+    /// Distinct `__FK_*__` tokens found in the input that are absent from this vault.
     pub unresolved_tokens: Vec<String>,
 }
 
@@ -144,16 +157,19 @@ struct CandidateSpan {
 
 impl AirlockVault {
     /// Creates an empty vault.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Returns the number of unique sealed secrets stored in this vault.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Returns `true` if no secrets have been sealed yet.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -161,6 +177,11 @@ impl AirlockVault {
     /// Deterministically seals detected secrets (and optional `.env` secret values / PII) in
     /// `input`, reusing existing tokens when the exact same secret was previously sealed in this
     /// vault.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Cancelled`] if `cancel` is triggered before or during scanning, or
+    /// propagates any error returned by the underlying secret scanner.
     pub fn seal_text(
         &mut self,
         input: &str,
@@ -271,6 +292,7 @@ impl AirlockVault {
 
     /// Restores known `__FK_<KIND>_<NN>__` tokens in `input` back to their original values,
     /// recording any unknown tokens in [`UnsealReport::unresolved_tokens`].
+    #[must_use]
     pub fn unseal_text(&self, input: &str) -> UnsealReport {
         let re = token_regex();
         let mut unsealed_text = String::with_capacity(input.len());
@@ -303,6 +325,7 @@ impl AirlockVault {
     }
 
     /// Returns safe metadata for every secret stored in this vault (never exposes raw values).
+    #[must_use]
     pub fn metadata(&self) -> Vec<AirlockReplacementMeta> {
         self.entries
             .iter()
@@ -318,6 +341,7 @@ impl AirlockVault {
     }
 
     /// Generates a cryptographically random 256-bit vault encryption key wrapped in `Zeroizing`.
+    #[must_use]
     pub fn generate_key() -> Zeroizing<[u8; 32]> {
         let mut key = Zeroizing::new([0u8; 32]);
         rand::rng().fill(key.as_mut());
@@ -326,6 +350,7 @@ impl AirlockVault {
 
     /// Derives a 256-bit vault key from `passphrase` and a 16-byte `salt` using
     /// PBKDF2-HMAC-SHA256.
+    #[must_use]
     pub fn derive_key_from_passphrase(passphrase: &str, salt: &[u8; 16]) -> Zeroizing<[u8; 32]> {
         let mut key = Zeroizing::new([0u8; 32]);
         pbkdf2_hmac::<Sha256>(passphrase.as_bytes(), salt, PBKDF2_ITERATIONS, key.as_mut());
@@ -333,6 +358,11 @@ impl AirlockVault {
     }
 
     /// Encrypts the vault with AES-256-GCM using `key` and returns a versioned JSON envelope.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::Execution`] if payload encoding, AES-256-GCM encryption, or JSON
+    /// envelope serialization fails.
     pub fn to_encrypted_json(&self, key: &[u8; 32]) -> ToolResult<String> {
         let (nonce_raw, ciphertext) = self.encrypt_payload(key)?;
         let envelope = KeyEncryptedEnvelope {
@@ -346,6 +376,12 @@ impl AirlockVault {
     }
 
     /// Decrypts and restores a vault previously serialized with [`Self::to_encrypted_json`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `raw` is not a valid envelope, uses an unsupported
+    /// version or algorithm, contains invalid base64/nonce data, or fails authentication or
+    /// payload decoding; returns [`ToolError::Execution`] if cipher initialization fails.
     pub fn from_encrypted_json(raw: &str, key: &[u8; 32]) -> ToolResult<Self> {
         let envelope: KeyEncryptedEnvelope = serde_json::from_str(raw).map_err(|e| {
             ToolError::InvalidInput(format!("invalid encrypted vault envelope: {e}"))
@@ -367,6 +403,11 @@ impl AirlockVault {
 
     /// Encrypts the vault with a passphrase using a random 16-byte salt (PBKDF2-HMAC-SHA256) and
     /// AES-256-GCM.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `passphrase` is empty, or [`ToolError::Execution`]
+    /// if payload encoding, AES-256-GCM encryption, or JSON envelope serialization fails.
     pub fn to_passphrase_encrypted_json(&self, passphrase: &str) -> ToolResult<String> {
         if passphrase.is_empty() {
             return Err(ToolError::InvalidInput(
@@ -391,6 +432,12 @@ impl AirlockVault {
 
     /// Decrypts and restores a vault previously serialized with
     /// [`Self::to_passphrase_encrypted_json`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if `passphrase` is empty, `raw` is malformed, uses an
+    /// unsupported version/algorithm/KDF, has an invalid salt/nonce/ciphertext, or fails
+    /// decryption; returns [`ToolError::Execution`] if cipher initialization fails.
     pub fn from_passphrase_encrypted_json(raw: &str, passphrase: &str) -> ToolResult<Self> {
         if passphrase.is_empty() {
             return Err(ToolError::InvalidInput(

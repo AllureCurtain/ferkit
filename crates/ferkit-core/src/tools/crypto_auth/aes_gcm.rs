@@ -152,13 +152,16 @@ impl Tool for AesGcmTool {
 
         match cipher_name {
             "aes-256-gcm" => run_aead(
-                mode,
-                "AES-256-GCM",
-                V2_MAGIC_AES,
-                key_raw,
-                aad,
-                encoding,
-                &raw_text,
+                &AeadRequest {
+                    mode,
+                    alg_label: "AES-256-GCM",
+                    magic: V2_MAGIC_AES,
+                    key_raw,
+                    aad,
+                    encoding,
+                    raw_text: &raw_text,
+                    allow_legacy_v1: true,
+                },
                 cancel,
                 |k, nonce_raw, payload| {
                     let c = Aes256Gcm::new_from_slice(k).map_err(|e| {
@@ -184,16 +187,18 @@ impl Tool for AesGcmTool {
                         )
                     })
                 },
-                true,
             ),
             "chacha20-poly1305" => run_aead(
-                mode,
-                "ChaCha20-Poly1305",
-                V2_MAGIC_CHACHA,
-                key_raw,
-                aad,
-                encoding,
-                &raw_text,
+                &AeadRequest {
+                    mode,
+                    alg_label: "ChaCha20-Poly1305",
+                    magic: V2_MAGIC_CHACHA,
+                    key_raw,
+                    aad,
+                    encoding,
+                    raw_text: &raw_text,
+                    allow_legacy_v1: false,
+                },
                 cancel,
                 |k, nonce_raw, payload| {
                     let c = ChaCha20Poly1305::new_from_slice(k).map_err(|e| {
@@ -220,7 +225,6 @@ impl Tool for AesGcmTool {
                         )
                     })
                 },
-                false,
             ),
             "sm4-cbc" => run_sm4_cbc(mode, key_raw, aad, encoding, &raw_text, cancel),
             other => Err(ToolError::InvalidOption {
@@ -231,23 +235,26 @@ impl Tool for AesGcmTool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_aead(
-    mode: &str,
+struct AeadRequest<'a> {
+    mode: &'a str,
     alg_label: &'static str,
-    magic: &[u8; 4],
-    key_raw: &str,
-    aad: &str,
-    encoding: &str,
-    raw_text: &str,
+    magic: &'a [u8; 4],
+    key_raw: &'a str,
+    aad: &'a str,
+    encoding: &'a str,
+    raw_text: &'a str,
+    allow_legacy_v1: bool,
+}
+
+fn run_aead(
+    req: &AeadRequest<'_>,
     cancel: &CancellationToken,
     encrypt_fn: impl Fn(&[u8; 32], &[u8; NONCE_LEN], Payload<'_, '_>) -> ToolResult<Vec<u8>>,
     decrypt_fn: impl Fn(&[u8; 32], &[u8; NONCE_LEN], Payload<'_, '_>) -> ToolResult<Vec<u8>>,
-    allow_legacy_v1: bool,
 ) -> ToolResult<ToolOutput> {
-    let raw_hex_key = try_parse_raw_hex_key::<32>(key_raw);
+    let raw_hex_key = try_parse_raw_hex_key::<32>(req.key_raw);
 
-    match mode {
+    match req.mode {
         "encrypt" => {
             let mut nonce_raw = [0u8; NONCE_LEN];
             rand::rng().fill(&mut nonce_raw);
@@ -261,7 +268,7 @@ fn run_aead(
             } else {
                 let mut salt = [0u8; SALT_LEN];
                 rand::rng().fill(&mut salt);
-                let derived = derive_argon2id_key(key_raw.as_bytes(), &salt)?;
+                let derived = derive_argon2id_key(req.key_raw.as_bytes(), &salt)?;
                 (derived, "argon2id-salted-v2", Some(salt))
             };
 
@@ -270,69 +277,70 @@ fn run_aead(
                 &key_bytes,
                 &nonce_raw,
                 Payload {
-                    msg: raw_text.as_bytes(),
-                    aad: aad.as_bytes(),
+                    msg: req.raw_text.as_bytes(),
+                    aad: req.aad.as_bytes(),
                 },
             )?;
 
             let mut combined = Vec::with_capacity(
-                salt_opt.map_or(0, |_| magic.len() + SALT_LEN) + NONCE_LEN + ciphertext.len(),
+                salt_opt.map_or(0, |_| req.magic.len() + SALT_LEN) + NONCE_LEN + ciphertext.len(),
             );
             if let Some(salt) = salt_opt {
-                combined.extend_from_slice(magic);
+                combined.extend_from_slice(req.magic);
                 combined.extend_from_slice(&salt);
             }
             combined.extend_from_slice(&nonce_raw);
             combined.extend_from_slice(&ciphertext);
 
-            let encoded = encode_binary_envelope(&combined, encoding)?;
+            let encoded = encode_binary_envelope(&combined, req.encoding)?;
             let tag_start = ciphertext.len().saturating_sub(TAG_LEN);
             let structured = json!({
                 "mode": "encrypt",
-                "algorithm": alg_label,
+                "algorithm": req.alg_label,
                 "authenticated": true,
                 "key_mode": kdf_mode,
                 "salt_hex": salt_opt.map(|s| hex_bytes(&s)),
                 "nonce_hex": hex_bytes(&nonce_raw),
                 "tag_hex": hex_bytes(&ciphertext[tag_start..]),
-                "aad_bytes": aad.len(),
+                "aad_bytes": req.aad.len(),
                 "envelope": encoded,
             });
             Ok(ToolOutput::with_structured(encoded, structured))
         }
         "decrypt" => {
-            let trimmed = raw_text.trim();
-            let combined = decode_binary_envelope(trimmed, encoding)?;
+            let trimmed = req.raw_text.trim();
+            let combined = decode_binary_envelope(trimmed, req.encoding)?;
 
             let (key_bytes, kdf_mode, nonce_slice, ct_and_tag) = if raw_hex_key.is_none()
-                && combined.starts_with(magic)
-                && combined.len() >= magic.len() + SALT_LEN + NONCE_LEN + TAG_LEN
+                && combined.starts_with(req.magic)
+                && combined.len() >= req.magic.len() + SALT_LEN + NONCE_LEN + TAG_LEN
             {
-                let salt = &combined[magic.len()..magic.len() + SALT_LEN];
-                let rest = &combined[magic.len() + SALT_LEN..];
+                let salt = &combined[req.magic.len()..req.magic.len() + SALT_LEN];
+                let rest = &combined[req.magic.len() + SALT_LEN..];
                 let (nonce_slice, ct_and_tag) = rest.split_at(NONCE_LEN);
-                let derived = derive_argon2id_key(key_raw.as_bytes(), salt)?;
+                let derived = derive_argon2id_key(req.key_raw.as_bytes(), salt)?;
                 (derived, "argon2id-salted-v2", nonce_slice, ct_and_tag)
             } else {
                 if combined.len() < NONCE_LEN + TAG_LEN {
                     return Err(ToolError::InvalidInput(format!(
-                        "{alg_label} envelope too short ({} bytes; expected >= 28 bytes for 12B nonce + 16B tag)",
+                        "{} envelope too short ({} bytes; expected >= 28 bytes for 12B nonce + 16B tag)",
+                        req.alg_label,
                         combined.len()
                     )));
                 }
                 let (nonce_slice, ct_and_tag) = combined.split_at(NONCE_LEN);
                 if let Some(raw_key) = raw_hex_key {
                     (raw_key, "raw-256bit-hex", nonce_slice, ct_and_tag)
-                } else if allow_legacy_v1 {
+                } else if req.allow_legacy_v1 {
                     let legacy = Zeroizing::new(blake3::derive_key(
                         "ferkit-aes-256-gcm-v1",
-                        key_raw.as_bytes(),
+                        req.key_raw.as_bytes(),
                     ));
                     (legacy, "blake3-legacy-v1", nonce_slice, ct_and_tag)
                 } else {
                     return Err(ToolError::InvalidInput(format!(
                         "missing `{}` passphrase envelope header (or pass a 64-char hex raw 256-bit key)",
-                        std::str::from_utf8(magic).unwrap_or("v2")
+                        std::str::from_utf8(req.magic).unwrap_or("v2")
                     )));
                 }
             };
@@ -346,7 +354,7 @@ fn run_aead(
                 &nonce_arr,
                 Payload {
                     msg: ct_and_tag,
-                    aad: aad.as_bytes(),
+                    aad: req.aad.as_bytes(),
                 },
             )?);
             let plaintext = String::from_utf8(plaintext_bytes.to_vec()).map_err(|e| {
@@ -355,7 +363,7 @@ fn run_aead(
 
             let structured = json!({
                 "mode": "decrypt",
-                "algorithm": alg_label,
+                "algorithm": req.alg_label,
                 "authenticated": true,
                 "key_mode": kdf_mode,
                 "nonce_hex": hex_bytes(nonce_slice),

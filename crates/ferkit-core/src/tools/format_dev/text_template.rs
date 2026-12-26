@@ -1,3 +1,5 @@
+//! Bounded MiniJinja text template renderer with JSON context data.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
@@ -5,6 +7,7 @@ use crate::{
 use minijinja::{AutoEscape, Environment, UndefinedBehavior, Value};
 use std::io::{self, Write};
 
+/// Tool for rendering MiniJinja templates with JSON data under strict fuel and size limits.
 pub struct TextTemplateTool;
 
 impl Tool for TextTemplateTool {

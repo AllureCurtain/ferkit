@@ -1,3 +1,5 @@
+//! Structural syntax-aware code comparison tool.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
@@ -9,6 +11,7 @@ use serde_json::json;
 use std::fmt::Write;
 use std::ops::Range;
 
+/// Compares source code structurally across Rust, JS/TS/TSX, JSON, Python, and Go.
 pub struct CodeDiffTool;
 
 impl Tool for CodeDiffTool {

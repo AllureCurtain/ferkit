@@ -169,7 +169,7 @@ fn parse_text_asn1(raw: &str) -> ToolResult<Vec<u8>> {
     {
         if let Ok(b) = hex::decode(hex_body) {
             if b.first()
-                .is_some_and(|t| *t == 0x30 || *t == 0x31 || (*t & 0x1F) > 0)
+                .is_some_and(|t| *t == 0x30 || *t == 0x31 || (*t & 0x1f) > 0)
             {
                 return Ok(b);
             }

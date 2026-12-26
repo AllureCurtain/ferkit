@@ -6,6 +6,7 @@
 - [AGENT_GUIDE](./AGENT_GUIDE.md) — FerKit vs. LLM capability boundaries, CLI / MCP (`--mode router`, `PathSandbox`, `--http`) / Agent Skill / `.ferkit/recipes/` integration, and catalog of the 8 bundled project recipes.
 - [Official Agent Skill (`skills/ferkit/SKILL.md`)](../skills/ferkit/SKILL.md) — Ready-to-install Agent Skill for Claude Code, Cursor, Codex, and Antigravity covering progressive MCP discovery, CLI fallbacks, and security guardrails.
 - [CONTRIBUTING](../CONTRIBUTING.md) — Adding a new tool in 3 steps, domain & lightweight sub-feature architecture, declarative `Tool` v2 capability hooks, and verification commands.
+- [RUST_STYLE_GUIDE](./RUST_STYLE_GUIDE.md) — FerKit Rust style, API design, module layout, and enforcement matrix adapted from the Google Rust Style Guide (complemented by [AGENTS.md](../AGENTS.md)).
 - [RELEASE](./RELEASE.md) — Cross-platform release dry-run, optional macOS Developer ID / Windows Authenticode signing secrets, and package-manager manifest updates.
 - [CHANGELOG](../CHANGELOG.md) — Version history and notable changes.
 - [SECURITY](../SECURITY.md) — Offline security boundaries, input isolation, MCP `PathSandbox` & local-only HTTP safeguards, and private vulnerability reporting.

@@ -1,4 +1,7 @@
-use super::*;
+use super::table_tool::invalid;
+use crate::tools::table::TableData;
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolResult};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Read};
 

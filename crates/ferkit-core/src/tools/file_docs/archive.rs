@@ -1,6 +1,10 @@
-use super::*;
+use super::files::{invalid, report, Bundle, LIMIT, MAX_ENTRIES};
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult};
 use file_format::FileFormat;
-use std::{collections::BTreeSet, path::Path};
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::io::{Cursor, Read};
+use std::path::Path;
 
 pub(super) fn identify(data: &[u8], input: &ToolInput, o: &ToolOptions) -> ToolResult<ToolOutput> {
     let f = FileFormat::from_bytes(data);
@@ -107,7 +111,7 @@ pub(super) fn inspect(
         "zip"
     } else {
         let gzip = data.starts_with(&[31, 139]);
-        let zstd = data.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]);
+        let zstd = data.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]);
         let reader: Box<dyn Read + '_> = if gzip {
             Box::new(flate2::read::MultiGzDecoder::new(data))
         } else if zstd {

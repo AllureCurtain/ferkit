@@ -121,19 +121,31 @@ pub fn load_session_vault(
     }
 }
 
+/// Parameters for [`run_seal`].
+pub struct SealRequest<'a> {
+    pub input: Option<&'a str>,
+    pub file: Option<&'a Path>,
+    pub session_id: Option<&'a str>,
+    pub key_env: Option<&'a str>,
+    pub include_pii: bool,
+    pub include_dotenv_keys: bool,
+    pub out_file: Option<&'a Path>,
+    pub output_json: bool,
+}
+
 /// Seals secrets (and optional PII / `.env` secret keys) in input text, persisting the reversible
 /// mapping to an encrypted local Airlock session vault.
-#[allow(clippy::too_many_arguments)]
-pub fn run_seal(
-    input: Option<&str>,
-    file: Option<&Path>,
-    session_id: Option<&str>,
-    key_env: Option<&str>,
-    include_pii: bool,
-    include_dotenv_keys: bool,
-    out_file: Option<&Path>,
-    output_json: bool,
-) -> Result<()> {
+pub fn run_seal(req: &SealRequest<'_>) -> Result<()> {
+    let &SealRequest {
+        input,
+        file,
+        session_id,
+        key_env,
+        include_pii,
+        include_dotenv_keys,
+        out_file,
+        output_json,
+    } = req;
     let text = read_text_input(input, file)?;
     let dir = default_airlock_dir();
     let passphrase = resolve_passphrase_env(key_env)?;

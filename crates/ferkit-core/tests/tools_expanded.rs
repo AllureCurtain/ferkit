@@ -6,7 +6,7 @@ use serde_json::Value;
 fn run_tool(
     reg: &ToolRegistry,
     id: &str,
-    input: ToolInput,
+    input: &ToolInput,
     opts: &[(&str, OptionValue)],
 ) -> ferkit_core::ToolOutput {
     let tool = reg
@@ -16,7 +16,7 @@ fn run_tool(
     for (k, v) in opts {
         options.insert(*k, v.clone());
     }
-    tool.execute(&input, &options, &CancellationToken::new())
+    tool.execute(input, &options, &CancellationToken::new())
         .unwrap_or_else(|e| panic!("tool `{id}` failed: {e}"))
 }
 
@@ -41,7 +41,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
         let enc = run_tool(
             &reg,
             "aes-gcm",
-            ToolInput::from_text("FerKit offline secret payload"),
+            &ToolInput::from_text("FerKit offline secret payload"),
             &[
                 ("mode", opt_s("encrypt")),
                 ("cipher", opt_s(cipher)),
@@ -52,7 +52,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
         let dec = run_tool(
             &reg,
             "aes-gcm",
-            ToolInput::from_text(&enc.text),
+            &ToolInput::from_text(&enc.text),
             &[
                 ("mode", opt_s("decrypt")),
                 ("cipher", opt_s(cipher)),
@@ -67,7 +67,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let sm3 = run_tool(
         &reg,
         "hash",
-        ToolInput::from_text("abc"),
+        &ToolInput::from_text("abc"),
         &[("algorithm", opt_s("sm3"))],
     );
     assert_eq!(
@@ -77,14 +77,14 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let b2 = run_tool(
         &reg,
         "hash",
-        ToolInput::from_text("FerKit"),
+        &ToolInput::from_text("FerKit"),
         &[("algorithm", opt_s("blake2b"))],
     );
     assert_eq!(b2.text.len(), 128);
     let hmac_b2 = run_tool(
         &reg,
         "hash",
-        ToolInput::from_text("FerKit"),
+        &ToolInput::from_text("FerKit"),
         &[
             ("algorithm", opt_s("blake2b")),
             ("hmac_key", opt_s("secret-key")),
@@ -96,7 +96,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
         let out = run_tool(
             &reg,
             "hash",
-            ToolInput::from_text("123456789"),
+            &ToolInput::from_text("123456789"),
             &[("algorithm", opt_s(alg))],
         );
         assert!(!out.text.is_empty(), "alg={alg}");
@@ -104,14 +104,14 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let luhn = run_tool(
         &reg,
         "hash",
-        ToolInput::from_text("79927398713"),
+        &ToolInput::from_text("79927398713"),
         &[("algorithm", opt_s("luhn"))],
     );
     assert_eq!(luhn.structured.as_ref().unwrap()["valid"], true);
     let ident = run_tool(
         &reg,
         "hash",
-        ToolInput::from_text("66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"),
+        &ToolInput::from_text("66c7f0f462eeedd9d1f2d46bdc10e4e24167c4875cf2f7a2297da02b8f4ba8e0"),
         &[("algorithm", opt_s("identify"))],
     );
     assert!(ident.text.contains("SHA-256") || ident.text.contains("SM3"));
@@ -122,13 +122,13 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
         let comp = run_tool(
             &reg,
             "gzip-compress",
-            ToolInput::from_text(&payload),
+            &ToolInput::from_text(&payload),
             &[("format", opt_s(fmt))],
         );
         let decomp = run_tool(
             &reg,
             "gzip-decompress",
-            ToolInput::from_text(&comp.text),
+            &ToolInput::from_text(&comp.text),
             &[(
                 "format",
                 opt_s(if fmt == "brotli" { "brotli" } else { "auto" }),
@@ -141,21 +141,26 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let duri = run_tool(
         &reg,
         "base64-encode",
-        ToolInput::from_text("{\"ok\":true}"),
+        &ToolInput::from_text("{\"ok\":true}"),
         &[
             ("data_uri", opt_b(true)),
             ("mime_type", opt_s("application/json")),
         ],
     );
     assert!(duri.text.starts_with("data:application/json;base64,"));
-    let back = run_tool(&reg, "base64-decode", ToolInput::from_text(&duri.text), &[]);
+    let back = run_tool(
+        &reg,
+        "base64-decode",
+        &ToolInput::from_text(&duri.text),
+        &[],
+    );
     assert_eq!(back.text, "{\"ok\":true}");
 
     // 5. data-convert: XML, INI, Properties, Query String
     let xml_to_json = run_tool(
         &reg,
         "data-convert",
-        ToolInput::from_text("<root><item>alpha</item><item>beta</item></root>"),
+        &ToolInput::from_text("<root><item>alpha</item><item>beta</item></root>"),
         &[("from", opt_s("xml")), ("to", opt_s("json"))],
     );
     let parsed_xml: Value = serde_json::from_str(&xml_to_json.text).unwrap();
@@ -164,7 +169,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let ini_to_json = run_tool(
         &reg,
         "data-convert",
-        ToolInput::from_text("[server]\nhost = 127.0.0.1\nport = 8080\n"),
+        &ToolInput::from_text("[server]\nhost = 127.0.0.1\nport = 8080\n"),
         &[("from", opt_s("ini")), ("to", opt_s("json"))],
     );
     let parsed_ini: Value = serde_json::from_str(&ini_to_json.text).unwrap();
@@ -173,7 +178,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let props_to_json = run_tool(
         &reg,
         "data-convert",
-        ToolInput::from_text("app.name=FerKit\napp.tools=78\n"),
+        &ToolInput::from_text("app.name=FerKit\napp.tools=78\n"),
         &[("from", opt_s("properties")), ("to", opt_s("json"))],
     );
     let parsed_props: Value = serde_json::from_str(&props_to_json.text).unwrap();
@@ -182,7 +187,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let qs_to_json = run_tool(
         &reg,
         "data-convert",
-        ToolInput::from_text("foo=bar&num=42"),
+        &ToolInput::from_text("foo=bar&num=42"),
         &[("from", opt_s("query")), ("to", opt_s("json"))],
     );
     let parsed_qs: Value = serde_json::from_str(&qs_to_json.text).unwrap();
@@ -193,7 +198,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
         let out = run_tool(
             &reg,
             "id-gen",
-            ToolInput::Empty,
+            &ToolInput::Empty,
             &[("kind", opt_s(kind)), ("count", opt_i(2))],
         );
         assert_eq!(out.text.lines().count(), 2, "kind={kind}");
@@ -203,7 +208,7 @@ fn enhanced_crypto_hash_compression_data_id_cron_and_qr() {
     let quartz = run_tool(
         &reg,
         "cron-explain",
-        ToolInput::from_text("0 15 10 * * ?"),
+        &ToolInput::from_text("0 15 10 * * ?"),
         &[],
     );
     assert!(quartz.text.contains("next_runs") || quartz.structured.is_some());
@@ -226,13 +231,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
         let encoded = run_tool(
             &reg,
             "base-codec",
-            ToolInput::from_text("FerKit2026"),
+            &ToolInput::from_text("FerKit2026"),
             &[("encoding", opt_s(enc)), ("mode", opt_s("encode"))],
         );
         let decoded = run_tool(
             &reg,
             "base-codec",
-            ToolInput::from_text(&encoded.text),
+            &ToolInput::from_text(&encoded.text),
             &[("encoding", opt_s(enc)), ("mode", opt_s("decode"))],
         );
         assert_eq!(decoded.text, "FerKit2026", "base-codec={enc}");
@@ -242,13 +247,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let bin = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text("Hi!"),
+        &ToolInput::from_text("Hi!"),
         &[("mode", opt_s("to-binary"))],
     );
     let from_bin = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text(&bin.text),
+        &ToolInput::from_text(&bin.text),
         &[("mode", opt_s("from-binary"))],
     );
     assert_eq!(from_bin.text, "Hi!");
@@ -256,14 +261,14 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let dec = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text("AB"),
+        &ToolInput::from_text("AB"),
         &[("mode", opt_s("to-decimal"))],
     );
     assert_eq!(dec.text, "65 66");
     let from_dec = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text(&dec.text),
+        &ToolInput::from_text(&dec.text),
         &[("mode", opt_s("from-decimal"))],
     );
     assert_eq!(from_dec.text, "AB");
@@ -271,7 +276,7 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let dump = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text("FerKit Hexdump"),
+        &ToolInput::from_text("FerKit Hexdump"),
         &[("mode", opt_s("hexdump"))],
     );
     assert!(dump.text.contains("00000000"));
@@ -280,7 +285,7 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let swap = run_tool(
         &reg,
         "text-binary",
-        ToolInput::from_text("01020304"),
+        &ToolInput::from_text("01020304"),
         &[("mode", opt_s("swap-endian-32"))],
     );
     assert_eq!(swap.text.to_ascii_lowercase(), "04030201");
@@ -289,13 +294,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let r13 = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text("Hello FerKit"),
+        &ToolInput::from_text("Hello FerKit"),
         &[("mode", opt_s("rot13"))],
     );
     let r13_back = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text(&r13.text),
+        &ToolInput::from_text(&r13.text),
         &[("mode", opt_s("rot13"))],
     );
     assert_eq!(r13_back.text, "Hello FerKit");
@@ -303,13 +308,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let xor_enc = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text("secret"),
+        &ToolInput::from_text("secret"),
         &[("mode", opt_s("xor-encrypt-hex")), ("key", opt_s("k9"))],
     );
     let xor_dec = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text(&xor_enc.text),
+        &ToolInput::from_text(&xor_enc.text),
         &[("mode", opt_s("xor-decrypt-hex")), ("key", opt_s("k9"))],
     );
     assert_eq!(xor_dec.text, "secret");
@@ -317,13 +322,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let morse = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text("SOS"),
+        &ToolInput::from_text("SOS"),
         &[("mode", opt_s("morse-encode"))],
     );
     let morse_back = run_tool(
         &reg,
         "classic-cipher",
-        ToolInput::from_text(&morse.text),
+        &ToolInput::from_text(&morse.text),
         &[("mode", opt_s("morse-decode"))],
     );
     assert_eq!(morse_back.text, "SOS");
@@ -332,14 +337,14 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let puny = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text("bücher.example.com"),
+        &ToolInput::from_text("bücher.example.com"),
         &[("mode", opt_s("punycode-encode"))],
     );
     assert_eq!(puny.text, "xn--bcher-kva.example.com");
     let puny_back = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text(&puny.text),
+        &ToolInput::from_text(&puny.text),
         &[("mode", opt_s("punycode-decode"))],
     );
     assert_eq!(puny_back.text, "bücher.example.com");
@@ -347,13 +352,13 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let qp = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text("Café = 100%"),
+        &ToolInput::from_text("Café = 100%"),
         &[("mode", opt_s("qp-encode"))],
     );
     let qp_back = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text(&qp.text),
+        &ToolInput::from_text(&qp.text),
         &[("mode", opt_s("qp-decode"))],
     );
     assert_eq!(qp_back.text, "Café = 100%");
@@ -362,7 +367,7 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let defanged = run_tool(
         &reg,
         "url-defang",
-        ToolInput::from_text("https://evil.example.com/a?utm_source=x&ok=1 203.0.113.5"),
+        &ToolInput::from_text("https://evil.example.com/a?utm_source=x&ok=1 203.0.113.5"),
         &[("mode", opt_s("defang"))],
     );
     assert!(defanged.text.contains("hxxps[://]"));
@@ -370,7 +375,7 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let fanged = run_tool(
         &reg,
         "url-defang",
-        ToolInput::from_text(&defanged.text),
+        &ToolInput::from_text(&defanged.text),
         &[("mode", opt_s("fang"))],
     );
     assert!(fanged.text.contains("https://evil.example.com/a"));
@@ -379,7 +384,7 @@ fn batch1_codecs_and_ciphers_roundtrip() {
     let stripped = run_tool(
         &reg,
         "url-defang",
-        ToolInput::from_text("https://ferkit.dev/docs?utm_source=x&fbclid=y&page=2"),
+        &ToolInput::from_text("https://ferkit.dev/docs?utm_source=x&fbclid=y&page=2"),
         &[("mode", opt_s("strip-trackers"))],
     );
     assert_eq!(stripped.text, "https://ferkit.dev/docs?page=2");
@@ -393,7 +398,7 @@ fn batch1_data_and_text_tools() {
     let patch = run_tool(
         &reg,
         "json-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"a":1,"b":2,"nested":{"x":true}}"#,
             r#"{"a":1,"b":3,"c":4,"nested":{"x":false}}"#,
         ),
@@ -414,7 +419,7 @@ fn batch1_data_and_text_tools() {
     let ok_val = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"{"email":"dev@ferkit.dev","age":25}"#, schema),
+        &ToolInput::from_pair(r#"{"email":"dev@ferkit.dev","age":25}"#, schema),
         &[],
     );
     assert_eq!(ok_val.structured.as_ref().unwrap()["valid"], true);
@@ -422,7 +427,7 @@ fn batch1_data_and_text_tools() {
     let bad_val = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"{"email":"not-an-email","age":10}"#, schema),
+        &ToolInput::from_pair(r#"{"email":"not-an-email","age":10}"#, schema),
         &[],
     );
     assert_eq!(bad_val.structured.as_ref().unwrap()["valid"], false);
@@ -437,7 +442,7 @@ fn batch1_data_and_text_tools() {
     let md = run_tool(
         &reg,
         "html-to-markdown",
-        ToolInput::from_text("<h1>Title</h1><p>Hello <strong>world</strong> and <a href=\"https://ferkit.dev\">docs</a>.</p>"),
+        &ToolInput::from_text("<h1>Title</h1><p>Hello <strong>world</strong> and <a href=\"https://ferkit.dev\">docs</a>.</p>"),
         &[],
     );
     assert!(md.text.contains("# Title"));
@@ -448,14 +453,14 @@ fn batch1_data_and_text_tools() {
     let pretty_css = run_tool(
         &reg,
         "code-format",
-        ToolInput::from_text("body{color:red;margin:0}"),
+        &ToolInput::from_text("body{color:red;margin:0}"),
         &[("language", opt_s("css")), ("mode", opt_s("pretty"))],
     );
     assert!(pretty_css.text.contains('\n'));
     let min_css = run_tool(
         &reg,
         "code-format",
-        ToolInput::from_text(&pretty_css.text),
+        &ToolInput::from_text(&pretty_css.text),
         &[("language", opt_s("css")), ("mode", opt_s("minify"))],
     );
     assert!(!min_css.text.contains('\n'));
@@ -464,14 +469,14 @@ fn batch1_data_and_text_tools() {
     let md_tbl = run_tool(
         &reg,
         "table-convert",
-        ToolInput::from_text(r#"[{"name":"Alice","score":99},{"name":"Bob","score":85}]"#),
+        &ToolInput::from_text(r#"[{"name":"Alice","score":99},{"name":"Bob","score":85}]"#),
         &[("from", opt_s("json")), ("to", opt_s("markdown"))],
     );
     assert!(md_tbl.text.contains("| name"));
     let csv_tbl = run_tool(
         &reg,
         "table-convert",
-        ToolInput::from_text(&md_tbl.text),
+        &ToolInput::from_text(&md_tbl.text),
         &[("from", opt_s("markdown")), ("to", opt_s("csv"))],
     );
     assert!(csv_tbl.text.contains("Alice,99"));
@@ -480,7 +485,7 @@ fn batch1_data_and_text_tools() {
     let cmp = run_tool(
         &reg,
         "list-compare",
-        ToolInput::from_pair("a\nb\nc\n", "b\nc\nd\n"),
+        &ToolInput::from_pair("a\nb\nc\n", "b\nc\nd\n"),
         &[("operation", opt_s("intersection"))],
     );
     assert_eq!(cmp.text.trim(), "b\nc");
@@ -489,7 +494,7 @@ fn batch1_data_and_text_tools() {
     let sql_in = run_tool(
         &reg,
         "list-convert",
-        ToolInput::from_text("u1\nu2\nu3\n"),
+        &ToolInput::from_text("u1\nu2\nu3\n"),
         &[("preset", opt_s("sql-in"))],
     );
     assert_eq!(sql_in.text, "IN ('u1', 'u2', 'u3')");
@@ -498,7 +503,7 @@ fn batch1_data_and_text_tools() {
     let extracted = run_tool(
         &reg,
         "text-extract",
-        ToolInput::from_text("ping 10.0.0.1 and 192.168.1.5 email a@b.co"),
+        &ToolInput::from_text("ping 10.0.0.1 and 192.168.1.5 email a@b.co"),
         &[("target", opt_s("ipv4"))],
     );
     assert!(extracted.text.contains("10.0.0.1"));
@@ -508,7 +513,7 @@ fn batch1_data_and_text_tools() {
     let no_ansi = run_tool(
         &reg,
         "text-clean",
-        ToolInput::from_text("\x1b[31mERROR\x1b[0m ok"),
+        &ToolInput::from_text("\x1b[31mERROR\x1b[0m ok"),
         &[("mode", opt_s("strip-ansi"))],
     );
     assert_eq!(no_ansi.text, "ERROR ok");
@@ -516,7 +521,7 @@ fn batch1_data_and_text_tools() {
     let masked = run_tool(
         &reg,
         "text-clean",
-        ToolInput::from_text("contact user@example.com"),
+        &ToolInput::from_text("contact user@example.com"),
         &[("mode", opt_s("mask-pii"))],
     );
     assert!(!masked.text.contains("user@example.com"));
@@ -531,7 +536,7 @@ fn batch2_crypto_ops_and_media_tools() {
         let kp = run_tool(
             &reg,
             "keygen",
-            ToolInput::Empty,
+            &ToolInput::Empty,
             &[("algorithm", opt_s(alg)), ("output", opt_s("json"))],
         );
         let kp_json: Value = serde_json::from_str(&kp.text).unwrap();
@@ -540,7 +545,7 @@ fn batch2_crypto_ops_and_media_tools() {
         let jwk = run_tool(
             &reg,
             "pem-jwk",
-            ToolInput::from_text(pub_pem),
+            &ToolInput::from_text(pub_pem),
             &[("mode", opt_s("pem-to-jwk"))],
         );
         let jwk_val: Value = serde_json::from_str(&jwk.text).unwrap();
@@ -549,7 +554,7 @@ fn batch2_crypto_ops_and_media_tools() {
         let pem_back = run_tool(
             &reg,
             "pem-jwk",
-            ToolInput::from_text(&jwk.text),
+            &ToolInput::from_text(&jwk.text),
             &[("mode", opt_s("jwk-to-pem"))],
         );
         assert!(
@@ -563,7 +568,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let ba_enc = run_tool(
         &reg,
         "basic-auth",
-        ToolInput::from_text("alice:s3cr3t"),
+        &ToolInput::from_text("alice:s3cr3t"),
         &[("mode", opt_s("encode"))],
     );
     let header = ba_enc.structured.as_ref().unwrap()["header"]
@@ -573,7 +578,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let ba_dec = run_tool(
         &reg,
         "basic-auth",
-        ToolInput::from_text(&ba_enc.text),
+        &ToolInput::from_text(&ba_enc.text),
         &[("mode", opt_s("decode"))],
     );
     let ba_dec_json: Value = serde_json::from_str(&ba_dec.text).unwrap();
@@ -584,14 +589,14 @@ fn batch2_crypto_ops_and_media_tools() {
     let bip39 = run_tool(
         &reg,
         "password-gen",
-        ToolInput::Empty,
+        &ToolInput::Empty,
         &[("mode", opt_s("bip39-12"))],
     );
     assert_eq!(bip39.structured.as_ref().unwrap()["word_count"], 12);
     let audit = run_tool(
         &reg,
         "password-gen",
-        ToolInput::from_text("Tr0ub4dor&3!FerKit"),
+        &ToolInput::from_text("Tr0ub4dor&3!FerKit"),
         &[("mode", opt_s("audit"))],
     );
     assert!(
@@ -606,7 +611,7 @@ fn batch2_crypto_ops_and_media_tools() {
         let out = run_tool(
             &reg,
             "kdf-derive",
-            ToolInput::from_text("ferkit-secret"),
+            &ToolInput::from_text("ferkit-secret"),
             &[
                 ("algorithm", opt_s(alg)),
                 ("salt", opt_s("saltsaltsalt")),
@@ -622,7 +627,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let id_v7 = run_tool(
         &reg,
         "id-inspect",
-        ToolInput::from_text("01941f2e-7b20-7a4b-9e6c-4a3b2c1d0e9f"),
+        &ToolInput::from_text("01941f2e-7b20-7a4b-9e6c-4a3b2c1d0e9f"),
         &[],
     );
     let id_json = id_v7.structured.as_ref().unwrap();
@@ -633,14 +638,14 @@ fn batch2_crypto_ops_and_media_tools() {
     let compose = run_tool(
         &reg,
         "docker-compose",
-        ToolInput::from_text("docker run -d --name cache -p 6379:6379 -e FOO=bar redis:7"),
+        &ToolInput::from_text("docker run -d --name cache -p 6379:6379 -e FOO=bar redis:7"),
         &[("mode", opt_s("run-to-compose"))],
     );
     assert!(compose.text.contains("image: redis:7"));
     let back_run = run_tool(
         &reg,
         "docker-compose",
-        ToolInput::from_text(&compose.text),
+        &ToolInput::from_text(&compose.text),
         &[("mode", opt_s("compose-to-run"))],
     );
     assert!(back_run.text.contains("docker run"));
@@ -650,7 +655,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let range = run_tool(
         &reg,
         "net-lookup",
-        ToolInput::from_text("10.0.0.0 - 10.0.0.255"),
+        &ToolInput::from_text("10.0.0.0 - 10.0.0.255"),
         &[("mode", opt_s("ip-range-cidr"))],
     );
     assert!(range.text.contains("10.0.0.0/24"));
@@ -658,7 +663,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let port = run_tool(
         &reg,
         "net-lookup",
-        ToolInput::from_text("5432"),
+        &ToolInput::from_text("5432"),
         &[("mode", opt_s("port-lookup"))],
     );
     assert!(port.text.to_ascii_lowercase().contains("postgres"));
@@ -667,7 +672,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let math = run_tool(
         &reg,
         "math-bitwise",
-        ToolInput::from_text("(2^10 + sqrt(144)) * 2"),
+        &ToolInput::from_text("(2^10 + sqrt(144)) * 2"),
         &[("mode", opt_s("expr"))],
     );
     assert_eq!(math.structured.as_ref().unwrap()["formatted"], "2072");
@@ -675,15 +680,15 @@ fn batch2_crypto_ops_and_media_tools() {
     let bw = run_tool(
         &reg,
         "math-bitwise",
-        ToolInput::from_text("(0xFF << 8) | 0x0F"),
+        &ToolInput::from_text("(0xFF << 8) | 0x0F"),
         &[("mode", opt_s("bitwise"))],
     );
-    assert_eq!(bw.structured.as_ref().unwrap()["u64"], 0xFF0F);
+    assert_eq!(bw.structured.as_ref().unwrap()["u64"], 0xff0f);
 
     let rom = run_tool(
         &reg,
         "math-bitwise",
-        ToolInput::from_text("2026"),
+        &ToolInput::from_text("2026"),
         &[("mode", opt_s("roman"))],
     );
     assert!(rom.text.contains("MMXXVI"));
@@ -692,7 +697,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let cs = run_tool(
         &reg,
         "cheatsheet",
-        ToolInput::from_text("rebase"),
+        &ToolInput::from_text("rebase"),
         &[("topic", opt_s("git"))],
     );
     assert!(cs.text.to_ascii_lowercase().contains("rebase"));
@@ -701,7 +706,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let bc128 = run_tool(
         &reg,
         "barcode-gen",
-        ToolInput::from_text("FERKIT-78"),
+        &ToolInput::from_text("FERKIT-78"),
         &[("symbology", opt_s("code128")), ("format", opt_s("svg"))],
     );
     assert!(bc128.text.starts_with("<svg"));
@@ -709,7 +714,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let ean = run_tool(
         &reg,
         "barcode-gen",
-        ToolInput::from_text("400638133393"),
+        &ToolInput::from_text("400638133393"),
         &[("symbology", opt_s("ean13")), ("format", opt_s("svg"))],
     );
     assert!(ean.text.contains("4006381333931"));
@@ -718,7 +723,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let svg = run_tool(
         &reg,
         "svg-placeholder",
-        ToolInput::from_text("FerKit Preview"),
+        &ToolInput::from_text("FerKit Preview"),
         &[("width", opt_i(400)), ("height", opt_i(200))],
     );
     assert!(svg.text.contains("width=\"400\""));
@@ -728,18 +733,18 @@ fn batch2_crypto_ops_and_media_tools() {
     let qr_png = run_tool(
         &reg,
         "qr-generate",
-        ToolInput::from_text("https://ferkit.dev/v2"),
+        &ToolInput::from_text("https://ferkit.dev/v2"),
         &[("render", opt_s("png-data-uri"))],
     );
     assert!(qr_png.text.starts_with("data:image/png;base64,"));
 
-    let qr_decoded = run_tool(&reg, "qr-decode", ToolInput::from_text(&qr_png.text), &[]);
+    let qr_decoded = run_tool(&reg, "qr-decode", &ToolInput::from_text(&qr_png.text), &[]);
     assert_eq!(qr_decoded.text, "https://ferkit.dev/v2");
 
     let img_info = run_tool(
         &reg,
         "image-inspect",
-        ToolInput::from_text(&qr_png.text),
+        &ToolInput::from_text(&qr_png.text),
         &[("mode", opt_s("inspect"))],
     );
     let img_json: Value = serde_json::from_str(&img_info.text).unwrap();
@@ -749,7 +754,7 @@ fn batch2_crypto_ops_and_media_tools() {
     let img_reencoded = run_tool(
         &reg,
         "image-inspect",
-        ToolInput::from_text(&qr_png.text),
+        &ToolInput::from_text(&qr_png.text),
         &[("mode", opt_s("strip-to-webp")), ("max_width", opt_i(128))],
     );
     assert!(img_reencoded.text.starts_with("data:image/webp;base64,"));
@@ -816,10 +821,10 @@ fn real_user_audit_regressions_utf8_smart_detect_qr_roundtrip_and_pii() {
         let qr = run_tool(
             &reg,
             "qr-generate",
-            ToolInput::from_text("https://ferkit.dev/roundtrip"),
+            &ToolInput::from_text("https://ferkit.dev/roundtrip"),
             &[("render", opt_s(render_mode))],
         );
-        let decoded = run_tool(&reg, "qr-decode", ToolInput::from_text(&qr.text), &[]);
+        let decoded = run_tool(&reg, "qr-decode", &ToolInput::from_text(&qr.text), &[]);
         assert_eq!(
             decoded.text.trim(),
             "https://ferkit.dev/roundtrip",
@@ -831,20 +836,20 @@ fn real_user_audit_regressions_utf8_smart_detect_qr_roundtrip_and_pii() {
     let enc1 = run_tool(
         &reg,
         "basic-auth",
-        ToolInput::from_text("alice:s3cr3t"),
+        &ToolInput::from_text("alice:s3cr3t"),
         &[("mode", opt_s("encode"))],
     );
     let dec1 = run_tool(
         &reg,
         "basic-auth",
-        ToolInput::from_text(&enc1.text),
+        &ToolInput::from_text(&enc1.text),
         &[("mode", opt_s("decode"))],
     );
     assert!(dec1.text.contains("\"username\": \"alice\""));
     let enc2 = run_tool(
         &reg,
         "basic-auth",
-        ToolInput::from_text(&dec1.text),
+        &ToolInput::from_text(&dec1.text),
         &[("mode", opt_s("encode"))],
     );
     assert!(
@@ -858,7 +863,7 @@ fn real_user_audit_regressions_utf8_smart_detect_qr_roundtrip_and_pii() {
     let masked = run_tool(
         &reg,
         "text-clean",
-        ToolInput::from_text("Phone: 13812345678 / +86 13912345678, Email: a@b.dev, IP: 10.0.0.1"),
+        &ToolInput::from_text("Phone: 13812345678 / +86 13912345678, Email: a@b.dev, IP: 10.0.0.1"),
         &[("mode", opt_s("mask-pii"))],
     );
     assert!(!masked.text.contains("13812345678"));
@@ -873,7 +878,7 @@ fn real_user_audit_regressions_utf8_smart_detect_qr_roundtrip_and_pii() {
         let out = run_tool(
             &reg,
             "table-convert",
-            ToolInput::from_text(cjk_csv),
+            &ToolInput::from_text(cjk_csv),
             &[("from", opt_s("csv")), ("to", opt_s(to_fmt))],
         );
         let lines: Vec<&str> = out.text.lines().collect();
@@ -916,7 +921,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let duplicate_objects = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"[{"a":1,"b":2},{"b":2,"a":1}]"#,
             r#"{"type":"array","uniqueItems":true}"#,
         ),
@@ -945,7 +950,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let modern_ok = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"{"kind":"card","card":"1234"}"#, modern_schema),
+        &ToolInput::from_pair(r#"{"kind":"card","card":"1234"}"#, modern_schema),
         &[],
     );
     assert_eq!(modern_ok.structured.as_ref().unwrap()["valid"], true);
@@ -953,7 +958,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let modern_bad = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"{"kind":"card","Bad":1}"#, modern_schema),
+        &ToolInput::from_pair(r#"{"kind":"card","Bad":1}"#, modern_schema),
         &[("output", opt_s("json"))],
     );
     let bad_json: Value = serde_json::from_str(&modern_bad.text).unwrap();
@@ -973,7 +978,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let dependent_bad = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"a":1}"#,
             r#"{"type":"object","dependentRequired":{"a":["b"]}}"#,
         ),
@@ -984,7 +989,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let contains_ok = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"[1,5,6]"#,
             r#"{"type":"array","contains":{"type":"integer","minimum":5},"minContains":2}"#,
         ),
@@ -994,7 +999,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let contains_bad = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"[1,5]"#,
             r#"{"type":"array","contains":{"type":"integer","minimum":5},"minContains":2}"#,
         ),
@@ -1015,14 +1020,14 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let dynamic_ok = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"[1,2.5]"#, dynamic_schema),
+        &ToolInput::from_pair(r#"[1,2.5]"#, dynamic_schema),
         &[],
     );
     assert_eq!(dynamic_ok.structured.as_ref().unwrap()["valid"], true);
     let dynamic_bad = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(r#"["x"]"#, dynamic_schema),
+        &ToolInput::from_pair(r#"["x"]"#, dynamic_schema),
         &[],
     );
     assert_eq!(dynamic_bad.structured.as_ref().unwrap()["valid"], false);
@@ -1031,7 +1036,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let draft7_bad = run_tool(
         &reg,
         "json-schema-validate",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"n":5}"#,
             r#"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"n":{"type":"number","exclusiveMinimum":5}}}"#,
         ),
@@ -1056,7 +1061,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let located = run_tool(
         &reg,
         "json-path",
-        ToolInput::from_text(path_doc),
+        &ToolInput::from_text(path_doc),
         &[
             ("expression", opt_s("$.store.books[?@.price < 30]")),
             ("include_paths", opt_b(true)),
@@ -1071,7 +1076,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let shorthand = run_tool(
         &reg,
         "json-path",
-        ToolInput::from_text(path_doc),
+        &ToolInput::from_text(path_doc),
         &[("expression", opt_s("store.books[*].title"))],
     );
     let shorthand_json: Value = serde_json::from_str(&shorthand.text).unwrap();
@@ -1081,7 +1086,7 @@ fn json_schema_path_and_patch_standard_compliance_regressions() {
     let patched = run_tool(
         &reg,
         "json-patch-apply",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"a":1,"b":{"c":2},"list":[1,2]}"#,
             r#"[
                 {"op":"test","path":"/a","value":1},

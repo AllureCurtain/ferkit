@@ -316,19 +316,14 @@ print(bestId)
                     ws.pipeline_clear_steps(window, cx);
                     ws.pipeline_add_step_with_args(
                         "env-convert",
-                        "from=dotenv to=json mask_secrets=true".to_owned(),
+                        "from=dotenv to=json mask_secrets=true",
                         window,
                         cx,
                     );
-                    ws.pipeline_add_step_with_args(
-                        "secret-scan",
-                        "mode=redact".to_owned(),
-                        window,
-                        cx,
-                    );
+                    ws.pipeline_add_step_with_args("secret-scan", "mode=redact", window, cx);
                     ws.pipeline_add_step_with_args(
                         "json-format",
-                        "indent=2 sort_keys=true".to_owned(),
+                        "indent=2 sort_keys=true",
                         window,
                         cx,
                     );

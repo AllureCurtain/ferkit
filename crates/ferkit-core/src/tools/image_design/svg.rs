@@ -1,30 +1,30 @@
-use super::*;
-use quick_xml::{
-    events::{BytesStart, Event},
-    Reader, Writer,
-};
-use svgtypes::{PathParser, PathSegment::*};
+use super::design::invalid;
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::{Reader, Writer};
+use serde_json::json;
+use svgtypes::{PathParser, PathSegment};
 
 fn path_data(data: &str, precision: usize) -> ToolResult<String> {
     let mut result = String::new();
     for part in PathParser::from(data) {
         let part = part.map_err(invalid)?;
         let (command, values): (char, &[f64]) = match part {
-            MoveTo { x, y, .. } => ('M', &[x, y]),
-            LineTo {
+            PathSegment::MoveTo { x, y, .. } => ('M', &[x, y]),
+            PathSegment::LineTo {
                 abs: false,
                 x,
                 y: 0.0,
             } => ('h', &[x]),
-            LineTo {
+            PathSegment::LineTo {
                 abs: false,
                 x: 0.0,
                 y,
             } => ('v', &[y]),
-            LineTo { x, y, .. } => ('L', &[x, y]),
-            HorizontalLineTo { x, .. } => ('H', &[x]),
-            VerticalLineTo { y, .. } => ('V', &[y]),
-            CurveTo {
+            PathSegment::LineTo { x, y, .. } => ('L', &[x, y]),
+            PathSegment::HorizontalLineTo { x, .. } => ('H', &[x]),
+            PathSegment::VerticalLineTo { y, .. } => ('V', &[y]),
+            PathSegment::CurveTo {
                 x1,
                 y1,
                 x2,
@@ -33,10 +33,10 @@ fn path_data(data: &str, precision: usize) -> ToolResult<String> {
                 y,
                 ..
             } => ('C', &[x1, y1, x2, y2, x, y]),
-            SmoothCurveTo { x2, y2, x, y, .. } => ('S', &[x2, y2, x, y]),
-            Quadratic { x1, y1, x, y, .. } => ('Q', &[x1, y1, x, y]),
-            SmoothQuadratic { x, y, .. } => ('T', &[x, y]),
-            EllipticalArc {
+            PathSegment::SmoothCurveTo { x2, y2, x, y, .. } => ('S', &[x2, y2, x, y]),
+            PathSegment::Quadratic { x1, y1, x, y, .. } => ('Q', &[x1, y1, x, y]),
+            PathSegment::SmoothQuadratic { x, y, .. } => ('T', &[x, y]),
+            PathSegment::EllipticalArc {
                 rx,
                 ry,
                 x_axis_rotation,
@@ -57,7 +57,7 @@ fn path_data(data: &str, precision: usize) -> ToolResult<String> {
                     y,
                 ],
             ),
-            ClosePath { .. } => ('Z', &[]),
+            PathSegment::ClosePath { .. } => ('Z', &[]),
         };
         result.push(if part.is_abs() {
             command

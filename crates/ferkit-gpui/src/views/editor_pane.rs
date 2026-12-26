@@ -161,7 +161,7 @@ pub fn render_editor_area(
                         ),
                     )
                     .child(resizable_panel().child(render_native_diff_card(
-                        NativeDiffCardProps {
+                        &NativeDiffCardProps {
                             diff_state,
                             diff_mode,
                             soft_wrap,
@@ -816,7 +816,7 @@ fn render_pane_card(
                                         .ghost()
                                         .label("↑")
                                         .on_click(cx.listener(|ws, _, window, cx| {
-                                            ws.navigate_match(false, window, cx)
+                                            ws.navigate_match(false, window, cx);
                                         })),
                                 )
                                 .child(
@@ -825,7 +825,7 @@ fn render_pane_card(
                                         .ghost()
                                         .label("↓")
                                         .on_click(cx.listener(|ws, _, window, cx| {
-                                            ws.navigate_match(true, window, cx)
+                                            ws.navigate_match(true, window, cx);
                                         })),
                                 )
                             })
@@ -873,10 +873,10 @@ struct NativeDiffCardProps<'a> {
 }
 
 fn render_native_diff_card(
-    props: NativeDiffCardProps<'_>,
+    props: &NativeDiffCardProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
-    let NativeDiffCardProps {
+    let &NativeDiffCardProps {
         diff_state,
         diff_mode,
         soft_wrap,

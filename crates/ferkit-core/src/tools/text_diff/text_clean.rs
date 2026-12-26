@@ -150,22 +150,28 @@ fn mask_pii(input: &str) -> (String, usize) {
     static PHONE_RE: OnceLock<Regex> = OnceLock::new();
 
     let jwt = JWT_RE.get_or_init(|| {
-        Regex::new(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*\b").expect("jwt re")
+        Regex::new(r"\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*\b")
+            .expect("valid static JWT regex")
     });
     let key = KEY_RE.get_or_init(|| {
         Regex::new(r"\b(?:sk|pk|ghp|gho|xox[baprs]|AKIA|AIza)[A-Za-z0-9_\-]{12,}\b")
-            .expect("key re")
+            .expect("valid static API key/secret regex")
     });
     let email = EMAIL_RE.get_or_init(|| {
-        Regex::new(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b").expect("email re")
+        Regex::new(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+            .expect("valid static email regex")
     });
-    let card = CARD_RE.get_or_init(|| Regex::new(r"\b(?:\d[ -]*?){13,19}\b").expect("card re"));
-    let ipv4 = IPV4_RE.get_or_init(|| Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("ipv4 re"));
+    let card = CARD_RE.get_or_init(|| {
+        Regex::new(r"\b(?:\d[ -]*?){13,19}\b").expect("valid static payment card regex")
+    });
+    let ipv4 = IPV4_RE.get_or_init(|| {
+        Regex::new(r"\b(?:\d{1,3}\.){3}\d{1,3}\b").expect("valid static IPv4 regex")
+    });
     let phone = PHONE_RE.get_or_init(|| {
         Regex::new(
             r"(?x)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{4}\b|(?:\+?86[\s.-]?)?\b1[3-9]\d{9}\b",
         )
-        .expect("phone re")
+        .expect("valid static phone number regex")
     });
 
     let mut total = 0usize;

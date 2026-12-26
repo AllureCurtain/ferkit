@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use ferkit_core::{
     evaluate_assertions, parse_inline_assertion, AirlockOptions, AirlockVault, BinarySource,
-    CancellationToken, GateReport, Pipeline, RecipeAssertion, RecipeOverride, SmartDetector, Tool,
-    ToolCategory, ToolInput, ToolOptions, ToolOutput, ToolRegistry,
+    CancellationToken, GateReport, Pipeline, RecipeAssertion, RecipeOverride, SmartDetector,
+    StepCapture, Tool, ToolCategory, ToolInput, ToolOptions, ToolOutput, ToolRegistry,
 };
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
@@ -21,6 +21,15 @@ use super::session::{discover_allowed_recipes, find_recipe_by_name, rpc_err, Cal
 use super::stdio::{emit_progress, SharedWriter};
 use super::MAX_MCP_PAYLOAD_BYTES;
 
+struct DispatchEnv<'a> {
+    registry: &'a ToolRegistry,
+    ctx: &'a CallContext,
+    cancel: &'a CancellationToken,
+    emit_structured: bool,
+    progress_writer: Option<&'a SharedWriter>,
+    progress_token: Option<&'a Value>,
+}
+
 pub(super) fn handle_tool_call(
     req_id: Value,
     params: &Value,
@@ -29,15 +38,12 @@ pub(super) fn handle_tool_call(
     cancel: &CancellationToken,
     progress_writer: Option<&SharedWriter>,
 ) -> Value {
-    let raw_name = match params.get("name").and_then(Value::as_str) {
-        Some(n) => n,
-        None => {
-            return rpc_err(
-                req_id,
-                -32602,
-                "Invalid params: missing `name` in tools/call",
-            )
-        }
+    let Some(raw_name) = params.get("name").and_then(Value::as_str) else {
+        return rpc_err(
+            req_id,
+            -32602,
+            "Invalid params: missing `name` in tools/call",
+        );
     };
 
     let empty_map = Map::new();
@@ -73,30 +79,20 @@ pub(super) fn handle_tool_call(
         return handle_list_recipes(req_id, args, registry, ctx, emit_structured);
     }
 
-    if raw_name == "ferkit_run" {
-        return handle_router_run(
-            req_id,
-            args,
+    if raw_name == "ferkit_run" || raw_name == "ferkit_pipeline" {
+        let env = DispatchEnv {
             registry,
             ctx,
             cancel,
             emit_structured,
             progress_writer,
-            progress_token.as_ref(),
-        );
-    }
-
-    if raw_name == "ferkit_pipeline" {
-        return handle_pipeline_call(
-            req_id,
-            args,
-            registry,
-            ctx,
-            cancel,
-            emit_structured,
-            progress_writer,
-            progress_token.as_ref(),
-        );
+            progress_token: progress_token.as_ref(),
+        };
+        return if raw_name == "ferkit_run" {
+            handle_router_run(req_id, args, &env)
+        } else {
+            handle_pipeline_call(req_id, args, &env)
+        };
     }
 
     if raw_name == "ferkit_detect" {
@@ -225,17 +221,15 @@ fn handle_list_recipes(
     tool_result_ok(req_id, &out, None, emit_structured)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_pipeline_call(
-    req_id: Value,
-    args: &Map<String, Value>,
-    registry: &ToolRegistry,
-    ctx: &CallContext,
-    cancel: &CancellationToken,
-    emit_structured: bool,
-    progress_writer: Option<&SharedWriter>,
-    progress_token: Option<&Value>,
-) -> Value {
+fn handle_pipeline_call(req_id: Value, args: &Map<String, Value>, env: &DispatchEnv<'_>) -> Value {
+    let &DispatchEnv {
+        registry,
+        ctx,
+        cancel,
+        emit_structured,
+        progress_writer,
+        progress_token,
+    } = env;
     let mut allowed = vec![
         "recipe",
         "recipe_name",
@@ -439,17 +433,22 @@ fn handle_pipeline_call(
     let step_ids: Vec<String> = pipeline.steps().iter().map(|s| s.tool_id.clone()).collect();
     let total_steps = step_ids.len().max(1);
 
-    let rep =
-        match pipeline.execute_with_progress(registry, &initial_input, cancel, false, |step_num| {
+    let rep = match pipeline.execute_with_progress(
+        registry,
+        &initial_input,
+        cancel,
+        StepCapture::Skip,
+        |step_num| {
             let tool_label = step_ids
                 .get(step_num.saturating_sub(1))
                 .map_or("step", String::as_str);
             let msg = format!("Step {step_num}/{total_steps}: {tool_label}");
             emit_progress(progress_writer, progress_token, step_num, total_steps, &msg);
-        }) {
-            Ok(rep) => rep,
-            Err(err) => return tool_result_err(req_id, err.to_string()),
-        };
+        },
+    ) {
+        Ok(rep) => rep,
+        Err(err) => return tool_result_err(req_id, err.to_string()),
+    };
 
     let gate_report: Option<GateReport> = if skip_assertions {
         None
@@ -585,6 +584,12 @@ fn handle_detect_call(
                             Ok(m) => m,
                             Err(err) => return tool_result_err(req_id, err.to_string()),
                         }
+                    }
+                    Ok(_) => {
+                        return tool_result_err(
+                            req_id,
+                            "Unsupported binary source variant".to_owned(),
+                        );
                     }
                     Err(err) => return tool_result_err(req_id, err.to_string()),
                 }
@@ -770,17 +775,15 @@ fn handle_describe_tool(
     tool_result_ok(req_id, &out, None, emit_structured)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_router_run(
-    req_id: Value,
-    args: &Map<String, Value>,
-    registry: &ToolRegistry,
-    ctx: &CallContext,
-    cancel: &CancellationToken,
-    emit_structured: bool,
-    progress_writer: Option<&SharedWriter>,
-    progress_token: Option<&Value>,
-) -> Value {
+fn handle_router_run(req_id: Value, args: &Map<String, Value>, env: &DispatchEnv<'_>) -> Value {
+    let &DispatchEnv {
+        registry,
+        ctx,
+        cancel,
+        emit_structured,
+        progress_writer,
+        progress_token,
+    } = env;
     let mut allowed = vec!["tool", "input", "left", "right", "options"];
     if ctx.sandbox.has_read_access() {
         allowed.push("file_path");

@@ -12,7 +12,7 @@ use serde_json::Value;
 fn run_tool(
     reg: &ToolRegistry,
     id: &str,
-    input: ToolInput,
+    input: &ToolInput,
     opts: &[(&str, OptionValue)],
 ) -> ferkit_core::ToolOutput {
     let tool = reg
@@ -22,7 +22,7 @@ fn run_tool(
     for (k, v) in opts {
         options.insert(*k, v.clone());
     }
-    tool.execute(&input, &options, &CancellationToken::new())
+    tool.execute(input, &options, &CancellationToken::new())
         .unwrap_or_else(|e| panic!("tool `{id}` failed: {e}"))
 }
 
@@ -119,7 +119,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let queried = run_tool(
         &reg,
         "json-path",
-        ToolInput::from_text(doc),
+        &ToolInput::from_text(doc),
         &[
             ("mode", opt_s("evaluate")),
             ("expression", opt_s("$.store.books[?(@.price < 30)].title")),
@@ -131,14 +131,14 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let paths = run_tool(
         &reg,
         "json-path",
-        ToolInput::from_text(doc),
+        &ToolInput::from_text(doc),
         &[("mode", opt_s("list-paths"))],
     );
     assert!(paths.text.contains("$.store.books[0].title"));
 
     // 2. json-repair: Python literals, single quotes, comments, trailing commas, unquoted keys
     let broken = "```json\n{\n  // comment\n  service: 'ferkit',\n  enabled: True,\n  empty: None,\n  items: [1, 2,],\n}\n```";
-    let repaired = run_tool(&reg, "json-repair", ToolInput::from_text(broken), &[]);
+    let repaired = run_tool(&reg, "json-repair", &ToolInput::from_text(broken), &[]);
     let repaired_val: Value = serde_json::from_str(&repaired.text).unwrap();
     assert_eq!(repaired_val["service"], "ferkit");
     assert_eq!(repaired_val["enabled"], true);
@@ -150,14 +150,14 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let flat = run_tool(
         &reg,
         "json-flatten",
-        ToolInput::from_text(nested),
+        &ToolInput::from_text(nested),
         &[("mode", opt_s("flatten")), ("flatten_arrays", opt_b(true))],
     );
     assert!(flat.text.contains("app.ports.1"));
     let unflat = run_tool(
         &reg,
         "json-flatten",
-        ToolInput::from_text(&flat.text),
+        &ToolInput::from_text(&flat.text),
         &[("mode", opt_s("unflatten"))],
     );
     let unflat_val: Value = serde_json::from_str(&unflat.text).unwrap();
@@ -166,7 +166,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let size_report = run_tool(
         &reg,
         "json-flatten",
-        ToolInput::from_text(nested),
+        &ToolInput::from_text(nested),
         &[("mode", opt_s("size-analyze"))],
     );
     assert!(size_report.text.contains("app"));
@@ -175,7 +175,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let patched = run_tool(
         &reg,
         "json-patch-apply",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"name":"ferkit","version":"0.1.0","tags":["cli"]}"#,
             r#"[{"op":"replace","path":"/version","value":"1.0.0"},{"op":"add","path":"/tags/-","value":"mcp"}]"#,
         ),
@@ -188,7 +188,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let merged = run_tool(
         &reg,
         "json-patch-apply",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"a":1,"b":{"c":2,"d":3}}"#,
             r#"{"b":{"c":20,"d":null},"e":true}"#,
         ),
@@ -204,14 +204,14 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let php_ser = run_tool(
         &reg,
         "php-serialize",
-        ToolInput::from_text(src_json),
+        &ToolInput::from_text(src_json),
         &[("mode", opt_s("json-to-serialize"))],
     );
     assert!(php_ser.text.starts_with("a:4:{"));
     let back_json = run_tool(
         &reg,
         "php-serialize",
-        ToolInput::from_text(&php_ser.text),
+        &ToolInput::from_text(&php_ser.text),
         &[("mode", opt_s("unserialize-to-json"))],
     );
     let back_val: Value = serde_json::from_str(&back_json.text).unwrap();
@@ -221,7 +221,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let php_arr = run_tool(
         &reg,
         "php-serialize",
-        ToolInput::from_text(src_json),
+        &ToolInput::from_text(src_json),
         &[("mode", opt_s("json-to-php-array"))],
     );
     assert!(php_arr.text.contains("'user' => 'alice'"));
@@ -234,7 +234,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let ios = run_tool(
         &reg,
         "i18n-convert",
-        ToolInput::from_text(android_xml),
+        &ToolInput::from_text(android_xml),
         &[("from", opt_s("android-xml")), ("to", opt_s("ios-strings"))],
     );
     assert!(ios.text.contains("\"app_name\" = \"FerKit\";"));
@@ -242,7 +242,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let po = run_tool(
         &reg,
         "i18n-convert",
-        ToolInput::from_text(&ios.text),
+        &ToolInput::from_text(&ios.text),
         &[("from", opt_s("ios-strings")), ("to", opt_s("po"))],
     );
     assert!(po.text.contains("msgid \"app_name\""));
@@ -251,7 +251,7 @@ fn data_pro_tools_cover_json_path_repair_flatten_patch_php_and_i18n() {
     let roundtrip = run_tool(
         &reg,
         "i18n-convert",
-        ToolInput::from_text(&po.text),
+        &ToolInput::from_text(&po.text),
         &[("from", opt_s("po")), ("to", opt_s("json"))],
     );
     let rt_val: Value = serde_json::from_str(&roundtrip.text).unwrap();
@@ -264,7 +264,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
 
     // 7. asn1-decode: decode a real DER SEQUENCE with INTEGER, OBJECT IDENTIFIER (rsaEncryption), UTF8String
     let der_hex = "30 1d 02 01 07 06 09 2a 86 48 86 f7 0d 01 01 01 0c 0d 48 65 6c 6c 6f 20 46 65 72 4b 69 74 21";
-    let asn1 = run_tool(&reg, "asn1-decode", ToolInput::from_text(der_hex), &[]);
+    let asn1 = run_tool(&reg, "asn1-decode", &ToolInput::from_text(der_hex), &[]);
     assert!(asn1.text.contains("SEQUENCE"));
     assert!(asn1.text.contains("1.2.840.113549.1.1.1"));
     assert!(asn1.text.contains("Hello FerKit!"));
@@ -273,7 +273,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let kg = run_tool(
         &reg,
         "keygen",
-        ToolInput::Empty,
+        &ToolInput::Empty,
         &[
             ("algorithm", opt_s("ed25519")),
             ("comment", opt_s("ci@ferkit")),
@@ -287,7 +287,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let inspected = run_tool(
         &reg,
         "ssh-key",
-        ToolInput::from_text(ssh_pub),
+        &ToolInput::from_text(ssh_pub),
         &[("mode", opt_s("inspect"))],
     );
     assert!(inspected.text.contains("SHA256:"));
@@ -297,7 +297,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let rfc4716 = run_tool(
         &reg,
         "ssh-key",
-        ToolInput::from_text(ssh_pub),
+        &ToolInput::from_text(ssh_pub),
         &[("mode", opt_s("rfc4716"))],
     );
     assert!(rfc4716.text.contains("---- BEGIN SSH2 PUBLIC KEY ----"));
@@ -307,13 +307,13 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let deflated = run_tool(
         &reg,
         "gzip-compress",
-        ToolInput::from_text(saml_xml),
+        &ToolInput::from_text(saml_xml),
         &[("format", opt_s("deflate")), ("encoding", opt_s("base64"))],
     );
     let saml = run_tool(
         &reg,
         "saml-decode",
-        ToolInput::from_text(format!("SAMLResponse={}", deflated.text.trim())),
+        &ToolInput::from_text(format!("SAMLResponse={}", deflated.text.trim())),
         &[("output", opt_s("summary-and-xml"))],
     );
     assert!(saml.text.contains("https://idp.example.com"));
@@ -323,7 +323,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let pkce_gen = run_tool(
         &reg,
         "oauth-pkce",
-        ToolInput::Empty,
+        &ToolInput::Empty,
         &[
             ("mode", opt_s("generate")),
             ("length", opt_i(64)),
@@ -343,7 +343,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let pkce_verify = run_tool(
         &reg,
         "oauth-pkce",
-        ToolInput::from_text(verifier),
+        &ToolInput::from_text(verifier),
         &[("mode", opt_s("verify")), ("challenge", opt_s(challenge))],
     );
     let verify_val: Value = serde_json::from_str(&pkce_verify.text).unwrap();
@@ -356,7 +356,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let scan_report = run_tool(
         &reg,
         "secret-scan",
-        ToolInput::from_text(&leak_sample),
+        &ToolInput::from_text(&leak_sample),
         &[("mode", opt_s("report"))],
     );
     assert!(scan_report.text.contains("AWS"));
@@ -365,7 +365,7 @@ fn crypto_pro_tools_cover_asn1_ssh_saml_pkce_and_secret_scan() {
     let redacted = run_tool(
         &reg,
         "secret-scan",
-        ToolInput::from_text(&leak_sample),
+        &ToolInput::from_text(&leak_sample),
         &[("mode", opt_s("redact"))],
     );
     assert!(!redacted.text.contains(&fake_aws));
@@ -381,14 +381,14 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let enc_varint = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("300"),
+        &ToolInput::from_text("300"),
         &[("mode", opt_s("varint-encode"))],
     );
     assert!(enc_varint.text.contains("AC02"));
     let enc_multi = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("300\n-42\n150000"),
+        &ToolInput::from_text("300\n-42\n150000"),
         &[("mode", opt_s("varint-encode"))],
     );
     assert!(enc_multi.text.contains("AC02"));
@@ -396,7 +396,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let dec_varint = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("ac 02"),
+        &ToolInput::from_text("ac 02"),
         &[("mode", opt_s("varint-decode"))],
     );
     assert!(dec_varint.text.contains("300"));
@@ -404,14 +404,14 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let b45_enc = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("AB"),
+        &ToolInput::from_text("AB"),
         &[("mode", opt_s("base45-encode"))],
     );
     assert_eq!(b45_enc.text.trim(), "BB8");
     let b45_dec = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("BB8"),
+        &ToolInput::from_text("BB8"),
         &[("mode", opt_s("base45-decode"))],
     );
     assert_eq!(b45_dec.text, "AB");
@@ -419,14 +419,14 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let rust_bytes = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("FerKit"),
+        &ToolInput::from_text("FerKit"),
         &[("mode", opt_s("to-rust-bytes"))],
     );
     assert!(rust_bytes.text.contains("0x46"));
     let back_text = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text(&rust_bytes.text),
+        &ToolInput::from_text(&rust_bytes.text),
         &[("mode", opt_s("bytes-to-text"))],
     );
     assert!(back_text.text.contains("FerKit"));
@@ -434,7 +434,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let data_uri = run_tool(
         &reg,
         "byte-codec",
-        ToolInput::from_text("data:text/plain;base64,RmVyS2l0"),
+        &ToolInput::from_text("data:text/plain;base64,RmVyS2l0"),
         &[("mode", opt_s("data-uri-inspect"))],
     );
     assert!(data_uri.text.contains("text/plain"));
@@ -445,7 +445,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let eml_out = run_tool(
         &reg,
         "email-inspect",
-        ToolInput::from_text(eml),
+        &ToolInput::from_text(eml),
         &[("mode", opt_s("parse-eml"))],
     );
     assert!(eml_out.text.contains("FerKit 测试"));
@@ -454,7 +454,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let norm = run_tool(
         &reg,
         "email-inspect",
-        ToolInput::from_text("Alice.Smith+newsletter@GoogleMail.COM"),
+        &ToolInput::from_text("Alice.Smith+newsletter@GoogleMail.COM"),
         &[("mode", opt_s("normalize-email"))],
     );
     assert!(norm.text.contains("alicesmith@gmail.com"));
@@ -464,7 +464,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let cookie_audit = run_tool(
         &reg,
         "cookie-parse",
-        ToolInput::from_text(set_cookie),
+        &ToolInput::from_text(set_cookie),
         &[("mode", opt_s("parse-set-cookie"))],
     );
     assert!(cookie_audit.text.contains("session_id"));
@@ -474,7 +474,7 @@ fn codec_pro_tools_cover_byte_codec_email_inspect_and_cookie_parse() {
     let built = run_tool(
         &reg,
         "cookie-parse",
-        ToolInput::from_text(r#"{"theme":"dark","lang":"zh-CN"}"#),
+        &ToolInput::from_text(r#"{"theme":"dark","lang":"zh-CN"}"#),
         &[("mode", opt_s("build-cookie"))],
     );
     assert!(built.text.contains("theme=dark"));
@@ -490,7 +490,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let sanitized = run_tool(
         &reg,
         "har-sanitize",
-        ToolInput::from_text(har),
+        &ToolInput::from_text(har),
         &[("mode", opt_s("sanitize")), ("strip_bodies", opt_b(true))],
     );
     assert!(!sanitized.text.contains("super-secret-jwt"));
@@ -500,7 +500,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let analyzed = run_tool(
         &reg,
         "har-sanitize",
-        ToolInput::from_text(har),
+        &ToolInput::from_text(har),
         &[("mode", opt_s("analyze"))],
     );
     assert!(analyzed.text.contains("api.example.com"));
@@ -509,7 +509,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let parsed_db = run_tool(
         &reg,
         "db-conn-str",
-        ToolInput::from_text("postgresql://admin:s3cr3t@db.internal:5432/prod?sslmode=require"),
+        &ToolInput::from_text("postgresql://admin:s3cr3t@db.internal:5432/prod?sslmode=require"),
         &[("mode", opt_s("parse")), ("mask_password", opt_b(true))],
     );
     assert!(!parsed_db.text.contains("s3cr3t"));
@@ -519,7 +519,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let built_db = run_tool(
         &reg,
         "db-conn-str",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             r#"{"scheme":"redis","username":"default","password":"pw","host":"127.0.0.1","port":6379,"database":"0"}"#,
         ),
         &[("mode", opt_s("build"))],
@@ -531,7 +531,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let spf = run_tool(
         &reg,
         "dns-records",
-        ToolInput::from_text("v=spf1 ip4:203.0.113.0/24 include:_spf.google.com -all"),
+        &ToolInput::from_text("v=spf1 ip4:203.0.113.0/24 include:_spf.google.com -all"),
         &[("mode", opt_s("parse-record"))],
     );
     assert!(spf.text.contains("SPF"));
@@ -540,7 +540,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let ptr = run_tool(
         &reg,
         "dns-records",
-        ToolInput::from_text("8.8.4.4"),
+        &ToolInput::from_text("8.8.4.4"),
         &[("mode", opt_s("ip-to-ptr"))],
     );
     assert!(ptr.text.contains("4.4.8.8.in-addr.arpa"));
@@ -548,7 +548,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let dmarc = run_tool(
         &reg,
         "dns-records",
-        ToolInput::from_text("domain=example.com\npolicy=reject\nrua=mailto:dmarc@example.com"),
+        &ToolInput::from_text("domain=example.com\npolicy=reject\nrua=mailto:dmarc@example.com"),
         &[("mode", opt_s("generate-dmarc"))],
     );
     assert!(dmarc.text.contains("v=DMARC1"));
@@ -558,7 +558,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let built_url = run_tool(
         &reg,
         "url-build",
-        ToolInput::from_text("b=hello world\na=1\nempty="),
+        &ToolInput::from_text("b=hello world\na=1\nempty="),
         &[
             ("base_url", opt_s("https://ferkit.dev/search")),
             ("sort_keys", opt_b(true)),
@@ -574,7 +574,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let split = run_tool(
         &reg,
         "ip-subnet-split",
-        ToolInput::from_text("10.0.0.0/24"),
+        &ToolInput::from_text("10.0.0.0/24"),
         &[("mode", opt_s("split")), ("new_prefix", opt_i(26))],
     );
     assert!(split.text.contains("10.0.0.0/26"));
@@ -583,7 +583,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let overlap = run_tool(
         &reg,
         "ip-subnet-split",
-        ToolInput::from_text("10.0.0.0/24\n10.0.0.128/25\n192.168.1.0/24"),
+        &ToolInput::from_text("10.0.0.0/24\n10.0.0.128/25\n192.168.1.0/24"),
         &[("mode", opt_s("check-overlaps"))],
     );
     assert!(overlap.text.contains("10.0.0.0/24"));
@@ -592,7 +592,7 @@ fn net_pro_tools_cover_har_db_conn_dns_url_build_and_subnet_split() {
     let contains = run_tool(
         &reg,
         "ip-subnet-split",
-        ToolInput::from_text("10.0.0.42\n172.16.0.1"),
+        &ToolInput::from_text("10.0.0.42\n172.16.0.1"),
         &[
             ("mode", opt_s("contains")),
             ("parent_cidr", opt_s("10.0.0.0/24")),
@@ -611,7 +611,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let sim = run_tool(
         &reg,
         "text-similarity",
-        ToolInput::from_pair("FerKit offline Rust toolbox", "FerKit offline Rust toolkit"),
+        &ToolInput::from_pair("FerKit offline Rust toolbox", "FerKit offline Rust toolkit"),
         &[],
     );
     assert!(sim.text.contains("Levenshtein"));
@@ -621,7 +621,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let glob = run_tool(
         &reg,
         "glob-test",
-        ToolInput::from_text("src/main.rs\nsrc/tools/mod.rs\ntarget/debug/ferkit\nREADME.md"),
+        &ToolInput::from_text("src/main.rs\nsrc/tools/mod.rs\ntarget/debug/ferkit\nREADME.md"),
         &[
             ("pattern", opt_s("src/**/*.rs")),
             ("only_matched", opt_b(true)),
@@ -636,7 +636,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let log_sum = run_tool(
         &reg,
         "log-parse",
-        ToolInput::from_text(nginx_logs),
+        &ToolInput::from_text(nginx_logs),
         &[("format", opt_s("nginx")), ("output", opt_s("summary"))],
     );
     assert!(log_sum.text.contains("200"));
@@ -645,7 +645,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let logfmt_rows = run_tool(
         &reg,
         "log-parse",
-        ToolInput::from_text("level=error service=auth msg=\"token expired\" latency_ms=42"),
+        &ToolInput::from_text("level=error service=auth msg=\"token expired\" latency_ms=42"),
         &[("format", opt_s("logfmt")), ("output", opt_s("json-rows"))],
     );
     let rows_val: Value = serde_json::from_str(&logfmt_rows.text).unwrap();
@@ -656,7 +656,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let pangu = run_tool(
         &reg,
         "cjk-text",
-        ToolInput::from_text("使用Rust开发112个离线工具"),
+        &ToolInput::from_text("使用Rust开发112个离线工具"),
         &[("mode", opt_s("pangu-spacing"))],
     );
     assert_eq!(pangu.text, "使用 Rust 开发 112 个离线工具");
@@ -664,7 +664,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let rmb = run_tool(
         &reg,
         "cjk-text",
-        ToolInput::from_text("12345.67"),
+        &ToolInput::from_text("12345.67"),
         &[("mode", opt_s("rmb-uppercase"))],
     );
     assert_eq!(rmb.text.trim(), "壹万贰仟叁佰肆拾伍元陆角柒分");
@@ -672,7 +672,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let half = run_tool(
         &reg,
         "cjk-text",
-        ToolInput::from_text("ＡＢＣ１２３　测试"),
+        &ToolInput::from_text("ＡＢＣ１２３　测试"),
         &[("mode", opt_s("to-halfwidth"))],
     );
     assert_eq!(half.text, "ABC123 测试");
@@ -680,7 +680,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let tc = run_tool(
         &reg,
         "cjk-text",
-        ToolInput::from_text("软件开发与网络数据"),
+        &ToolInput::from_text("软件开发与网络数据"),
         &[("mode", opt_s("sc-to-tc"))],
     );
     assert!(tc.text.contains("軟件開發"));
@@ -689,7 +689,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let tok = run_tool(
         &reg,
         "llm-token",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             "Hello world! 这是 FerKit 的离线 Token 估算器: fn main() { println!(\"ok\"); }",
         ),
         &[("mode", opt_s("estimate"))],
@@ -699,7 +699,7 @@ fn text_pro_tools_cover_similarity_glob_log_parse_cjk_and_llm_token() {
     let chunked = run_tool(
         &reg,
         "llm-token",
-        ToolInput::from_text("FerKit offline developer tool paragraph. ".repeat(30)),
+        &ToolInput::from_text("FerKit offline developer tool paragraph. ".repeat(30)),
         &[
             ("mode", opt_s("chunk")),
             ("max_tokens", opt_i(40)),
@@ -718,7 +718,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let bound = run_tool(
         &reg,
         "sql-bind",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "SELECT * FROM orders WHERE user_id = ? AND status = ? AND deleted = ?",
             "42(Long), paid(String), false(Boolean)",
         ),
@@ -732,7 +732,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let bumped = run_tool(
         &reg,
         "semver-tool",
-        ToolInput::from_text("v1.4.2-beta.1+build.9"),
+        &ToolInput::from_text("v1.4.2-beta.1+build.9"),
         &[("mode", opt_s("inspect-and-bump"))],
     );
     assert!(bumped.text.contains("2.0.0"));
@@ -741,7 +741,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let matched = run_tool(
         &reg,
         "semver-tool",
-        ToolInput::from_text("1.2.0\n1.9.3\n2.0.0\n0.9.5"),
+        &ToolInput::from_text("1.2.0\n1.9.3\n2.0.0\n0.9.5"),
         &[("mode", opt_s("match-range")), ("range", opt_s("^1.2.0"))],
     );
     assert!(matched.text.contains("1.2.0"));
@@ -752,7 +752,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let jsx = run_tool(
         &reg,
         "svg-jsx",
-        ToolInput::from_text(svg),
+        &ToolInput::from_text(svg),
         &[("mode", opt_s("to-jsx"))],
     );
     assert!(jsx.text.contains("className=\"icon\""));
@@ -762,7 +762,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let tsx = run_tool(
         &reg,
         "svg-jsx",
-        ToolInput::from_text(svg),
+        &ToolInput::from_text(svg),
         &[
             ("mode", opt_s("to-react-component")),
             ("component_name", opt_s("CheckIcon")),
@@ -773,7 +773,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let css_uri = run_tool(
         &reg,
         "svg-jsx",
-        ToolInput::from_text(svg),
+        &ToolInput::from_text(svg),
         &[("mode", opt_s("svg-to-css"))],
     );
     assert!(css_uri.text.contains("url(\"data:image/svg+xml,"));
@@ -782,7 +782,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let env_report = run_tool(
         &reg,
         "env-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "APP_ENV=staging\nAPI_SECRET=old-secret-999\nONLY_LEFT=1",
             "APP_ENV=production\nAPI_SECRET=new-secret-888\nONLY_RIGHT=2",
         ),
@@ -798,7 +798,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let tz = run_tool(
         &reg,
         "timezone-convert",
-        ToolInput::from_text("2026-07-01T12:00:00Z"),
+        &ToolInput::from_text("2026-07-01T12:00:00Z"),
         &[(
             "target_zones",
             opt_s("UTC, Asia/Shanghai, America/New_York, Asia/Tokyo"),
@@ -813,7 +813,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let dur = run_tool(
         &reg,
         "duration-sla",
-        ToolInput::from_text("PT1H30M"),
+        &ToolInput::from_text("PT1H30M"),
         &[("mode", opt_s("duration"))],
     );
     assert!(dur.text.contains("5400"));
@@ -821,7 +821,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let sla = run_tool(
         &reg,
         "duration-sla",
-        ToolInput::from_text("99.99%"),
+        &ToolInput::from_text("99.99%"),
         &[("mode", opt_s("sla-budget"))],
     );
     assert!(sla.text.contains("52m") || sla.text.contains("Yearly"));
@@ -829,7 +829,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let eta = run_tool(
         &reg,
         "duration-sla",
-        ToolInput::from_text("10GB @ 100Mbps"),
+        &ToolInput::from_text("10GB @ 100Mbps"),
         &[("mode", opt_s("bandwidth-eta"))],
     );
     assert!(eta.text.contains("eta_seconds"));
@@ -839,7 +839,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let gen_ics = run_tool(
         &reg,
         "ical-tool",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             "SUMMARY=FerKit Release\nDTSTART=2026-12-20 09:00\nDURATION=1h\nLOCATION=Online",
         ),
         &[("mode", opt_s("generate-ics"))],
@@ -850,7 +850,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let parsed_ics = run_tool(
         &reg,
         "ical-tool",
-        ToolInput::from_text(&gen_ics.text),
+        &ToolInput::from_text(&gen_ics.text),
         &[("mode", opt_s("parse-ics"))],
     );
     assert!(parsed_ics.text.contains("FerKit Release"));
@@ -858,7 +858,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let rrule = run_tool(
         &reg,
         "ical-tool",
-        ToolInput::from_text("FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"),
+        &ToolInput::from_text("FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE,FR"),
         &[
             ("mode", opt_s("expand-rrule")),
             ("occurrences", opt_i(5)),
@@ -872,7 +872,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let tree = run_tool(
         &reg,
         "ascii-tree",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             "crates/ferkit-core/src/lib.rs\ncrates/ferkit-cli/src/main.rs\nREADME.md",
         ),
         &[
@@ -887,7 +887,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let gi = run_tool(
         &reg,
         "gitignore-gen",
-        ToolInput::Empty,
+        &ToolInput::Empty,
         &[
             ("file_type", opt_s("gitignore")),
             ("stacks", opt_s("rust,node,macos")),
@@ -900,7 +900,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let di = run_tool(
         &reg,
         "gitignore-gen",
-        ToolInput::Empty,
+        &ToolInput::Empty,
         &[
             ("file_type", opt_s("dockerignore")),
             ("stacks", opt_s("rust,node")),
@@ -913,7 +913,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let html_meta = run_tool(
         &reg,
         "meta-tags",
-        ToolInput::from_text(meta_in),
+        &ToolInput::from_text(meta_in),
         &[("mode", opt_s("html-meta"))],
     );
     assert!(html_meta.text.contains("property=\"og:title\""));
@@ -922,7 +922,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let json_ld = run_tool(
         &reg,
         "meta-tags",
-        ToolInput::from_text(meta_in),
+        &ToolInput::from_text(meta_in),
         &[("mode", opt_s("json-ld"))],
     );
     assert!(json_ld.text.contains("application/ld+json"));
@@ -930,7 +930,7 @@ fn dev_time_and_gen_pro_tools_cover_remaining_10_tools() {
     let robots = run_tool(
         &reg,
         "meta-tags",
-        ToolInput::from_text("sitemap=https://ferkit.dev/sitemap.xml\ndisallow=/admin,/private"),
+        &ToolInput::from_text("sitemap=https://ferkit.dev/sitemap.xml\ndisallow=/admin,/private"),
         &[("mode", opt_s("robots-txt"))],
     );
     assert!(robots.text.contains("User-agent: *"));
@@ -945,7 +945,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let color = run_tool(
         &reg,
         "color-convert",
-        ToolInput::from_text("#2563EB"),
+        &ToolInput::from_text("#2563EB"),
         &[("compare_with", opt_s("#FFFFFF"))],
     );
     assert!(color.text.contains("oklch("));
@@ -960,7 +960,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let java = run_tool(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(sample_json),
+        &ToolInput::from_text(sample_json),
         &[("target", opt_s("java")), ("root_name", opt_s("ToolInfo"))],
     );
     assert!(java.text.contains("public record ToolInfo"));
@@ -968,7 +968,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let csharp = run_tool(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(sample_json),
+        &ToolInput::from_text(sample_json),
         &[
             ("target", opt_s("csharp")),
             ("root_name", opt_s("ToolInfo")),
@@ -979,7 +979,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let gql = run_tool(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(sample_json),
+        &ToolInput::from_text(sample_json),
         &[
             ("target", opt_s("graphql")),
             ("root_name", opt_s("ToolInfo")),
@@ -990,7 +990,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let proto = run_tool(
         &reg,
         "json-schema-gen",
-        ToolInput::from_text(sample_json),
+        &ToolInput::from_text(sample_json),
         &[
             ("target", opt_s("protobuf")),
             ("root_name", opt_s("ToolInfo")),
@@ -1006,7 +1006,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
         let out = run_tool(
             &reg,
             "cheatsheet",
-            ToolInput::Empty,
+            &ToolInput::Empty,
             &[("topic", opt_s(topic))],
         );
         assert!(
@@ -1020,7 +1020,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let sql_ins = run_tool(
         &reg,
         "table-convert",
-        ToolInput::from_text(csv),
+        &ToolInput::from_text(csv),
         &[
             ("from", opt_s("csv")),
             ("to", opt_s("sql-insert")),
@@ -1033,7 +1033,7 @@ fn upgraded_existing_tools_support_new_targets_topics_and_formats() {
     let transposed = run_tool(
         &reg,
         "table-convert",
-        ToolInput::from_text(csv),
+        &ToolInput::from_text(csv),
         &[
             ("from", opt_s("csv")),
             ("to", opt_s("csv")),
@@ -1086,7 +1086,7 @@ fn phase2_standard_crate_regressions() {
     let html = run_tool(
         &reg,
         "html-decode",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             "&rarr; &alpha; &CounterClockwiseContourIntegral; &#x1F680; &#128512; &amp;lt; &unknown;",
         ),
         &[],
@@ -1097,7 +1097,7 @@ fn phase2_standard_crate_regressions() {
     let qp = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text("Hello café = 100%\nline two"),
+        &ToolInput::from_text("Hello café = 100%\nline two"),
         &[("mode", opt_s("qp-encode"))],
     );
     assert!(qp.text.contains("=C3=A9"));
@@ -1106,7 +1106,7 @@ fn phase2_standard_crate_regressions() {
     let qp_back = run_tool(
         &reg,
         "punycode-qp",
-        ToolInput::from_text(&qp.text),
+        &ToolInput::from_text(&qp.text),
         &[("mode", opt_s("qp-decode"))],
     );
     assert_eq!(qp_back.text, "Hello café = 100%\r\nline two");
@@ -1115,14 +1115,14 @@ fn phase2_standard_crate_regressions() {
     let b58 = run_tool(
         &reg,
         "base-codec",
-        ToolInput::from_text("Hello World"),
+        &ToolInput::from_text("Hello World"),
         &[("encoding", opt_s("base58")), ("mode", opt_s("encode"))],
     );
     assert_eq!(b58.text, "JxF12TrwUP45BMd");
     let b58_dec = run_tool(
         &reg,
         "base-codec",
-        ToolInput::from_text(&b58.text),
+        &ToolInput::from_text(&b58.text),
         &[("encoding", opt_s("base58")), ("mode", opt_s("decode"))],
     );
     assert_eq!(b58_dec.text, "Hello World");
@@ -1130,7 +1130,7 @@ fn phase2_standard_crate_regressions() {
     let b58c = run_tool(
         &reg,
         "base-codec",
-        ToolInput::from_text("Hello World"),
+        &ToolInput::from_text("Hello World"),
         &[
             ("encoding", opt_s("base58check")),
             ("mode", opt_s("encode")),
@@ -1140,7 +1140,7 @@ fn phase2_standard_crate_regressions() {
     let b58c_dec = run_tool(
         &reg,
         "base-codec",
-        ToolInput::from_text(&b58c.text),
+        &ToolInput::from_text(&b58c.text),
         &[
             ("encoding", opt_s("base58check")),
             ("mode", opt_s("decode")),
@@ -1152,14 +1152,14 @@ fn phase2_standard_crate_regressions() {
         let encoded = run_tool(
             &reg,
             "base-codec",
-            ToolInput::from_text("FerKit2026"),
+            &ToolInput::from_text("FerKit2026"),
             &[("encoding", opt_s(encoding)), ("mode", opt_s("encode"))],
         );
         assert!(encoded.text.starts_with("bc1"));
         let decoded = run_tool(
             &reg,
             "base-codec",
-            ToolInput::from_text(&encoded.text),
+            &ToolInput::from_text(&encoded.text),
             &[("encoding", opt_s(encoding)), ("mode", opt_s("decode"))],
         );
         assert_eq!(decoded.text, "FerKit2026", "encoding={encoding}");
@@ -1174,7 +1174,7 @@ fn phase2_standard_crate_regressions() {
     let cookie = run_tool(
         &reg,
         "cookie-parse",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             "Set-Cookie: session_id=abc123; Domain=.example.com; Path=/; \
              Expires=Wed, 21 Oct 2026 07:28:00 GMT; Max-Age=3600; \
              Secure; HttpOnly; SameSite=lax",
@@ -1198,7 +1198,7 @@ fn phase2_standard_crate_regressions() {
     let parsed_cookie = run_tool(
         &reg,
         "cookie-parse",
-        ToolInput::from_text("Cookie: theme=dark; lang=zh-CN; token=a%20b"),
+        &ToolInput::from_text("Cookie: theme=dark; lang=zh-CN; token=a%20b"),
         &[("mode", opt_s("parse-cookie"))],
     );
     let parsed_cookie_json = parsed_cookie.structured.as_ref().unwrap();
@@ -1230,7 +1230,7 @@ fn phase2_standard_crate_regressions() {
     let mail = run_tool(
         &reg,
         "email-inspect",
-        ToolInput::from_text(eml),
+        &ToolInput::from_text(eml),
         &[("mode", opt_s("parse-eml"))],
     );
     let mail_json = mail.structured.as_ref().unwrap();
@@ -1324,7 +1324,7 @@ fn phase2_standard_crate_regressions() {
     let mut app1 = b"Exif\0\0".to_vec();
     app1.extend_from_slice(&tiff);
     let mut exif_jpeg = Vec::new();
-    exif_jpeg.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE1]);
+    exif_jpeg.extend_from_slice(&[0xff, 0xd8, 0xff, 0xe1]);
     exif_jpeg.extend_from_slice(&((app1.len() + 2) as u16).to_be_bytes());
     exif_jpeg.extend_from_slice(&app1);
     exif_jpeg.extend_from_slice(&base_jpeg[2..]);
@@ -1335,7 +1335,7 @@ fn phase2_standard_crate_regressions() {
     let inspected = run_tool(
         &reg,
         "image-inspect",
-        ToolInput::from_text(exif_uri),
+        &ToolInput::from_text(exif_uri),
         &[("mode", opt_s("inspect"))],
     );
     let data = inspected.structured.as_ref().unwrap();
@@ -1370,7 +1370,7 @@ fn phase2_standard_crate_regressions() {
     let clean_out = run_tool(
         &reg,
         "image-inspect",
-        ToolInput::from_text(clean_uri),
+        &ToolInput::from_text(clean_uri),
         &[("mode", opt_s("inspect"))],
     );
     let clean_data = clean_out.structured.as_ref().unwrap();

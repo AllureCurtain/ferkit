@@ -132,7 +132,7 @@ pub fn parse_file_doc_preview(
 }
 
 pub fn render_file_doc_preview(
-    props: FileDocViewProps<'_>,
+    props: &FileDocViewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
     match props.preview {
@@ -1061,7 +1061,7 @@ fn render_duplicate_groups(
         let group_saved = format_bytes_u64(group.reclaimable_bytes);
         let file_count = group.files.len();
 
-        let key_for_click = group_key.clone();
+        let key_for_click = group_key;
         let mut card = v_flex()
             .w_full()
             .rounded(px(8.0))
@@ -1344,7 +1344,7 @@ fn render_pdf_pages(
                         .bg(gpui_kit::white())
                         .shadow_sm()
                         .child(
-                            img(slide.render_image.clone())
+                            img(Arc::clone(&slide.render_image))
                                 .w(px(fit_w))
                                 .h(px(fit_h))
                                 .object_fit(ObjectFit::Contain),

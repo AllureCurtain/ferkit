@@ -178,7 +178,7 @@ impl Tool for TableConvertTool {
         };
 
         if transpose {
-            table = transpose_table(table);
+            table = transpose_table(&table);
         }
 
         cancel.check()?;
@@ -399,31 +399,31 @@ fn parse_markdown_table(raw: &str) -> ToolResult<TableData> {
 fn char_display_width(c: char) -> usize {
     let cp = c as u32;
     if c.is_control()
-        || (0x0300..=0x036F).contains(&cp)
-        || (0x1AB0..=0x1AFF).contains(&cp)
-        || (0x1DC0..=0x1DFF).contains(&cp)
-        || (0x20D0..=0x20FF).contains(&cp)
-        || (0xFE20..=0xFE2F).contains(&cp)
-        || cp == 0x200D
-        || (0xFE00..=0xFE0F).contains(&cp)
+        || (0x0300..=0x036f).contains(&cp)
+        || (0x1ab0..=0x1aff).contains(&cp)
+        || (0x1dc0..=0x1dff).contains(&cp)
+        || (0x20d0..=0x20ff).contains(&cp)
+        || (0xfe20..=0xfe2f).contains(&cp)
+        || cp == 0x200d
+        || (0xfe00..=0xfe0f).contains(&cp)
     {
         return 0;
     }
-    if (0x1100..=0x115F).contains(&cp)
-        || (0x2329..=0x232A).contains(&cp)
-        || (0x2E80..=0x303E).contains(&cp)
-        || (0x3040..=0x33FF).contains(&cp)
-        || (0x3400..=0x4DBF).contains(&cp)
-        || (0x4E00..=0xA4CF).contains(&cp)
-        || (0xA960..=0xA97F).contains(&cp)
-        || (0xAC00..=0xD7A3).contains(&cp)
-        || (0xF900..=0xFAFF).contains(&cp)
-        || (0xFE10..=0xFE19).contains(&cp)
-        || (0xFE30..=0xFE6F).contains(&cp)
-        || (0xFF00..=0xFF60).contains(&cp)
-        || (0xFFE0..=0xFFE6).contains(&cp)
-        || (0x1F300..=0x1FAFF).contains(&cp)
-        || (0x20000..=0x3FFFD).contains(&cp)
+    if (0x1100..=0x115f).contains(&cp)
+        || (0x2329..=0x232a).contains(&cp)
+        || (0x2e80..=0x303e).contains(&cp)
+        || (0x3040..=0x33ff).contains(&cp)
+        || (0x3400..=0x4dbf).contains(&cp)
+        || (0x4e00..=0xa4cf).contains(&cp)
+        || (0xa960..=0xa97f).contains(&cp)
+        || (0xac00..=0xd7a3).contains(&cp)
+        || (0xf900..=0xfaff).contains(&cp)
+        || (0xfe10..=0xfe19).contains(&cp)
+        || (0xfe30..=0xfe6f).contains(&cp)
+        || (0xff00..=0xff60).contains(&cp)
+        || (0xffe0..=0xffe6).contains(&cp)
+        || (0x1f300..=0x1faff).contains(&cp)
+        || (0x20000..=0x3fffd).contains(&cp)
     {
         return 2;
     }
@@ -560,7 +560,7 @@ fn render_html(table: &TableData) -> String {
     out
 }
 
-fn transpose_table(table: TableData) -> TableData {
+fn transpose_table(table: &TableData) -> TableData {
     let mut new_headers = Vec::with_capacity(table.rows.len() + 1);
     new_headers.push("field".to_owned());
     for i in 0..table.rows.len() {

@@ -15,15 +15,15 @@ fn registry() -> &'static ToolRegistry {
     REG.get_or_init(ToolRegistry::with_builtin_tools)
 }
 
-fn run(id: &str, input: ToolInput, opts: &[(&str, &str)]) -> ToolResult<ToolOutput> {
+fn run(id: &str, input: &ToolInput, opts: &[(&str, &str)]) -> ToolResult<ToolOutput> {
     let tool = registry()
         .get(id)
         .unwrap_or_else(|| panic!("tool `{id}` missing"));
     let parsed = ToolOptions::from_pairs(&tool.options_schema(), opts.iter().copied())?;
-    tool.execute(&input, &parsed, &CancellationToken::new())
+    tool.execute(input, &parsed, &CancellationToken::new())
 }
 
-fn run_ok(id: &str, input: ToolInput, opts: &[(&str, &str)]) -> ToolOutput {
+fn run_ok(id: &str, input: &ToolInput, opts: &[(&str, &str)]) -> ToolOutput {
     run(id, input, opts).unwrap_or_else(|e| panic!("`{id}` failed: {e}"))
 }
 
@@ -37,7 +37,7 @@ fn code_format_js_ast_and_css_malva() {
     let js_src = "export const calc=(items)=>{const re=/[a-z]+/gi;return items.map(x=>`${x}:${re.test(x)}`);};";
     let pretty = run_ok(
         "code-format",
-        ToolInput::from_text(js_src),
+        &ToolInput::from_text(js_src),
         &[("language", "js"), ("mode", "pretty"), ("indent", "2")],
     );
     assert!(
@@ -50,7 +50,7 @@ fn code_format_js_ast_and_css_malva() {
 
     let minified = run_ok(
         "code-format",
-        ToolInput::from_text(&pretty.text),
+        &ToolInput::from_text(&pretty.text),
         &[("language", "js"), ("mode", "minify")],
     );
     assert!(minified.text.len() < pretty.text.len());
@@ -60,7 +60,7 @@ fn code_format_js_ast_and_css_malva() {
     let asi = "let a = 1\nlet b = 2\nfunction f() {\n  return\n  a + b\n}\n";
     let asi_min = run_ok(
         "code-format",
-        ToolInput::from_text(asi),
+        &ToolInput::from_text(asi),
         &[("language", "js"), ("mode", "minify")],
     );
     assert!(asi_min.text.contains("let a=1\nlet b=2"));
@@ -71,7 +71,7 @@ fn code_format_js_ast_and_css_malva() {
         ".card{display:flex;gap:12px;color:#fff;}@media (min-width:600px){.card{padding:16px;}}";
     let css_pretty = run_ok(
         "code-format",
-        ToolInput::from_text(css_src),
+        &ToolInput::from_text(css_src),
         &[("language", "css"), ("mode", "pretty"), ("indent", "2")],
     );
     assert!(css_pretty.text.contains("display: flex;"));
@@ -100,7 +100,7 @@ fn code_format_js_ast_and_css_malva() {
     for (src, expected_lang) in cases {
         let out = run_ok(
             "code-format",
-            ToolInput::from_text(src),
+            &ToolInput::from_text(src),
             &[("language", "auto"), ("mode", "pretty")],
         );
         let meta = out.structured.as_ref().expect("structured metadata");
@@ -141,7 +141,7 @@ fn image_compress_png_optimal_color_types_and_target_bytes() {
     let opaque_png = encode_rgba_png(&opaque_color);
     let out_rgb = run_ok(
         "image-compress",
-        ToolInput::Bytes(opaque_png),
+        &ToolInput::Bytes(opaque_png),
         &[("format", "png"), ("quality", "100")],
     );
     let meta_rgb = out_rgb.structured.as_ref().expect("structured");
@@ -157,7 +157,7 @@ fn image_compress_png_optimal_color_types_and_target_bytes() {
     });
     let out_l8 = run_ok(
         "image-compress",
-        ToolInput::Bytes(encode_rgba_png(&opaque_gray)),
+        &ToolInput::Bytes(encode_rgba_png(&opaque_gray)),
         &[("format", "png"), ("quality", "100")],
     );
     assert_eq!(out_l8.structured.as_ref().unwrap()["color_type"], "l8");
@@ -171,7 +171,7 @@ fn image_compress_png_optimal_color_types_and_target_bytes() {
     });
     let out_la8 = run_ok(
         "image-compress",
-        ToolInput::Bytes(encode_rgba_png(&alpha_gray)),
+        &ToolInput::Bytes(encode_rgba_png(&alpha_gray)),
         &[("format", "png"), ("quality", "100")],
     );
     assert_eq!(out_la8.structured.as_ref().unwrap()["color_type"], "la8");
@@ -184,16 +184,16 @@ fn image_compress_png_optimal_color_types_and_target_bytes() {
             .wrapping_add(y.wrapping_mul(668_265_263));
         let h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
         image::Rgba([
-            (h & 0xFF) as u8,
-            ((h >> 8) & 0xFF) as u8,
-            ((h >> 16) & 0xFF) as u8,
+            (h & 0xff) as u8,
+            ((h >> 8) & 0xff) as u8,
+            ((h >> 16) & 0xff) as u8,
             255,
         ])
     });
     let noisy_png = encode_rgba_png(&noisy);
     let lossless = run_ok(
         "image-compress",
-        ToolInput::Bytes(noisy_png.clone()),
+        &ToolInput::Bytes(noisy_png.clone()),
         &[("format", "png"), ("quality", "100")],
     );
     let lossless_len = lossless.binary.as_ref().unwrap().bytes.len();
@@ -201,7 +201,7 @@ fn image_compress_png_optimal_color_types_and_target_bytes() {
     let target_str = target.to_string();
     let compressed = run_ok(
         "image-compress",
-        ToolInput::Bytes(noisy_png),
+        &ToolInput::Bytes(noisy_png),
         &[
             ("format", "png"),
             ("quality", "95"),
@@ -241,7 +241,7 @@ fn svg_optimize_strips_defaults_normalizes_ws_and_drops_empty_groups() {
         <text id="label">Keep   spaces</text>
         <style>.hero { fill: url(#grad1); }</style>
     </svg>"##;
-    let out = run_ok("svg-optimize", ToolInput::from_text(raw), &[]);
+    let out = run_ok("svg-optimize", &ToolInput::from_text(raw), &[]);
     let svg = &out.text;
     assert!(
         !svg.contains("version=\"1.1\""),
@@ -316,10 +316,10 @@ fn archive_inspect_supports_tar_zst_and_blocks_bombs() {
     }
     let tar_bytes = tar_builder.into_inner().expect("finish tar");
     let zst_bytes = zstd::stream::encode_all(Cursor::new(&tar_bytes), 3).expect("encode zstd");
-    assert!(zst_bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]));
+    assert!(zst_bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]));
 
     // Inspect
-    let inspected = run_ok("archive-inspect", ToolInput::Bytes(zst_bytes.clone()), &[]);
+    let inspected = run_ok("archive-inspect", &ToolInput::Bytes(zst_bytes.clone()), &[]);
     let meta = inspected.structured.as_ref().expect("structured");
     assert_eq!(meta["format"], "tar.zst");
     assert_eq!(meta["entry_count"], 2);
@@ -327,7 +327,7 @@ fn archive_inspect_supports_tar_zst_and_blocks_bombs() {
     // Extract single file
     let extracted = run_ok(
         "archive-inspect",
-        ToolInput::Bytes(zst_bytes),
+        &ToolInput::Bytes(zst_bytes),
         &[("extract", r#"["docs/readme.txt"]"#)],
     );
     let zip_bytes = &extracted.binary.as_ref().expect("extracted zip").bytes;
@@ -356,7 +356,7 @@ fn archive_inspect_supports_tar_zst_and_blocks_bombs() {
     }
     let bomb_zst = encoder.finish().expect("finish bomb zstd");
     assert!(
-        run("archive-inspect", ToolInput::Bytes(bomb_zst), &[]).is_err(),
+        run("archive-inspect", &ToolInput::Bytes(bomb_zst), &[]).is_err(),
         "archive-inspect must reject >128 MiB tar.zst bomb"
     );
 }
@@ -395,14 +395,14 @@ line"""
 "#;
     let py_eq = run_ok(
         "code-diff",
-        ToolInput::from_pair(py_left, py_right),
+        &ToolInput::from_pair(py_left, py_right),
         &[("language", "python"), ("ignore_comments", "true")],
     );
     assert_eq!(py_eq.structured.as_ref().unwrap()["equal"], true);
 
     let py_with_comments = run_ok(
         "code-diff",
-        ToolInput::from_pair(py_left, py_right),
+        &ToolInput::from_pair(py_left, py_right),
         &[("language", "python"), ("ignore_comments", "false")],
     );
     assert_eq!(
@@ -413,13 +413,13 @@ line"""
     // Python: unbalanced delimiter rejected in error mode, falls back in text mode
     assert!(run(
         "code-diff",
-        ToolInput::from_pair("def f(x:\n    return x", "def f(x):\n    return x"),
+        &ToolInput::from_pair("def f(x:\n    return x", "def f(x):\n    return x"),
         &[("language", "python"), ("fallback", "error")],
     )
     .is_err());
     let py_fb = run_ok(
         "code-diff",
-        ToolInput::from_pair("def f(x:\n    return x", "def f(x):\n    return x"),
+        &ToolInput::from_pair("def f(x:\n    return x", "def f(x):\n    return x"),
         &[("language", "python"), ("fallback", "text")],
     );
     assert!(py_fb.text.starts_with("Text fallback:"));
@@ -451,14 +451,14 @@ world`
 "#;
     let go_eq = run_ok(
         "code-diff",
-        ToolInput::from_pair(go_left, go_right),
+        &ToolInput::from_pair(go_left, go_right),
         &[("language", "go"), ("ignore_comments", "true")],
     );
     assert_eq!(go_eq.structured.as_ref().unwrap()["equal"], true);
 
     let go_changed = run_ok(
         "code-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             "package main\nfunc f() int { return 1 }",
             "package main\nfunc f() int { return 2 }",
         ),
@@ -467,7 +467,7 @@ world`
     assert_eq!(go_changed.structured.as_ref().unwrap()["equal"], false);
     assert!(run(
         "code-diff",
-        ToolInput::from_pair("package main\nfunc f() {", "package main\nfunc f() {}"),
+        &ToolInput::from_pair("package main\nfunc f() {", "package main\nfunc f() {}"),
         &[("language", "go"), ("fallback", "error")],
     )
     .is_err());
@@ -521,13 +521,13 @@ fn updated_162_tool_samples_and_expanded_cjk_phrases() {
         for (sc, tc) in phrase_cases {
             let to_tc = run_ok(
                 "cjk-text",
-                ToolInput::from_text(sc),
+                &ToolInput::from_text(sc),
                 &[("mode", "sc-to-tc")],
             );
             assert_eq!(to_tc.text, tc, "sc-to-tc failed for {sc}");
             let to_sc = run_ok(
                 "cjk-text",
-                ToolInput::from_text(tc),
+                &ToolInput::from_text(tc),
                 &[("mode", "tc-to-sc")],
             );
             assert_eq!(to_sc.text, sc, "tc-to-sc failed for {tc}");

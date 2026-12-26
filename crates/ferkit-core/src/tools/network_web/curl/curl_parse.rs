@@ -1,9 +1,10 @@
-//! cURL Command Parser & `fetch()` Converter (`curl-parse`).
+//! cURL command tokenizer, parser, and built-in code generators.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Map, Value};
 
+use super::generators;
 use crate::cancel::CancellationToken;
 use crate::error::{ToolError, ToolResult};
 use crate::schema::{OptionSpec, ToolOptions};
@@ -11,7 +12,6 @@ use crate::tool::{Confidence, Tool, ToolCategory, ToolInput, ToolOutput, ToolSam
 
 /// Parses shell `curl` commands into structured JSON or JavaScript/TypeScript `fetch()` snippets.
 pub struct CurlParseTool;
-mod generators;
 
 impl Tool for CurlParseTool {
     fn id(&self) -> &'static str {
@@ -338,7 +338,8 @@ impl Tool for CurlParseTool {
                                 }
                                 break;
                             }
-                            // Short flags taking a value that we intentionally skip without mistaking as URL
+                            // Short flags taking a value that we intentionally skip without
+                            // mistaking as URL.
                             'o' | 'x' | 'U' | 'm' | 'c' | 'D' | 'w' | 'T' | 'E' | 'r' | 'K'
                             | 'Y' | 'y' | 'z' => {
                                 let _ = take_short_val(&mut consumed_next);
@@ -454,7 +455,7 @@ impl Tool for CurlParseTool {
     }
 }
 
-fn flatten_headers(headers: &Map<String, Value>) -> Vec<(String, String)> {
+pub(super) fn flatten_headers(headers: &Map<String, Value>) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (k, v) in headers {
         match v {

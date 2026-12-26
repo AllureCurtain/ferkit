@@ -1,4 +1,7 @@
-use super::*;
+use serde_json::{json, Map, Value};
+
+use super::curl_parse::flatten_headers;
+use crate::error::{ToolError, ToolResult};
 
 fn literal(target: &str, s: &str) -> String {
     let text = json!(s).to_string();

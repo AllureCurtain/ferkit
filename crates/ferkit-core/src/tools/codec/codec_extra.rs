@@ -349,7 +349,7 @@ impl Tool for UnicodeUnescapeTool {
                     let hex_str: String = chars[i + 2..i + 6].iter().collect();
                     if let Ok(u1) = u16::from_str_radix(&hex_str, 16) {
                         // Check UTF-16 high/low surrogate pair
-                        if (0xD800..=0xDBFF).contains(&u1)
+                        if (0xd800..=0xdbff).contains(&u1)
                             && i + 12 <= chars.len()
                             && chars[i + 6] == '\\'
                             && chars[i + 7] == 'u'
@@ -589,9 +589,9 @@ impl Tool for GzipDecompressTool {
     }
 
     fn detect_bytes(&self, header: &[u8]) -> Confidence {
-        if header.starts_with(&[0x1F, 0x8B]) {
+        if header.starts_with(&[0x1f, 0x8b]) {
             Confidence::new(0.88)
-        } else if header.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        } else if header.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
             Confidence::new(0.86)
         } else {
             Confidence::NONE
@@ -694,9 +694,9 @@ impl Tool for GzipDecompressTool {
 }
 
 fn has_known_compression_magic(b: &[u8]) -> bool {
-    b.starts_with(&[0x1F, 0x8B])
+    b.starts_with(&[0x1f, 0x8b])
         || b.first() == Some(&0x78)
-        || b.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || b.starts_with(&[0x28, 0xb5, 0x2f, 0xfd])
 }
 
 fn decode_compressed_candidates(compact: &str, encoding: &str) -> ToolResult<Vec<Vec<u8>>> {
@@ -782,10 +782,10 @@ fn decompress_bounded(
     cancel: &CancellationToken,
 ) -> ToolResult<Vec<u8>> {
     if format == "auto" {
-        if bytes.starts_with(&[0x1F, 0x8B]) {
+        if bytes.starts_with(&[0x1f, 0x8b]) {
             return read_bounded(GzDecoder::new(bytes), "gzip", max_bytes, cancel);
         }
-        if bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        if bytes.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
             let dec = zstd::stream::Decoder::new(bytes)
                 .map_err(|e| ToolError::InvalidInput(format!("zstd header error: {e}")))?;
             return read_bounded(dec, "zstd", max_bytes, cancel);

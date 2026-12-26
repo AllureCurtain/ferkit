@@ -1,11 +1,15 @@
+//! Streaming converter between NDJSON / JSON Lines and JSON arrays.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
 use crate::{Confidence, OptionValue};
 use serde::de::{Deserializer, SeqAccess, Visitor};
-use serde_json::{json, value::RawValue};
+use serde_json::json;
+use serde_json::value::RawValue;
 
+/// Tool for converting between NDJSON/JSONL streams and JSON arrays with per-line diagnostics.
 pub struct JsonlConvertTool;
 
 impl Tool for JsonlConvertTool {
@@ -133,8 +137,8 @@ impl Tool for JsonlConvertTool {
                 match serde_json::from_slice::<&RawValue>(bytes) {
                     Ok(value) => {
                         if records > 0 {
-                            out.push(',')
-                        };
+                            out.push(',');
+                        }
                         out.push_str(value.get());
                         records += 1;
                     }

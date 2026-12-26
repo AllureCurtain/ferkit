@@ -1,3 +1,5 @@
+//! Streaming binary file comparison tool.
+
 use crate::BinarySource;
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
@@ -7,6 +9,7 @@ use serde_json::json;
 use std::fmt::Write;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
+/// Streams two binary inputs and locates contiguous differing byte ranges.
 pub struct FileCompareTool;
 
 impl Tool for FileCompareTool {
@@ -195,7 +198,7 @@ impl Tool for FileCompareTool {
 
 trait Reader: Read + Seek {}
 impl<T: Read + Seek> Reader for T {}
-fn io_error(e: std::io::Error) -> ToolError {
+fn io_error(e: impl std::fmt::Display) -> ToolError {
     ToolError::Execution(e.to_string())
 }
 fn open(source: &BinarySource, offset: u64) -> ToolResult<(Box<dyn Reader + '_>, u64)> {

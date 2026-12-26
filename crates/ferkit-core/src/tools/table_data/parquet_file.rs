@@ -1,4 +1,6 @@
-use super::*;
+use super::rows::{self, columns};
+use super::table_tool::{file_data, invalid, report};
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult, ToolSample};
 use parquet::basic::{ConvertedType, LogicalType, Repetition, TimeUnit, Type as PhysicalType};
 use parquet::data_type::{ByteArray, ByteArrayType, Decimal, Int32Type};
 use parquet::file::properties::WriterProperties;
@@ -6,10 +8,12 @@ use parquet::file::reader::{ChunkReader, FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::record::Field;
 use parquet::schema::types::{Type, TypePtr};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub(super) fn sample() -> Option<ToolSample> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
     let id_col = Type::primitive_type_builder("id", PhysicalType::INT32)
         .with_repetition(Repetition::REQUIRED)
         .build()
@@ -400,7 +404,7 @@ fn decode_be_signed_i128(bytes: &[u8]) -> Option<i128> {
     if bytes.is_empty() || bytes.len() > 16 {
         return None;
     }
-    let fill = if bytes[0] & 0x80 != 0 { 0xFF } else { 0x00 };
+    let fill = if bytes[0] & 0x80 != 0 { 0xff } else { 0x00 };
     let mut buf = [fill; 16];
     buf[16 - bytes.len()..].copy_from_slice(bytes);
     Some(i128::from_be_bytes(buf))

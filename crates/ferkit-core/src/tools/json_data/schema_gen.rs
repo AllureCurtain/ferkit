@@ -186,7 +186,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("rust-serde", &root_name, code)
+                finish_codegen("rust-serde", &root_name, &code)
             }
             "typescript" => {
                 let mut defs = Vec::new();
@@ -199,7 +199,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("typescript", &root_name, code)
+                finish_codegen("typescript", &root_name, &code)
             }
             "go-struct" => {
                 let mut defs = Vec::new();
@@ -212,7 +212,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("go-struct", &root_name, code)
+                finish_codegen("go-struct", &root_name, &code)
             }
             "python-pydantic" => {
                 let mut defs = Vec::new();
@@ -229,7 +229,7 @@ impl Tool for JsonSchemaGenTool {
                 if !is_root_obj {
                     code.push_str(&format!("{root_name} = {root_ty}\n"));
                 }
-                finish_codegen("python-pydantic", &root_name, code)
+                finish_codegen("python-pydantic", &root_name, &code)
             }
             "zod" => {
                 let mut defs = Vec::new();
@@ -248,11 +248,11 @@ impl Tool for JsonSchemaGenTool {
                 code.push_str(&format!(
                     "export type {root_name} = z.infer<typeof {root_name}Schema>;\n"
                 ));
-                finish_codegen("zod", &root_name, code)
+                finish_codegen("zod", &root_name, &code)
             }
             "sql-ddl" => {
                 let code = emit_sql_ddl(&inferred, &root_name, cancel)?;
-                finish_codegen("sql-ddl", &root_name, code)
+                finish_codegen("sql-ddl", &root_name, &code)
             }
             "kotlin" => {
                 let mut defs = Vec::new();
@@ -268,7 +268,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("kotlin", &root_name, code)
+                finish_codegen("kotlin", &root_name, &code)
             }
             "java" => {
                 let mut defs = Vec::new();
@@ -284,7 +284,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("java", &root_name, code)
+                finish_codegen("java", &root_name, &code)
             }
             "csharp" => {
                 let mut defs = Vec::new();
@@ -300,7 +300,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("csharp", &root_name, code)
+                finish_codegen("csharp", &root_name, &code)
             }
             "graphql" => {
                 let mut defs = Vec::new();
@@ -314,7 +314,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("graphql", &root_name, code)
+                finish_codegen("graphql", &root_name, &code)
             }
             "protobuf" => {
                 let mut defs = Vec::new();
@@ -328,7 +328,7 @@ impl Tool for JsonSchemaGenTool {
                     code.push_str(def);
                     code.push('\n');
                 }
-                finish_codegen("protobuf", &root_name, code)
+                finish_codegen("protobuf", &root_name, &code)
             }
             other => Err(ToolError::InvalidOption {
                 key: "target".to_owned(),
@@ -338,7 +338,7 @@ impl Tool for JsonSchemaGenTool {
     }
 }
 
-fn finish_codegen(target: &str, root_name: &str, code: String) -> ToolResult<ToolOutput> {
+fn finish_codegen(target: &str, root_name: &str, code: &str) -> ToolResult<ToolOutput> {
     let trimmed = code.trim_end().to_owned();
     let structured = json!({ "target": target, "root": root_name, "code": trimmed });
     Ok(ToolOutput::with_structured(trimmed, structured))

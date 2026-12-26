@@ -1,11 +1,13 @@
+//! Offline SQL dialect transpiler between MySQL, PostgreSQL, and SQLite.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
-use sqlglot_rust::{
-    dialects::transform, generate_checked, parse_statements_with_comments, Dialect,
-};
+use sqlglot_rust::dialects::transform;
+use sqlglot_rust::{generate_checked, parse_statements_with_comments, Dialect};
 
+/// Tool for transpiling and re-parsing SQL statements across MySQL, PostgreSQL, and SQLite.
 pub struct SqlTranspileTool;
 
 impl Tool for SqlTranspileTool {

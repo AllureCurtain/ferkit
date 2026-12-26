@@ -4,12 +4,12 @@ use ferkit_core::{
 use lopdf::{dictionary, Document, Object, Stream};
 use serde_json::{json, Value};
 
-fn run(id: &str, input: ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
+fn run(id: &str, input: &ToolInput, options: &[(&str, &str)]) -> ToolResult<ToolOutput> {
     let tool = ToolRegistry::with_builtin_tools()
         .get(id)
         .unwrap_or_else(|| panic!("missing builtin tool `{id}`"));
     let opts = ToolOptions::from_pairs(&tool.options_schema(), options.iter().copied())?;
-    tool.execute(&input, &opts, &CancellationToken::new())
+    tool.execute(input, &opts, &CancellationToken::new())
 }
 
 fn synthetic_uri(scheme: &str, rest: &str) -> String {
@@ -60,7 +60,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     let intl = run(
         "phone-format",
-        input.clone(),
+        &input,
         &[("region", "GB"), ("format", "international")],
     )
     .unwrap();
@@ -73,7 +73,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     let national = run(
         "phone-format",
-        input.clone(),
+        &input,
         &[("region", "GB"), ("format", "national")],
     )
     .unwrap();
@@ -82,7 +82,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     let e164 = run(
         "phone-format",
-        input.clone(),
+        &input,
         &[("region", "GB"), ("format", "e164")],
     )
     .unwrap();
@@ -90,7 +90,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     let rfc = run(
         "phone-format",
-        input.clone(),
+        &input,
         &[("region", "GB"), ("format", "rfc3966")],
     )
     .unwrap();
@@ -99,7 +99,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     let as_json = run(
         "phone-format",
-        input,
+        &input,
         &[("region", "GB"), ("format", "json")],
     )
     .unwrap();
@@ -110,13 +110,13 @@ fn phone_format_uk_formats_extension_and_invalid() {
 
     assert!(run(
         "phone-format",
-        ToolInput::from_text("not-a-phone"),
+        &ToolInput::from_text("not-a-phone"),
         &[("region", "GB")]
     )
     .is_err());
     assert!(run(
         "phone-format",
-        ToolInput::from_text(""),
+        &ToolInput::from_text(""),
         &[("region", "GB")]
     )
     .is_err());
@@ -126,7 +126,7 @@ fn phone_format_uk_formats_extension_and_invalid() {
 fn keycode_info_events_modifiers_special_keys_and_errors() {
     let down = run(
         "keycode-info",
-        ToolInput::from_text(
+        &ToolInput::from_text(
             r#"{"kind":"down","key":"k","modifiers":["shift","cmd","ctrl","alt","control","option","super"],"repeat":true}"#,
         ),
         &[],
@@ -142,7 +142,7 @@ fn keycode_info_events_modifiers_special_keys_and_errors() {
 
     let up = run(
         "keycode-info",
-        ToolInput::from_text(r#"{"kind":"up","key":"a"}"#),
+        &ToolInput::from_text(r#"{"kind":"up","key":"a"}"#),
         &[],
     )
     .unwrap()
@@ -162,7 +162,7 @@ fn keycode_info_events_modifiers_special_keys_and_errors() {
         ("return", "Enter"),
     ] {
         let payload = json!({"kind": "down", "key": raw_key}).to_string();
-        let out = run("keycode-info", ToolInput::from_text(payload), &[])
+        let out = run("keycode-info", &ToolInput::from_text(payload), &[])
             .unwrap()
             .structured
             .unwrap();
@@ -171,19 +171,19 @@ fn keycode_info_events_modifiers_special_keys_and_errors() {
 
     assert!(run(
         "keycode-info",
-        ToolInput::from_text(r#"{"kind":"press","key":"k"}"#),
+        &ToolInput::from_text(r#"{"kind":"press","key":"k"}"#),
         &[]
     )
     .is_err());
     assert!(run(
         "keycode-info",
-        ToolInput::from_text(r#"{"kind":"down","key":""}"#),
+        &ToolInput::from_text(r#"{"kind":"down","key":""}"#),
         &[]
     )
     .is_err());
     assert!(run(
         "keycode-info",
-        ToolInput::from_text(r#"{"kind":"down","key":"k","modifiers":["hyper"]}"#),
+        &ToolInput::from_text(r#"{"kind":"down","key":"k","modifiers":["hyper"]}"#),
         &[]
     )
     .is_err());
@@ -194,7 +194,7 @@ fn benchmark_statistics_mixed_units_baseline_scientific_and_zero_baseline() {
     let seq: Vec<u32> = (1..=100).collect();
     let stats = run(
         "benchmark",
-        ToolInput::from_text(serde_json::to_string(&seq).unwrap()),
+        &ToolInput::from_text(serde_json::to_string(&seq).unwrap()),
         &[],
     )
     .unwrap()
@@ -209,7 +209,7 @@ fn benchmark_statistics_mixed_units_baseline_scientific_and_zero_baseline() {
 
     let compared = run(
         "benchmark",
-        ToolInput::from_text(r#"{"before":["1000µs","2ms",3],"after":[0.8,1,1.2]}"#),
+        &ToolInput::from_text(r#"{"before":["1000µs","2ms",3],"after":[0.8,1,1.2]}"#),
         &[("unit", "ms"), ("baseline", "before")],
     )
     .unwrap()
@@ -225,7 +225,7 @@ fn benchmark_statistics_mixed_units_baseline_scientific_and_zero_baseline() {
     // Regression: uppercase scientific notation `1.5E3ms` must parse as 1500ms (1.5s).
     let sci = run(
         "benchmark",
-        ToolInput::from_text(r#"["1.5E3ms","500ms"]"#),
+        &ToolInput::from_text(r#"["1.5E3ms","500ms"]"#),
         &[("unit", "ms")],
     )
     .unwrap()
@@ -235,7 +235,7 @@ fn benchmark_statistics_mixed_units_baseline_scientific_and_zero_baseline() {
 
     let sci_sec = run(
         "benchmark",
-        ToolInput::from_text(r#"["1.5E3ms"]"#),
+        &ToolInput::from_text(r#"["1.5E3ms"]"#),
         &[("unit", "s")],
     )
     .unwrap()
@@ -246,13 +246,13 @@ fn benchmark_statistics_mixed_units_baseline_scientific_and_zero_baseline() {
     // Zero baseline must fail.
     assert!(run(
         "benchmark",
-        ToolInput::from_text(r#"{"zero":[0,0],"after":[1,2]}"#),
+        &ToolInput::from_text(r#"{"zero":[0,0],"after":[1,2]}"#),
         &[("baseline", "zero")]
     )
     .is_err());
     assert!(run(
         "benchmark",
-        ToolInput::from_text(r#"{"a":[1,2]}"#),
+        &ToolInput::from_text(r#"{"a":[1,2]}"#),
         &[("baseline", "missing")]
     )
     .is_err());
@@ -268,7 +268,7 @@ BREAKING CHANGE: drop legacy v1 handler";
 
     let by_type = run(
         "git-log-format",
-        ToolInput::from_text(raw),
+        &ToolInput::from_text(raw),
         &[("group_by", "type"), ("version", "v1.2.0")],
     )
     .unwrap();
@@ -289,7 +289,7 @@ BREAKING CHANGE: drop legacy v1 handler";
 
     let by_scope = run(
         "git-log-format",
-        ToolInput::from_text(raw),
+        &ToolInput::from_text(raw),
         &[("group_by", "scope")],
     )
     .unwrap();
@@ -299,7 +299,7 @@ BREAKING CHANGE: drop legacy v1 handler";
 
     let ungrouped = run(
         "git-log-format",
-        ToolInput::from_text(raw),
+        &ToolInput::from_text(raw),
         &[("group_by", "none")],
     )
     .unwrap();
@@ -322,7 +322,7 @@ Date:   Mon Dec 23 10:00:00 2026 +0000
 
     fix(cli): exit non-zero on error
 ";
-    let parsed_full = run("git-log-format", ToolInput::from_text(full_log), &[])
+    let parsed_full = run("git-log-format", &ToolInput::from_text(full_log), &[])
         .unwrap()
         .structured
         .unwrap();
@@ -347,7 +347,7 @@ fn git_branch_name_options_commit_output_and_utf8_truncation() {
     let title = ToolInput::from_text("Fix OAuth callback timeout!");
     let branch_out = run(
         "git-branch-name",
-        title.clone(),
+        &title,
         &[
             ("prefix", "fix"),
             ("issue", "PROJ-42"),
@@ -366,7 +366,7 @@ fn git_branch_name_options_commit_output_and_utf8_truncation() {
 
     let commit_out = run(
         "git-branch-name",
-        title,
+        &title,
         &[
             ("prefix", "fix"),
             ("issue", "PROJ-42"),
@@ -384,7 +384,7 @@ fn git_branch_name_options_commit_output_and_utf8_truncation() {
     let long_cjk = "修复 支付回调 100% 超时问题！".repeat(30);
     let truncated = run(
         "git-branch-name",
-        ToolInput::from_text(long_cjk),
+        &ToolInput::from_text(long_cjk),
         &[("prefix", "feat"), ("output", "branch")],
     )
     .unwrap();
@@ -394,7 +394,7 @@ fn git_branch_name_options_commit_output_and_utf8_truncation() {
     assert!(tail.len() <= 240, "tail exceeded 240 bytes: {}", tail.len());
     assert!(tail.contains("修复"));
 
-    assert!(run("git-branch-name", ToolInput::from_text("!!!"), &[]).is_err());
+    assert!(run("git-branch-name", &ToolInput::from_text("!!!"), &[]).is_err());
 }
 
 #[test]
@@ -418,7 +418,7 @@ local_lib = {{ git = "{git_url}", tag = "v1.0.0" }}
     );
     let cargo_diff = run(
         "package-diff",
-        ToolInput::from_pair(cargo_left, cargo_right),
+        &ToolInput::from_pair(cargo_left, cargo_right),
         &[],
     )
     .unwrap()
@@ -457,7 +457,7 @@ local_lib = {{ git = "{git_url}", tag = "v1.0.0" }}
 
     let pkg_json_diff = run(
         "package-diff",
-        ToolInput::from_pair(
+        &ToolInput::from_pair(
             r#"{"dependencies":{"react":"^18.2.0"}}"#,
             r#"{"dependencies":{"react":"^19.0.0"}}"#,
         ),
@@ -489,7 +489,7 @@ local_lib = {{ git = "{git_url}", tag = "v1.0.0" }}
     .to_string();
     let npm_lock_diff = run(
         "package-diff",
-        ToolInput::from_pair(npm_lock_left, npm_lock_right),
+        &ToolInput::from_pair(npm_lock_left, npm_lock_right),
         &[],
     )
     .unwrap()
@@ -520,7 +520,7 @@ version = "2.0.0"
 "#;
     let lock_diff = run(
         "package-diff",
-        ToolInput::from_pair(lock_left, lock_right),
+        &ToolInput::from_pair(lock_left, lock_right),
         &[],
     )
     .unwrap()
@@ -542,7 +542,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
     let win = r"C:\文档\FerKit 100%.txt";
     let uri = run(
         "path-convert",
-        ToolInput::from_text(win),
+        &ToolInput::from_text(win),
         &[("to", "file-uri")],
     )
     .unwrap()
@@ -554,7 +554,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
 
     let unix = run(
         "path-convert",
-        ToolInput::from_text(&uri),
+        &ToolInput::from_text(&uri),
         &[("to", "unix")],
     )
     .unwrap()
@@ -563,7 +563,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
 
     let back_win = run(
         "path-convert",
-        ToolInput::from_text(&unix),
+        &ToolInput::from_text(&unix),
         &[("to", "windows")],
     )
     .unwrap()
@@ -573,7 +573,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
     let unc = r"\\server\share\a b.txt";
     let unc_uri = run(
         "path-convert",
-        ToolInput::from_text(unc),
+        &ToolInput::from_text(unc),
         &[("to", "file-uri")],
     )
     .unwrap()
@@ -582,7 +582,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
 
     let back_unc = run(
         "path-convert",
-        ToolInput::from_text(&unc_uri),
+        &ToolInput::from_text(&unc_uri),
         &[("to", "unc")],
     )
     .unwrap()
@@ -592,7 +592,7 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
     let localhost_uri = synthetic_uri("file", "localhost/tmp/a%20b.txt");
     let localhost = run(
         "path-convert",
-        ToolInput::from_text(localhost_uri),
+        &ToolInput::from_text(localhost_uri),
         &[("to", "unix")],
     )
     .unwrap()
@@ -601,19 +601,19 @@ fn path_convert_windows_unc_unix_file_uri_roundtrip_and_errors() {
 
     assert!(run(
         "path-convert",
-        ToolInput::from_text("relative/path.txt"),
+        &ToolInput::from_text("relative/path.txt"),
         &[("to", "file-uri")]
     )
     .is_err());
     assert!(run(
         "path-convert",
-        ToolInput::from_text("/tmp/local.txt"),
+        &ToolInput::from_text("/tmp/local.txt"),
         &[("to", "unc")]
     )
     .is_err());
     assert!(run(
         "path-convert",
-        ToolInput::from_text(r"C:\local.txt"),
+        &ToolInput::from_text(r"C:\local.txt"),
         &[("to", "unc")]
     )
     .is_err());
@@ -625,7 +625,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1572864"),
+            &ToolInput::from_text("1572864"),
             &[("kind", "bytes"), ("system", "iec"), ("mode", "format")],
         )
         .unwrap()
@@ -635,7 +635,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1.50 MiB"),
+            &ToolInput::from_text("1.50 MiB"),
             &[("kind", "bytes"), ("system", "iec"), ("mode", "parse")],
         )
         .unwrap()
@@ -646,7 +646,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1500000"),
+            &ToolInput::from_text("1500000"),
             &[("kind", "bytes"), ("system", "si"), ("mode", "format")],
         )
         .unwrap()
@@ -656,7 +656,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1.50 MB"),
+            &ToolInput::from_text("1.50 MB"),
             &[("kind", "bytes"), ("system", "si"), ("mode", "parse")],
         )
         .unwrap()
@@ -669,7 +669,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("90"),
+            &ToolInput::from_text("90"),
             &[("kind", "duration"), ("mode", "format")],
         )
         .unwrap()
@@ -679,7 +679,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1.5h"),
+            &ToolInput::from_text("1.5h"),
             &[("kind", "duration"), ("mode", "parse")],
         )
         .unwrap()
@@ -690,7 +690,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1500"),
+            &ToolInput::from_text("1500"),
             &[("kind", "length"), ("mode", "format")],
         )
         .unwrap()
@@ -700,7 +700,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("25cm"),
+            &ToolInput::from_text("25cm"),
             &[("kind", "length"), ("mode", "parse")],
         )
         .unwrap()
@@ -711,7 +711,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("2500"),
+            &ToolInput::from_text("2500"),
             &[("kind", "mass"), ("mode", "format")],
         )
         .unwrap()
@@ -721,7 +721,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("500mg"),
+            &ToolInput::from_text("500mg"),
             &[("kind", "mass"), ("mode", "parse")],
         )
         .unwrap()
@@ -732,7 +732,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1250000"),
+            &ToolInput::from_text("1250000"),
             &[("kind", "number"), ("mode", "format")],
         )
         .unwrap()
@@ -742,7 +742,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("2.5K"),
+            &ToolInput::from_text("2.5K"),
             &[("kind", "number"), ("mode", "parse")],
         )
         .unwrap()
@@ -753,7 +753,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("1572864"),
+            &ToolInput::from_text("1572864"),
             &[("kind", "bytes"), ("precision", "4")],
         )
         .unwrap()
@@ -764,7 +764,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     // Regression: uppercase scientific notation `1.5E3ms` parses to 1.5 seconds.
     let sci = run(
         "human-readable",
-        ToolInput::from_text("1.5E3ms"),
+        &ToolInput::from_text("1.5E3ms"),
         &[("kind", "duration"), ("mode", "parse")],
     )
     .unwrap()
@@ -776,7 +776,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("0"),
+            &ToolInput::from_text("0"),
             &[("kind", "duration"), ("mode", "format")],
         )
         .unwrap()
@@ -786,7 +786,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("0"),
+            &ToolInput::from_text("0"),
             &[("kind", "length"), ("mode", "format")],
         )
         .unwrap()
@@ -796,7 +796,7 @@ fn human_readable_all_quantities_roundtrip_scientific_and_zero() {
     assert_eq!(
         run(
             "human-readable",
-            ToolInput::from_text("0"),
+            &ToolInput::from_text("0"),
             &[("kind", "bytes"), ("mode", "format")],
         )
         .unwrap()
@@ -822,7 +822,7 @@ fn curl_parse_six_new_targets_headers_json_dollar_and_multipart() {
     for target in ["java-okhttp", "kotlin", "swift", "axios", "php", "csharp"] {
         let out = run(
             "curl-parse",
-            ToolInput::from_text(&json_cmd),
+            &ToolInput::from_text(&json_cmd),
             &[("target", target)],
         )
         .unwrap();
@@ -844,7 +844,7 @@ fn curl_parse_six_new_targets_headers_json_dollar_and_multipart() {
 
         let form_out = run(
             "curl-parse",
-            ToolInput::from_text(&form_cmd),
+            &ToolInput::from_text(&form_cmd),
             &[("target", target)],
         )
         .unwrap();
@@ -859,7 +859,7 @@ fn curl_parse_six_new_targets_headers_json_dollar_and_multipart() {
         assert!(
             run(
                 "curl-parse",
-                ToolInput::from_text(&secret_file_cmd),
+                &ToolInput::from_text(&secret_file_cmd),
                 &[("target", target)],
             )
             .is_err(),
@@ -875,7 +875,7 @@ fn regex_test_csv_jsonl_and_replace_precedence() {
 
     let csv_out = run(
         "regex-test",
-        input.clone(),
+        &input,
         &[("pattern", pattern), ("output", "csv")],
     )
     .unwrap();
@@ -894,7 +894,7 @@ fn regex_test_csv_jsonl_and_replace_precedence() {
 
     let jsonl_out = run(
         "regex-test",
-        input.clone(),
+        &input,
         &[("pattern", pattern), ("output", "jsonl")],
     )
     .unwrap();
@@ -908,7 +908,7 @@ fn regex_test_csv_jsonl_and_replace_precedence() {
     // `replace_with` takes precedence over `output=csv`.
     let replaced = run(
         "regex-test",
-        input,
+        &input,
         &[
             ("pattern", pattern),
             ("output", "csv"),
@@ -924,7 +924,7 @@ fn cron_explain_reproducible_base_time_and_invalid_base_time() {
     let run_cron = || {
         run(
             "cron-explain",
-            ToolInput::from_text("*/15 * * * *"),
+            &ToolInput::from_text("*/15 * * * *"),
             &[("base_time", "2026-01-01T00:00:00Z"), ("count", "3")],
         )
         .unwrap()
@@ -945,7 +945,7 @@ fn cron_explain_reproducible_base_time_and_invalid_base_time() {
 
     assert!(run(
         "cron-explain",
-        ToolInput::from_text("*/15 * * * *"),
+        &ToolInput::from_text("*/15 * * * *"),
         &[("base_time", "not-an-rfc3339-time")],
     )
     .is_err());
@@ -955,7 +955,7 @@ fn cron_explain_reproducible_base_time_and_invalid_base_time() {
 fn timestamp_batch_error_lines_and_difference_precision() {
     let batch = run(
         "timestamp",
-        ToolInput::from_text("1700000000\n\n2023-11-14T22:13:21Z\n"),
+        &ToolInput::from_text("1700000000\n\n2023-11-14T22:13:21Z\n"),
         &[("mode", "batch")],
     )
     .unwrap()
@@ -968,7 +968,7 @@ fn timestamp_batch_error_lines_and_difference_precision() {
 
     let err = run(
         "timestamp",
-        ToolInput::from_text("1700000000\n\ninvalid-ts\n"),
+        &ToolInput::from_text("1700000000\n\ninvalid-ts\n"),
         &[("mode", "batch")],
     )
     .unwrap_err()
@@ -977,7 +977,7 @@ fn timestamp_batch_error_lines_and_difference_precision() {
 
     let diff = run(
         "timestamp",
-        ToolInput::from_text("1700000000000000000\n1700000001250000500"),
+        &ToolInput::from_text("1700000000000000000\n1700000001250000500"),
         &[("mode", "difference")],
     )
     .unwrap()
@@ -989,13 +989,13 @@ fn timestamp_batch_error_lines_and_difference_precision() {
 
     assert!(run(
         "timestamp",
-        ToolInput::from_text("1700000000"),
+        &ToolInput::from_text("1700000000"),
         &[("mode", "difference")],
     )
     .is_err());
     assert!(run(
         "timestamp",
-        ToolInput::from_text("1700000000\n1700000001\n1700000002"),
+        &ToolInput::from_text("1700000000\n1700000001\n1700000002"),
         &[("mode", "difference")],
     )
     .is_err());
@@ -1008,7 +1008,7 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
     for lang in ["typescript", "ts"] {
         let pretty = run(
             "code-format",
-            ToolInput::from_text(ts_src),
+            &ToolInput::from_text(ts_src),
             &[("language", lang), ("mode", "pretty")],
         )
         .unwrap();
@@ -1021,7 +1021,7 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
 
         let minified = run(
             "code-format",
-            ToolInput::from_text(ts_src),
+            &ToolInput::from_text(ts_src),
             &[("language", lang), ("mode", "minify")],
         )
         .unwrap();
@@ -1033,14 +1033,14 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
         "// keep tsx comment\nexport const App=({name}:{name:string})=><main><span>{name}</span></main>;";
     let tsx_pretty = run(
         "code-format",
-        ToolInput::from_text(tsx_src),
+        &ToolInput::from_text(tsx_src),
         &[("language", "tsx"), ("mode", "pretty")],
     )
     .unwrap();
     assert!(tsx_pretty.text.contains("keep tsx comment"));
     let tsx_min = run(
         "code-format",
-        ToolInput::from_text(tsx_src),
+        &ToolInput::from_text(tsx_src),
         &[("language", "tsx"), ("mode", "minify")],
     )
     .unwrap();
@@ -1050,14 +1050,14 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
         "// keep jsx comment\nexport const Badge=({label})=><span className=\"tag\">{label}</span>;";
     let jsx_pretty = run(
         "code-format",
-        ToolInput::from_text(jsx_src),
+        &ToolInput::from_text(jsx_src),
         &[("language", "jsx"), ("mode", "pretty")],
     )
     .unwrap();
     assert!(jsx_pretty.text.contains("keep jsx comment"));
     let jsx_min = run(
         "code-format",
-        ToolInput::from_text(jsx_src),
+        &ToolInput::from_text(jsx_src),
         &[("language", "jsx"), ("mode", "minify")],
     )
     .unwrap();
@@ -1066,14 +1066,14 @@ fn code_format_ts_tsx_jsx_comments_and_scss() {
     let scss_src = "$accent:#2563eb;\n// brand comment\n.card{color:$accent;&:hover{opacity:0.9;}}";
     let scss_pretty = run(
         "code-format",
-        ToolInput::from_text(scss_src),
+        &ToolInput::from_text(scss_src),
         &[("language", "scss"), ("mode", "pretty")],
     )
     .unwrap();
     assert!(scss_pretty.text.contains("$accent") && scss_pretty.text.contains("&:hover"));
     let scss_min = run(
         "code-format",
-        ToolInput::from_text(scss_src),
+        &ToolInput::from_text(scss_src),
         &[("language", "scss"), ("mode", "minify")],
     )
     .unwrap();
@@ -1088,14 +1088,14 @@ fn line_tools_seeded_shuffle_column_numeric_sort_and_affixes() {
     let lines = ToolInput::from_text("one\ntwo\nthree\nfour\nfive\nsix");
     let shuffle_a = run(
         "line-tools",
-        lines.clone(),
+        &lines,
         &[("sort", "shuffle"), ("seed", "12345")],
     )
     .unwrap()
     .text;
     let shuffle_b = run(
         "line-tools",
-        lines,
+        &lines,
         &[("sort", "shuffle"), ("seed", "12345")],
     )
     .unwrap()
@@ -1110,7 +1110,7 @@ fn line_tools_seeded_shuffle_column_numeric_sort_and_affixes() {
 
     let col_sorted = run(
         "line-tools",
-        ToolInput::from_text("b,10\na,2\nc,100\nd,1.5"),
+        &ToolInput::from_text("b,10\na,2\nc,100\nd,1.5"),
         &[
             ("sort", "numeric"),
             ("sort_column", "2"),
@@ -1129,7 +1129,7 @@ fn table_convert_excel_clipboard_and_latex_escaping_alignment() {
     let clipboard = "\u{feff}col1\tcol2\r\n\"  spaced  \"\t\"say \"\"hi\"\"\"";
     let parsed_json = run(
         "table-convert",
-        ToolInput::from_text(clipboard),
+        &ToolInput::from_text(clipboard),
         &[("from", "excel-clipboard"), ("to", "json")],
     )
     .unwrap()
@@ -1140,7 +1140,7 @@ fn table_convert_excel_clipboard_and_latex_escaping_alignment() {
 
     let back_clip = run(
         "table-convert",
-        ToolInput::from_text(&parsed_json),
+        &ToolInput::from_text(&parsed_json),
         &[("from", "json"), ("to", "excel-clipboard")],
     )
     .unwrap()
@@ -1153,7 +1153,7 @@ fn table_convert_excel_clipboard_and_latex_escaping_alignment() {
     for (align, spec) in [("left", "{ll}"), ("center", "{cc}"), ("right", "{rr}")] {
         let tex = run(
             "table-convert",
-            ToolInput::from_text(special_json),
+            &ToolInput::from_text(special_json),
             &[("from", "json"), ("to", "latex"), ("align", align)],
         )
         .unwrap()
@@ -1176,7 +1176,7 @@ fn table_convert_excel_clipboard_and_latex_escaping_alignment() {
 fn code_diff_js_keyword_boundary_and_rust_comment_blank_lines() {
     let js_diff = run(
         "code-diff",
-        ToolInput::from_pair("let a = 1;", "const a = 1;"),
+        &ToolInput::from_pair("let a = 1;", "const a = 1;"),
         &[("language", "javascript")],
     )
     .unwrap()
@@ -1188,7 +1188,7 @@ fn code_diff_js_keyword_boundary_and_rust_comment_blank_lines() {
 
     let rust_diff = run(
         "code-diff",
-        ToolInput::from_pair("// a\n// b\nfn f() {}", "// a\n\n// b\nfn f() {}"),
+        &ToolInput::from_pair("// a\n// b\nfn f() {}", "// a\n\n// b\nfn f() {}"),
         &[("language", "rust"), ("ignore_comments", "false")],
     )
     .unwrap()
@@ -1202,7 +1202,7 @@ fn code_diff_js_keyword_boundary_and_rust_comment_blank_lines() {
 fn pdf_to_image_trimmed_single_page_returns_png() {
     let out = run(
         "pdf-to-image",
-        ToolInput::Bytes(sample_pdf("AB")),
+        &ToolInput::Bytes(sample_pdf("AB")),
         &[("pages", " 1 ")],
     )
     .unwrap();
@@ -1221,13 +1221,13 @@ fn excel_convert_roundtrip_merged_dates_formulas_and_sheet_selection() {
     let csv = "id,name\n001,Alice\n002,张三";
     let xlsx_out = run(
         "excel-convert",
-        ToolInput::from_text(csv),
+        &ToolInput::from_text(csv),
         &[("sheet", "Users"), ("to", "xlsx")],
     )
     .unwrap();
     let roundtrip = run(
         "excel-convert",
-        ToolInput::Bytes(xlsx_out.binary.unwrap().bytes),
+        &ToolInput::Bytes(xlsx_out.binary.unwrap().bytes),
         &[("sheet", "Users"), ("to", "csv")],
     )
     .unwrap();
@@ -1258,7 +1258,7 @@ fn excel_convert_roundtrip_merged_dates_formulas_and_sheet_selection() {
 
     let by_name = run(
         "excel-convert",
-        ToolInput::Bytes(bytes.clone()),
+        &ToolInput::Bytes(bytes.clone()),
         &[("sheet", "Data"), ("range", "A1:B3"), ("formulas", "true")],
     )
     .unwrap();
@@ -1269,7 +1269,7 @@ fn excel_convert_roundtrip_merged_dates_formulas_and_sheet_selection() {
 
     let by_index = run(
         "excel-convert",
-        ToolInput::Bytes(bytes.clone()),
+        &ToolInput::Bytes(bytes.clone()),
         &[("sheet", "2"), ("range", "A1:B3"), ("formulas", "true")],
     )
     .unwrap();
@@ -1277,7 +1277,7 @@ fn excel_convert_roundtrip_merged_dates_formulas_and_sheet_selection() {
 
     assert!(run(
         "excel-convert",
-        ToolInput::Bytes(bytes),
+        &ToolInput::Bytes(bytes),
         &[("sheet", "Missing")],
     )
     .is_err());

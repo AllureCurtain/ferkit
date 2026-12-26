@@ -131,10 +131,9 @@ impl Tool for JsonPatchApplyTool {
                 let ops: json_patch::Patch = serde_json::from_value(patch)
                     .map_err(|e| ToolError::InvalidInput(format!("invalid RFC 6902 patch: {e}")))?;
                 cancel.check()?;
-                // `json_patch::patch` restores failed operations via an undo stack; applying on a
-                // clone and committing only on success additionally guarantees the target document
-                // is never left partially modified.
-                let mut next = doc.clone();
+                // `json_patch::patch` restores failed operations via an undo stack; move `doc`
+                // directly since it is not reused after this match.
+                let mut next = doc;
                 json_patch::patch(&mut next, &ops).map_err(|e| {
                     ToolError::InvalidInput(format!("patch op #{}: {}", e.operation, e.kind))
                 })?;

@@ -1,9 +1,12 @@
+//! JSON Tree browser, search, and RFC 6901 JSON Pointer editor.
+
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolResult, ToolSample,
 };
 use serde_json::{json, Value};
 
+/// Tool for browsing, searching, and editing JSON nodes by JSON Pointer.
 pub struct JsonTreeTool;
 
 impl Tool for JsonTreeTool {
@@ -179,13 +182,24 @@ fn path_for(doc: &Value, pointer: &str) -> String {
 /// Flattened navigation metadata. Values stay in the document and are resolved on demand.
 #[derive(Debug)]
 pub struct TreeRow {
+    /// RFC 6901 JSON Pointer addressing this node.
     pub pointer: String,
+    /// JSONPath expression corresponding to this node.
     pub path: String,
+    /// Compact display label containing the node key and value preview.
     pub label: String,
+    /// Zero-based nesting depth of this node relative to the root.
     pub depth: usize,
+    /// Number of direct child elements for arrays and objects (`0` for scalars).
     pub children: usize,
 }
 
+/// Flattens a JSON document into bounded [`TreeRow`] navigation entries.
+///
+/// # Errors
+///
+/// Returns [`ToolError::Cancelled`] if `cancel` is triggered during traversal, or
+/// [`ToolError::InvalidInput`] if the tree exceeds the preview row or byte budget.
 pub fn tree_rows(doc: &Value, cancel: &CancellationToken) -> ToolResult<Vec<TreeRow>> {
     let mut rows = Vec::new();
     let mut size = 0;

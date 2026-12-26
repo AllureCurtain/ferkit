@@ -14,19 +14,31 @@ use crate::error::{ToolError, ToolResult};
 use crate::schema::{OptionKind, OptionSpec, OptionValue, ToolOptions};
 
 /// Logical grouping for sidebar navigation and CLI discovery.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCategory {
+    /// JSON, YAML, TOML, and structured data format tools.
     JsonData,
+    /// Encoders, decoders, and compression utilities.
     Codec,
+    /// Cryptography, authentication, hashing, and certificate tools.
     CryptoAuth,
+    /// Networking, URL, HTTP, and API utilities.
     NetworkWeb,
+    /// Text manipulation, regular expressions, and diff tools.
     TextDiff,
+    /// SQL, XML, Markdown, templates, and developer formatters.
     FormatDev,
+    /// Timestamps, time zones, and cron scheduling tools.
     TimeSchedule,
+    /// Identifiers, QR codes, and synthetic data generators.
     Generator,
+    /// Tabular data querying, transformation, and profiling tools.
     TableData,
+    /// Image processing, color, and design utilities.
     ImageDesign,
+    /// File inspection and document conversion tools.
     FileDocs,
 }
 
@@ -46,6 +58,8 @@ impl ToolCategory {
         Self::FileDocs,
     ];
 
+    /// Returns the kebab-case CLI and serialization slug for this category.
+    #[must_use]
     pub fn slug(&self) -> &'static str {
         match self {
             Self::JsonData => "json-data",
@@ -62,11 +76,15 @@ impl ToolCategory {
         }
     }
 
+    /// Resolves a category from a case-insensitive kebab-case slug.
+    #[must_use]
     pub fn from_slug(slug: &str) -> Option<Self> {
         let normalized = slug.trim().to_ascii_lowercase();
         Self::ALL.into_iter().find(|c| c.slug() == normalized)
     }
 
+    /// Returns the human-readable category label for UI navigation.
+    #[must_use]
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::JsonData => "JSON & Data Formats",
@@ -89,9 +107,12 @@ impl ToolCategory {
 pub struct Confidence(f32);
 
 impl Confidence {
+    /// Zero confidence, indicating no match.
     pub const NONE: Self = Self(0.0);
 
+    /// Creates a confidence score clamped to `[0.0, 1.0]` (`NaN` becomes [`Self::NONE`]).
     #[inline]
+    #[must_use]
     pub fn new(score: f32) -> Self {
         if score.is_nan() {
             Self::NONE
@@ -100,25 +121,37 @@ impl Confidence {
         }
     }
 
+    /// Returns the numeric confidence score in `[0.0, 1.0]`.
     #[inline]
+    #[must_use]
     pub fn score(self) -> f32 {
         self.0
     }
 
+    /// Returns `true` when the score meets or exceeds the `0.50` match threshold.
     #[inline]
+    #[must_use]
     pub fn is_match(self) -> bool {
         self.0 >= 0.50
     }
 }
 
 /// One side of a binary comparison. Files remain lazy until the worker opens them.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum BinarySource {
+    /// Local filesystem path opened lazily during execution.
     File(PathBuf),
+    /// In-memory byte buffer.
     Bytes(Vec<u8>),
 }
 
 impl BinarySource {
+    /// Builds a binary source from inline text or a base64 `data:` URI.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if a `data:` URI contains invalid base64.
     pub fn from_inline(text: &str) -> ToolResult<Self> {
         if let Some((_, payload)) = crate::tools::util::strip_data_uri(text.trim()) {
             return crate::tools::util::decode_base64_auto(payload)
@@ -134,56 +167,87 @@ impl BinarySource {
 /// Supports O(1)-cloned `Rope` buffers from GPUI large-text editors, streaming `File` handles
 /// for constant-memory hashing of multi-GB binaries, plain strings for CLI pipes,
 /// and two-pane `(left, right)` inputs (`Pair` or `RopePair`) for Diff comparison.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum ToolInput {
+    /// No input payload.
     Empty,
+    /// Contiguous UTF-8 text buffer.
     Text(String),
+    /// Piece-tree text buffer from the desktop editor.
     Rope(Rope),
+    /// Raw in-memory binary payload.
     Bytes(Vec<u8>),
+    /// Path to a single local file.
     File(PathBuf),
+    /// Ordered list of local file paths.
     MultiFile(Vec<PathBuf>),
+    /// Path to a local directory.
     Directory(PathBuf),
     /// A one-shot input. Only the CLI opts in to reading the process stdin.
     Stdin,
+    /// Two UTF-8 text panes for comparison tools.
     Pair {
+        /// Left or baseline pane text.
         left: String,
+        /// Right or modified pane text.
         right: String,
     },
+    /// Two binary sources for byte-level comparison tools.
     BinaryPair {
+        /// Left or baseline binary source.
         left: BinarySource,
+        /// Right or modified binary source.
         right: BinarySource,
     },
+    /// Two `Rope` panes for large-text comparison tools.
     RopePair {
+        /// Left or baseline pane rope.
         left: Rope,
+        /// Right or modified pane rope.
         right: Rope,
     },
 }
 
 impl ToolInput {
+    /// Wraps a UTF-8 string as [`ToolInput::Text`].
+    #[must_use]
     pub fn from_text(text: impl Into<String>) -> Self {
         Self::Text(text.into())
     }
 
+    /// Wraps a `Rope` buffer as [`ToolInput::Rope`].
+    #[must_use]
     pub fn from_rope(rope: Rope) -> Self {
         Self::Rope(rope)
     }
 
+    /// Wraps raw bytes as [`ToolInput::Bytes`].
+    #[must_use]
     pub fn from_bytes(bytes: impl Into<Vec<u8>>) -> Self {
         Self::Bytes(bytes.into())
     }
 
+    /// Wraps a filesystem path as [`ToolInput::File`].
+    #[must_use]
     pub fn from_file(path: impl Into<PathBuf>) -> Self {
         Self::File(path.into())
     }
 
+    /// Wraps multiple file paths as [`ToolInput::MultiFile`].
+    #[must_use]
     pub fn from_multi_file(paths: Vec<PathBuf>) -> Self {
         Self::MultiFile(paths)
     }
 
+    /// Wraps a directory path as [`ToolInput::Directory`].
+    #[must_use]
     pub fn from_directory(path: impl Into<PathBuf>) -> Self {
         Self::Directory(path.into())
     }
 
+    /// Wraps two UTF-8 strings as [`ToolInput::Pair`].
+    #[must_use]
     pub fn from_pair(left: impl Into<String>, right: impl Into<String>) -> Self {
         Self::Pair {
             left: left.into(),
@@ -191,12 +255,19 @@ impl ToolInput {
         }
     }
 
+    /// Wraps two `Rope` buffers as [`ToolInput::RopePair`].
+    #[must_use]
     pub fn from_rope_pair(left: Rope, right: Rope) -> Self {
         Self::RopePair { left, right }
     }
 
     /// Borrows single-pane UTF-8 text without allocating whenever contiguous in memory,
     /// returning a proper `ToolError` if reading a `ToolInput::File` or decoding raw bytes fails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] for invalid UTF-8, unreadable files, multi-file,
+    /// directory, or binary-pair payloads, and [`ToolError::Execution`] on stdin I/O failure.
     pub fn try_borrow_text(&self) -> ToolResult<Cow<'_, str>> {
         match self {
             Self::Empty => Ok(Cow::Borrowed("")),
@@ -239,11 +310,22 @@ impl ToolInput {
     }
 
     /// Materializes single-pane input as an owned UTF-8 `String`, propagating file I/O errors.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from [`Self::try_borrow_text`].
     pub fn try_to_text(&self) -> ToolResult<String> {
         Ok(self.try_borrow_text()?.into_owned())
     }
 
-    /// Materializes single-pane input as raw bytes (supporting binary files and stdin without UTF-8 checks).
+    /// Materializes single-pane input as raw bytes (supporting binary files and stdin without
+    /// UTF-8 checks).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError::InvalidInput`] if reading a file fails or the payload is a
+    /// multi-file, directory, or binary-pair variant, or [`ToolError::Execution`] on stdin I/O
+    /// failure.
     pub fn try_to_bytes(&self) -> ToolResult<Vec<u8>> {
         match self {
             Self::Empty => Ok(Vec::new()),
@@ -298,6 +380,7 @@ impl ToolInput {
     }
 
     /// Borrows text directly when already contiguous in memory.
+    #[must_use]
     pub fn as_str_opt(&self) -> Option<&str> {
         match self {
             Self::Empty => Some(""),
@@ -318,6 +401,11 @@ impl ToolInput {
     ///
     /// For `ToolInput::File`, streams through a 64 KiB `BufReader` so multi-gigabyte
     /// ISO/archive files hash in constant O(1) memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if opening or reading the source fails, the payload is a multi-file,
+    /// directory, or binary-pair variant, or the callback `f` returns an error.
     pub fn for_each_chunk(&self, mut f: impl FnMut(&[u8]) -> ToolResult<()>) -> ToolResult<()> {
         match self {
             Self::Empty => Ok(()),
@@ -359,6 +447,10 @@ impl ToolInput {
     }
 
     /// Builds a `Rope` view, propagating file I/O errors when reading `ToolInput::File`.
+    ///
+    /// # Errors
+    ///
+    /// Reports the same input and I/O errors as [`Self::try_borrow_text`].
     pub fn try_to_rope(&self) -> ToolResult<Rope> {
         match self {
             Self::Stdin => Ok(Rope::from_str(&self.try_borrow_text()?)),
@@ -398,6 +490,10 @@ impl ToolInput {
     ///
     /// Supports both LF (`\n`) and CRLF (`\r\n`) standalone separator lines:
     /// `---FERKIT_SPLIT---`, `===`, and `---` (checked in that order).
+    ///
+    /// # Errors
+    ///
+    /// Propagates [`Self::try_borrow_text`] errors when splitting a single source.
     pub fn try_borrow_pair(&self) -> ToolResult<Option<(Cow<'_, str>, Cow<'_, str>)>> {
         match self {
             Self::Pair { left, right } => Ok(Some((
@@ -473,32 +569,46 @@ fn stream_chunks(
 /// enabling direct binary file export in CLI (`--out`) and native `ImageContent` in MCP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryOutput {
+    /// Raw output bytes.
     pub bytes: Vec<u8>,
+    /// MIME media type describing `bytes` (e.g., `"image/png"`).
     pub mime: String,
 }
 
 /// Visual preview category advertised by a [`Tool`] for the desktop preview pane.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreviewKind {
+    /// No live visual preview.
     #[default]
     None,
+    /// Raster image preview.
     Image,
+    /// Scalable Vector Graphics preview.
     Svg,
+    /// Color swatch and palette preview.
     Color,
+    /// Rendered Markdown preview.
     Markdown,
+    /// Rendered HTML preview.
     Html,
 }
 
 /// Curated sample input (and optional demo option overrides) owned by a [`Tool`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSample {
+    /// Primary or left-pane sample text.
     pub left: Cow<'static, str>,
+    /// Secondary or right-pane sample text for two-pane tools.
     pub right: Cow<'static, str>,
+    /// Option overrides applied when loading this sample.
     pub options: Vec<(&'static str, OptionValue)>,
 }
 
 impl ToolSample {
+    /// Creates a single-pane sample with default options.
+    #[must_use]
     pub fn single(left: impl Into<Cow<'static, str>>) -> Self {
         Self {
             left: left.into(),
@@ -507,6 +617,8 @@ impl ToolSample {
         }
     }
 
+    /// Creates a two-pane sample with default options.
+    #[must_use]
     pub fn pair(left: impl Into<Cow<'static, str>>, right: impl Into<Cow<'static, str>>) -> Self {
         Self {
             left: left.into(),
@@ -515,11 +627,15 @@ impl ToolSample {
         }
     }
 
+    /// Appends a typed option override to this sample.
+    #[must_use]
     pub fn with_option(mut self, key: &'static str, value: OptionValue) -> Self {
         self.options.push((key, value));
         self
     }
 
+    /// Appends a string option override to this sample.
+    #[must_use]
     pub fn with_str_option(mut self, key: &'static str, value: impl Into<String>) -> Self {
         self.options.push((key, OptionValue::Text(value.into())));
         self
@@ -534,7 +650,8 @@ pub struct ToolOutput {
     /// Optional structured JSON payload for `--output json` Agent mode and rich UI panels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structured: Option<Value>,
-    /// Optional raw binary payload (PNG, JPEG, WebP, SVG, etc.) for direct export / MCP ImageContent.
+    /// Optional raw binary payload (PNG, JPEG, WebP, SVG, etc.) for direct export / MCP
+    /// `ImageContent`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub binary: Option<BinaryOutput>,
     /// Desktop-only rendering of textual output such as CSS. Never exported as an attachment.
@@ -543,6 +660,8 @@ pub struct ToolOutput {
 }
 
 impl ToolOutput {
+    /// Creates a plain-text tool output with no structured or binary attachment.
+    #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -552,6 +671,8 @@ impl ToolOutput {
         }
     }
 
+    /// Creates a tool output with both human-readable text and a structured JSON payload.
+    #[must_use]
     pub fn with_structured(text: impl Into<String>, structured: Value) -> Self {
         Self {
             text: text.into(),
@@ -561,6 +682,8 @@ impl ToolOutput {
         }
     }
 
+    /// Attaches a raw binary payload and MIME type to this output.
+    #[must_use]
     pub fn with_binary(mut self, bytes: Vec<u8>, mime: impl Into<String>) -> Self {
         self.binary = Some(BinaryOutput {
             bytes,
@@ -571,6 +694,7 @@ impl ToolOutput {
 
     /// Returns raw binary bytes and MIME type if attached directly, or decoded from a
     /// `data:<mime>;base64,...` URI in `self.text`.
+    #[must_use]
     pub fn resolved_binary(&self) -> Option<(Cow<'_, [u8]>, Cow<'_, str>)> {
         if let Some(bin) = &self.binary {
             return Some((
@@ -599,6 +723,7 @@ impl ToolOutput {
     }
 
     /// Value emitted in CLI `--output json` mode.
+    #[must_use]
     pub fn to_agent_data(&self) -> Value {
         match &self.structured {
             Some(v) => v.clone(),
@@ -610,26 +735,45 @@ impl ToolOutput {
 /// Serializable metadata & JSON Schema descriptor for `--describe` and MCP integration.
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolDescriptor {
+    /// Canonical kebab-case tool identifier.
     pub id: &'static str,
+    /// Human-readable display name.
     pub name: &'static str,
+    /// One-line summary of what the tool does.
     pub summary: &'static str,
+    /// Kebab-case category slug.
     pub category: &'static str,
+    /// Human-readable category display label.
     pub category_label: &'static str,
+    /// Whether the tool can execute without primary input.
     pub accepts_empty_input: bool,
+    /// Whether the tool operates on paired `(left, right)` inputs.
     pub is_two_pane: bool,
+    /// Whether the tool accepts paired binary sources.
     pub accepts_binary_pair: bool,
+    /// Whether the tool accepts raw binary input payloads.
     pub accepts_binary_input: bool,
+    /// Whether the tool accepts a directory path as input.
     pub accepts_directory: bool,
+    /// Whether the tool accepts a multi-file manifest input.
     pub accepts_multi_file_manifest: bool,
+    /// Whether the tool streams `stdin` in constant memory.
     pub supports_streaming_stdin: bool,
+    /// Whether identical inputs and options always produce identical output.
     pub is_deterministic: bool,
+    /// Optional counterpart tool identifier for one-click reversal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inverse_tool_id: Option<&'static str>,
+    /// Default visual preview mode advertised by the tool.
     pub preview_kind: PreviewKind,
+    /// Optional `(left, right, output)` labels for two-pane tools.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub two_pane_labels: Option<(&'static str, &'static str, &'static str)>,
+    /// Short CLI aliases for the tool.
     pub aliases: &'static [&'static str],
+    /// Fuzzy-search keywords for command palette discovery.
     pub keywords: &'static [&'static str],
+    /// JSON Schema object describing the tool's configurable options.
     pub options_schema: Value,
 }
 
@@ -865,6 +1009,11 @@ pub trait Tool: Send + Sync {
     }
 
     /// Executes the tool synchronously or on a background worker thread.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ToolError`] if the input or options are invalid, execution fails, or `cancel`
+    /// is triggered.
     fn execute(
         &self,
         input: &ToolInput,

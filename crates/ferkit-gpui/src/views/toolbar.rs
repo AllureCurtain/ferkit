@@ -84,7 +84,7 @@ fn estimate_control_px(spec: &OptionSpec, localized_label: &str, locale: Locale)
                 + 16.0;
             label_px + pills_px + 22.0
         }
-        OptionKind::Text => label_px + text_option_width(spec) + 22.0,
+        _ => label_px + text_option_width(spec) + 22.0,
     }
 }
 
@@ -116,10 +116,10 @@ pub struct ToolbarProps<'a> {
 const COLLAPSED_OPTION_LIMIT: usize = 5;
 
 pub fn render_toolbar(
-    props: ToolbarProps<'_>,
+    props: &ToolbarProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> impl IntoElement {
-    let ToolbarProps {
+    let &ToolbarProps {
         tool,
         layout,
         locale,
@@ -787,5 +787,6 @@ fn render_option_control(
                 })
                 .into_any_element()
         }
+        _ => div().into_any_element(),
     }
 }

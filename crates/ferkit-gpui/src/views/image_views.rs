@@ -120,7 +120,7 @@ pub fn parse_interactive_image_preview(
 }
 
 pub fn render_interactive_image_preview(
-    props: InteractiveImageProps<'_>,
+    props: &InteractiveImageProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
     match props.preview {
@@ -145,19 +145,21 @@ pub fn render_interactive_image_preview(
             after_bytes,
             format_label,
         } => render_compare_preview(
-            before,
-            after,
-            *width_px,
-            *height_px,
-            before_label,
-            after_label,
-            *before_bytes,
-            *after_bytes,
-            format_label,
-            props.split_ratio,
-            props.side_by_side,
-            props.zoom_percent,
-            props.locale,
+            &ComparePreviewProps {
+                before,
+                after,
+                width_px: *width_px,
+                height_px: *height_px,
+                before_label,
+                after_label,
+                before_bytes: *before_bytes,
+                after_bytes: *after_bytes,
+                format_label,
+                split_ratio: props.split_ratio,
+                side_by_side: props.side_by_side,
+                zoom_percent: props.zoom_percent,
+                locale: props.locale,
+            },
             cx,
         ),
         InteractiveImagePreview::Crop {
@@ -170,16 +172,18 @@ pub fn render_interactive_image_preview(
             format_label,
             byte_len,
         } => render_crop_preview(
-            source,
-            output,
-            *source_width,
-            *source_height,
-            *output_width,
-            *output_height,
-            format_label,
-            *byte_len,
-            props.crop_rect,
-            props.locale,
+            &CropPreviewProps {
+                source,
+                output,
+                source_width: *source_width,
+                source_height: *source_height,
+                output_width: *output_width,
+                output_height: *output_height,
+                format_label,
+                byte_len: *byte_len,
+                crop_rect: props.crop_rect,
+                locale: props.locale,
+            },
             cx,
         ),
         InteractiveImagePreview::Watermark {
@@ -189,15 +193,17 @@ pub fn render_interactive_image_preview(
             format_label,
             byte_len,
         } => render_watermark_preview(
-            output,
-            *width_px,
-            *height_px,
-            format_label,
-            *byte_len,
-            props.watermark_position,
-            props.watermark_opacity,
-            props.watermark_margin,
-            props.locale,
+            &WatermarkPreviewProps {
+                output,
+                width_px: *width_px,
+                height_px: *height_px,
+                format_label,
+                byte_len: *byte_len,
+                position: props.watermark_position,
+                opacity: props.watermark_opacity,
+                margin: props.watermark_margin,
+                locale: props.locale,
+            },
             cx,
         ),
         InteractiveImagePreview::CssDesign {
@@ -207,14 +213,16 @@ pub fn render_interactive_image_preview(
             height_px,
             css_snippet,
         } => render_css_design_preview(
-            tool_id,
-            preview,
-            *width_px,
-            *height_px,
-            css_snippet,
-            props.gradient_type,
-            props.gradient_angle,
-            props.locale,
+            &CssDesignPreviewProps {
+                tool_id,
+                preview,
+                width_px: *width_px,
+                height_px: *height_px,
+                css_snippet,
+                gradient_type: props.gradient_type,
+                gradient_angle: props.gradient_angle,
+                locale: props.locale,
+            },
             cx,
         ),
     }
@@ -237,7 +245,7 @@ fn format_label_for(format: ImageFormat) -> &'static str {
 fn sniff_image_format(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some(ImageFormat::Png)
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         Some(ImageFormat::Jpeg)
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some(ImageFormat::Webp)
@@ -661,10 +669,9 @@ fn compute_display_size(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_compare_preview(
-    before: &Arc<RenderImage>,
-    after: &Arc<RenderImage>,
+struct ComparePreviewProps<'a> {
+    before: &'a Arc<RenderImage>,
+    after: &'a Arc<RenderImage>,
     width_px: u32,
     height_px: u32,
     before_label: &'static str,
@@ -676,8 +683,27 @@ fn render_compare_preview(
     side_by_side: bool,
     zoom_percent: u16,
     locale: Locale,
+}
+
+fn render_compare_preview(
+    props: &ComparePreviewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &ComparePreviewProps {
+        before,
+        after,
+        width_px,
+        height_px,
+        before_label,
+        after_label,
+        before_bytes,
+        after_bytes,
+        format_label,
+        split_ratio,
+        side_by_side,
+        zoom_percent,
+        locale,
+    } = props;
     let theme = cx.theme().clone();
     let is_dark = theme.background.l < 0.5;
     let ratio = split_ratio.clamp(0.0, 1.0);
@@ -772,7 +798,7 @@ fn render_compare_preview(
             .gap_4()
             .p_4()
             .child(compare_card(
-                before.clone(),
+                Arc::clone(before),
                 before_label,
                 before_bytes,
                 disp_w,
@@ -781,7 +807,7 @@ fn render_compare_preview(
                 &theme,
             ))
             .child(compare_card(
-                after.clone(),
+                Arc::clone(after),
                 after_label,
                 after_bytes,
                 disp_w,
@@ -909,7 +935,7 @@ fn render_compare_preview(
                             .w(px(disp_w))
                             .h(px(disp_h))
                             .child(
-                                img(before.clone())
+                                img(Arc::clone(before))
                                     .w(px(disp_w))
                                     .h(px(disp_h))
                                     .object_fit(ObjectFit::Contain),
@@ -923,7 +949,7 @@ fn render_compare_preview(
                                     .h(px(disp_h))
                                     .overflow_hidden()
                                     .child(
-                                        img(after.clone())
+                                        img(Arc::clone(after))
                                             .absolute()
                                             .top_0()
                                             .left_0()
@@ -1019,10 +1045,9 @@ fn centered_aspect_crop(src_w: u32, src_h: u32, num: u32, den: u32) -> (i64, i64
     (x, y, cw, ch)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_crop_preview(
-    source: &Arc<RenderImage>,
-    output: &Arc<RenderImage>,
+struct CropPreviewProps<'a> {
+    source: &'a Arc<RenderImage>,
+    output: &'a Arc<RenderImage>,
     source_width: u32,
     source_height: u32,
     output_width: u32,
@@ -1031,8 +1056,24 @@ fn render_crop_preview(
     byte_len: usize,
     crop_rect: (i64, i64, i64, i64),
     locale: Locale,
+}
+
+fn render_crop_preview(
+    props: &CropPreviewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &CropPreviewProps {
+        source,
+        output,
+        source_width,
+        source_height,
+        output_width,
+        output_height,
+        format_label,
+        byte_len,
+        crop_rect,
+        locale,
+    } = props;
     let theme = cx.theme().clone();
     let is_dark = theme.background.l < 0.5;
 
@@ -1238,7 +1279,7 @@ fn render_crop_preview(
                         )
                         .child(bounds_tracker)
                         .child(
-                            img(source.clone())
+                            img(Arc::clone(source))
                                 .w(px(src_disp_w))
                                 .h(px(src_disp_h))
                                 .object_fit(ObjectFit::Contain),
@@ -1276,7 +1317,7 @@ fn render_crop_preview(
                 .border_color(theme.border)
                 .child(checkerboard_layer(is_dark))
                 .child(
-                    img(output.clone())
+                    img(Arc::clone(output))
                         .relative()
                         .w(px(out_disp_w))
                         .h(px(out_disp_h))
@@ -1315,19 +1356,33 @@ fn render_crop_preview(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_watermark_preview(
-    output: &Arc<RenderImage>,
+struct WatermarkPreviewProps<'a> {
+    output: &'a Arc<RenderImage>,
     width_px: u32,
     height_px: u32,
     format_label: &'static str,
     byte_len: usize,
-    position: &str,
+    position: &'a str,
     opacity: i64,
     margin: i64,
     locale: Locale,
+}
+
+fn render_watermark_preview(
+    props: &WatermarkPreviewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &WatermarkPreviewProps {
+        output,
+        width_px,
+        height_px,
+        format_label,
+        byte_len,
+        position,
+        opacity,
+        margin,
+        locale,
+    } = props;
     let theme = cx.theme().clone();
     let is_dark = theme.background.l < 0.5;
     let (disp_w, disp_h) = compute_display_size(width_px, height_px, 0, 440.0, 320.0);
@@ -1506,7 +1561,7 @@ fn render_watermark_preview(
                         .shadow_sm()
                         .child(checkerboard_layer(is_dark))
                         .child(
-                            img(output.clone())
+                            img(Arc::clone(output))
                                 .relative()
                                 .w(px(disp_w))
                                 .h(px(disp_h))
@@ -1526,18 +1581,31 @@ fn render_watermark_preview(
         .into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_css_design_preview(
+struct CssDesignPreviewProps<'a> {
     tool_id: &'static str,
-    preview: &Arc<RenderImage>,
+    preview: &'a Arc<RenderImage>,
     width_px: u32,
     height_px: u32,
-    css_snippet: &str,
-    gradient_type: &str,
+    css_snippet: &'a str,
+    gradient_type: &'a str,
     gradient_angle: i64,
     locale: Locale,
+}
+
+fn render_css_design_preview(
+    props: &CssDesignPreviewProps<'_>,
     cx: &mut Context<FerKitWorkspace>,
 ) -> AnyElement {
+    let &CssDesignPreviewProps {
+        tool_id,
+        preview,
+        width_px,
+        height_px,
+        css_snippet,
+        gradient_type,
+        gradient_angle,
+        locale,
+    } = props;
     let theme = cx.theme().clone();
     let is_dark = theme.background.l < 0.5;
     let (disp_w, disp_h) = compute_display_size(width_px, height_px, 0, 440.0, 260.0);
@@ -1694,7 +1762,7 @@ fn render_css_design_preview(
                         .shadow_sm()
                         .child(checkerboard_layer(is_dark))
                         .child(
-                            img(preview.clone())
+                            img(Arc::clone(preview))
                                 .relative()
                                 .w(px(disp_w))
                                 .h(px(disp_h))

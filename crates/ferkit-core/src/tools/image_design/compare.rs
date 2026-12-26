@@ -1,5 +1,8 @@
 //! Pixelmatch OKLab HyAB and antialiasing rules. See THIRD_PARTY_NOTICES.md.
-use super::*;
+use super::design::{color, edited, invalid};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use image::{Rgba, RgbaImage};
+use serde_json::json;
 use std::sync::LazyLock;
 
 type Pixel = Rgba<u8>;
@@ -89,8 +92,8 @@ fn antialiased(img: &RgbaImage, other: &RgbaImage, pos: Point) -> bool {
 }
 
 pub(super) fn diff(
-    a: RgbaImage,
-    b: RgbaImage,
+    a: &RgbaImage,
+    b: &RgbaImage,
     o: &ToolOptions,
     cancel: &CancellationToken,
 ) -> ToolResult<ToolOutput> {
@@ -128,7 +131,7 @@ pub(super) fn diff(
             let [l, u, v] = lab(p, bg);
             let [l2, u2, v2] = lab(q, bg);
             if (l - l2).abs() + (u - u2).hypot(v - v2) > threshold {
-                if !include_aa && (antialiased(&a, &b, pos) || antialiased(&b, &a, pos)) {
+                if !include_aa && (antialiased(a, b, pos) || antialiased(b, a, pos)) {
                     excluded += 1;
                     if !mask {
                         *dest = Rgba([255, 255, 0, 255]);

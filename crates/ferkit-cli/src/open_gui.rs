@@ -47,19 +47,29 @@ pub fn resolve_gui_binary() -> Option<PathBuf> {
     None
 }
 
+/// Handoff parameters shared by [`build_gui_args`] and [`run_open`].
+pub struct OpenGuiRequest<'a> {
+    pub tool: Option<&'a str>,
+    pub recipe: Option<&'a str>,
+    pub recipes_dir: Option<&'a Path>,
+    pub files: &'a [PathBuf],
+    pub right_file: Option<&'a Path>,
+    pub options: &'a [String],
+    pub no_run: bool,
+}
+
 /// Validates requested tool/options (or auto-detects a tool from the first file via
 /// [`SmartDetector::detect_file`]) and builds the CLI argument vector for `ferkit-gui`.
-#[allow(clippy::too_many_arguments)]
-pub fn build_gui_args(
-    registry: &ToolRegistry,
-    tool: Option<&str>,
-    recipe: Option<&str>,
-    recipes_dir: Option<&Path>,
-    files: &[PathBuf],
-    right_file: Option<&Path>,
-    options: &[String],
-    no_run: bool,
-) -> Result<Vec<String>> {
+pub fn build_gui_args(registry: &ToolRegistry, req: &OpenGuiRequest<'_>) -> Result<Vec<String>> {
+    let &OpenGuiRequest {
+        tool,
+        recipe,
+        recipes_dir,
+        files,
+        right_file,
+        options,
+        no_run,
+    } = req;
     if tool.is_some() && recipe.is_some() {
         anyhow::bail!("cannot combine `--tool` and `--recipe`; specify only one");
     }
@@ -131,29 +141,13 @@ pub fn build_gui_args(
 
 /// Launches `ferkit-gui` detached with validated handoff arguments (or prints the planned
 /// invocation without spawning when `dry_run` is `true`).
-#[allow(clippy::too_many_arguments)]
 pub fn run_open(
     registry: &ToolRegistry,
-    tool: Option<&str>,
-    recipe: Option<&str>,
-    recipes_dir: Option<&Path>,
-    files: &[PathBuf],
-    right_file: Option<&Path>,
-    options: &[String],
-    no_run: bool,
+    req: &OpenGuiRequest<'_>,
     dry_run: bool,
     output_json: bool,
 ) -> Result<()> {
-    let args = build_gui_args(
-        registry,
-        tool,
-        recipe,
-        recipes_dir,
-        files,
-        right_file,
-        options,
-        no_run,
-    )?;
+    let args = build_gui_args(registry, req)?;
     let gui_bin = resolve_gui_binary();
 
     if dry_run {
@@ -235,13 +229,15 @@ mod tests {
         let registry = ToolRegistry::with_builtin_tools();
         let args = build_gui_args(
             &registry,
-            Some("jwt"),
-            None,
-            Some(Path::new("/repo")),
-            &[PathBuf::from("a.txt")],
-            Some(Path::new("b.txt")),
-            &["indent=2".to_owned()],
-            true,
+            &OpenGuiRequest {
+                tool: Some("jwt"),
+                recipe: None,
+                recipes_dir: Some(Path::new("/repo")),
+                files: &[PathBuf::from("a.txt")],
+                right_file: Some(Path::new("b.txt")),
+                options: &["indent=2".to_owned()],
+                no_run: true,
+            },
         )
         .unwrap();
 
@@ -263,8 +259,19 @@ mod tests {
         fs::write(&json_file, r#"{"hello": "world", "items": [1, 2, 3]}"#).unwrap();
 
         let registry = ToolRegistry::with_builtin_tools();
-        let args =
-            build_gui_args(&registry, None, None, None, &[json_file], None, &[], false).unwrap();
+        let args = build_gui_args(
+            &registry,
+            &OpenGuiRequest {
+                tool: None,
+                recipe: None,
+                recipes_dir: None,
+                files: &[json_file],
+                right_file: None,
+                options: &[],
+                no_run: false,
+            },
+        )
+        .unwrap();
 
         assert_eq!(args.first().map(String::as_str), Some("--tool"));
         assert!(args.len() >= 4);
@@ -275,37 +282,43 @@ mod tests {
         let registry = ToolRegistry::with_builtin_tools();
         assert!(build_gui_args(
             &registry,
-            Some("definitely-not-a-tool"),
-            None,
-            None,
-            &[],
-            None,
-            &[],
-            false,
+            &OpenGuiRequest {
+                tool: Some("definitely-not-a-tool"),
+                recipe: None,
+                recipes_dir: None,
+                files: &[],
+                right_file: None,
+                options: &[],
+                no_run: false,
+            },
         )
         .is_err());
 
         assert!(build_gui_args(
             &registry,
-            Some("json-format"),
-            Some("env-security-audit"),
-            None,
-            &[],
-            None,
-            &[],
-            false,
+            &OpenGuiRequest {
+                tool: Some("json-format"),
+                recipe: Some("env-security-audit"),
+                recipes_dir: None,
+                files: &[],
+                right_file: None,
+                options: &[],
+                no_run: false,
+            },
         )
         .is_err());
 
         assert!(build_gui_args(
             &registry,
-            Some("json-format"),
-            None,
-            None,
-            &[],
-            None,
-            &["missing_equals".to_owned()],
-            false,
+            &OpenGuiRequest {
+                tool: Some("json-format"),
+                recipe: None,
+                recipes_dir: None,
+                files: &[],
+                right_file: None,
+                options: &["missing_equals".to_owned()],
+                no_run: false,
+            },
         )
         .is_err());
     }
@@ -315,13 +328,15 @@ mod tests {
         let registry = ToolRegistry::with_builtin_tools();
         run_open(
             &registry,
-            Some("json-format"),
-            None,
-            None,
-            &[],
-            None,
-            &[],
-            false,
+            &OpenGuiRequest {
+                tool: Some("json-format"),
+                recipe: None,
+                recipes_dir: None,
+                files: &[],
+                right_file: None,
+                options: &[],
+                no_run: false,
+            },
             true,
             true,
         )
