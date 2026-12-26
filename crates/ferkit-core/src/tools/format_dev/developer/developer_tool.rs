@@ -1,12 +1,10 @@
+use serde_json::{json, Value};
+
+use super::{git, measurements, packages};
 use crate::{
     CancellationToken, OptionSpec, Tool, ToolCategory, ToolError, ToolInput, ToolOptions,
     ToolOutput, ToolRegistry, ToolResult, ToolSample,
 };
-use serde_json::{json, Value};
-
-mod git;
-mod measurements;
-mod packages;
 
 enum Developer {
     Key,
@@ -18,11 +16,18 @@ enum Developer {
 }
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    use Developer::*;
-    for tool in [Key, Benchmark, Log, Branch, Packages, Human] {
+    for tool in [
+        Developer::Key,
+        Developer::Benchmark,
+        Developer::Log,
+        Developer::Branch,
+        Developer::Packages,
+        Developer::Human,
+    ] {
         registry.register(tool);
     }
 }
+
 impl Tool for Developer {
     fn id(&self) -> &'static str {
         match self {
@@ -187,15 +192,18 @@ impl Tool for Developer {
         }
     }
 }
-fn invalid(e: impl std::fmt::Display) -> ToolError {
+
+pub(super) fn invalid(e: impl std::fmt::Display) -> ToolError {
     ToolError::InvalidInput(e.to_string())
 }
-fn report(data: Value) -> ToolResult<ToolOutput> {
+
+pub(super) fn report(data: Value) -> ToolResult<ToolOutput> {
     Ok(ToolOutput::with_structured(
         serde_json::to_string_pretty(&data).map_err(invalid)?,
         data,
     ))
 }
+
 fn keyboard(raw: &str) -> ToolResult<ToolOutput> {
     #[derive(serde::Deserialize)]
     struct Event {
@@ -234,7 +242,11 @@ fn keyboard(raw: &str) -> ToolResult<ToolOutput> {
         .chain([key.as_str()])
         .collect::<Vec<_>>()
         .join("+");
-    report(
-        json!({"key":key,"kind":event.kind,"modifiers":modifiers,"repeat":event.repeat,"shortcut":shortcut}),
-    )
+    report(json!({
+        "key": key,
+        "kind": event.kind,
+        "modifiers": modifiers,
+        "repeat": event.repeat,
+        "shortcut": shortcut,
+    }))
 }

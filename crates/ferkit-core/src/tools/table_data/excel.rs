@@ -1,5 +1,9 @@
-use super::*;
+use super::rows::read_table;
+use super::table_tool::{file_data, invalid, report};
+use crate::tools::table::{render_delimited, render_json, TableData};
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult};
 use calamine::{Data, Reader, Sheets};
+use serde_json::json;
 use std::io::{Cursor, Read, Write};
 
 fn address(raw: &str) -> ToolResult<(u32, u32)> {
@@ -209,7 +213,8 @@ fn xlsx(table: &TableData, name: &str, cancel: &CancellationToken) -> ToolResult
 const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
 fn ods(table: &TableData, name: &str, cancel: &CancellationToken) -> ToolResult<Vec<u8>> {
     use quick_xml::escape::escape;
-    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let plain = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     archive.start_file("mimetype", plain).map_err(invalid)?;
@@ -297,7 +302,8 @@ pub(super) fn convert(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
 
     fn make_deflated_zip(payload: &[u8]) -> Vec<u8> {
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));

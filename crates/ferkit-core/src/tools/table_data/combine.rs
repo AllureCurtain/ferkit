@@ -1,5 +1,8 @@
-use super::*;
-use rows::{index, number, project, Row};
+use super::rows::{self, columns, index, number, project, read_pair, read_table, Row};
+use super::table_tool::{csv_output, invalid, report};
+use crate::tools::table::TableData;
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(super) fn dedup(
@@ -27,7 +30,7 @@ pub(super) fn dedup(
             rows.push(row);
         }
     }
-    csv_output(TableData {
+    csv_output(&TableData {
         headers: table.headers,
         rows,
     })
@@ -225,7 +228,7 @@ pub(super) fn pivot(
                 rows.push(result);
             }
         }
-        return csv_output(TableData { headers, rows });
+        return csv_output(&TableData { headers, rows });
     }
     let column = index(&table.headers, o.get_str("column", "2"))?;
     let value = index(&table.headers, o.get_str("value", "3"))?;
@@ -271,5 +274,5 @@ pub(super) fn pivot(
         }
         rows.push(key);
     }
-    csv_output(TableData { headers, rows })
+    csv_output(&TableData { headers, rows })
 }

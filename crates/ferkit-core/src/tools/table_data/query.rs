@@ -1,5 +1,7 @@
-use super::*;
-use rows::{index, list, number, project, Rows};
+use super::rows::{columns, index, list, number, project, Rows};
+use super::table_tool::invalid;
+use crate::{CancellationToken, ToolInput, ToolOptions, ToolOutput, ToolResult};
+use serde_json::{json, Value};
 use std::cmp::Ordering;
 
 enum Filter {

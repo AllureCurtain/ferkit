@@ -1,6 +1,10 @@
-use super::*;
-use crate::tools::util::slug;
 use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::developer_tool::invalid;
+use crate::tools::util::slug;
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
 
 pub(super) fn branch(raw: &str, o: &ToolOptions, c: &CancellationToken) -> ToolResult<ToolOutput> {
     let title = raw.split_whitespace().collect::<Vec<_>>().join(" ");

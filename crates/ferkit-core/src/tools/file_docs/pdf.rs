@@ -1,8 +1,15 @@
-use super::*;
+use super::files::{inline, invalid, report, Bundle, LIMIT, MAX_ENTRIES};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
 #[cfg(feature = "pdf-render")]
-use hayro::{hayro_syntax::Pdf, vello_cpu::color::palette::css::WHITE, RenderSettings};
+use hayro::hayro_syntax::Pdf;
+#[cfg(feature = "pdf-render")]
+use hayro::vello_cpu::color::palette::css::WHITE;
+#[cfg(feature = "pdf-render")]
+use hayro::RenderSettings;
 use lopdf::{dictionary, Dictionary, Document, Object, ObjectId, Stream};
 use serde::Deserialize;
+use serde_json::json;
+use std::io::Read;
 #[cfg(feature = "pdf-render")]
 use std::sync::Arc;
 

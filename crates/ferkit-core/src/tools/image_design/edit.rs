@@ -1,10 +1,10 @@
-use super::*;
-use image::codecs::{
-    jpeg::JpegEncoder,
-    png::{CompressionType, FilterType, PngEncoder},
-};
-use image::{imageops as ops, ImageEncoder};
+use super::design::{color, decode, edited, invalid, report};
+use crate::{CancellationToken, ToolOptions, ToolOutput, ToolResult};
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{imageops as ops, ImageEncoder, RgbaImage};
 use ops::FilterType::Lanczos3;
+use serde_json::json;
 
 pub(super) fn crop(mut img: RgbaImage, o: &ToolOptions) -> ToolResult<ToolOutput> {
     let (w, h) = img.dimensions();

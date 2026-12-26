@@ -1,12 +1,12 @@
-use super::*;
+use super::files::{inline, invalid, report, LIMIT};
+use crate::{BinarySource, CancellationToken, ToolInput, ToolOutput, ToolResult};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::BufReader,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 type Tree = BTreeMap<String, Entry>;
 enum Entry {
